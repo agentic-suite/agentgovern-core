@@ -6,6 +6,7 @@
 
 | Not this | Why |
 |---|---|
+| An agent framework, orchestrator, runtime or agent builder | agentgovern is the library and SDK layer that agents are built with. It integrates LangGraph, LangChain, the OpenAI Agents SDK, PydanticAI and others through adapters, and never plans, orchestrates, runs or builds agents itself |
 | A model or classifier in any decision, approval, redaction, verification or scoring path | Determinism is a product requirement; a model can be argued with |
 | "Detects prompt injection" or "detects malicious agents" as a claim | Detection is empirically weak; agentgovern makes the action deterministic and stoppable instead |
 | A custom policy language | Cedar is typed, analyzable and open |
