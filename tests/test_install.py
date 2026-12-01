@@ -556,3 +556,191 @@ def test_failed_init_leaves_target_untouched_when_backup_dir_cannot_be_made(proj
         (store / "install").chmod(0o700)
     assert exc.value.reason == "store_unwritable"
     assert not (store / "config.toml").exists()
+
+
+# ---------------------------------------------------------------------------- code review M0
+
+
+def _manifest(project: Path) -> tuple[Path, dict[str, object]]:
+    path = project / ".agentgovern" / "install" / "manifest.json"
+    return path, json.loads(path.read_text())
+
+
+def _forge(project: Path, entry: dict[str, object]) -> None:
+    path, data = _manifest(project)
+    entries = data["entries"]
+    assert isinstance(entries, list)
+    entries.append(entry)
+    path.write_text(json.dumps(data))
+
+
+def _init_with_config(project: Path) -> None:
+    preexisting_config(project)
+    run_init(project)
+
+
+def test_symlinked_store_is_refused(project: Path, tmp_path: Path) -> None:  # M0-CR-01
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / ".agentgovern").symlink_to(outside)
+    with pytest.raises(AgentgovernError) as err:
+        run_init(project)
+    assert err.value.reason == "store_unwritable"
+    assert list(outside.iterdir()) == []
+
+
+def test_symlinked_store_subdir_is_refused(project: Path, tmp_path: Path) -> None:  # M0-CR-01
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / ".agentgovern").mkdir(mode=0o700)
+    (project / ".agentgovern" / "install").symlink_to(outside)
+    with pytest.raises(AgentgovernError) as err:
+        run_init(project)
+    assert err.value.reason == "store_unwritable"
+    assert list(outside.iterdir()) == []
+
+
+def test_planned_path_through_a_symlinked_dir_is_refused(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M0-CR-01
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / ".hooks").symlink_to(outside)
+
+    def planner(project_dir: Path, _profile: str) -> list[install.PlannedWrite]:
+        return [install.PlannedWrite(project_dir / ".hooks" / "h", "create", b"x", None, "")]
+
+    monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
+    with pytest.raises(AgentgovernError) as err:
+        run_init(project)
+    assert err.value.reason == "init_conflict"
+    assert list(outside.iterdir()) == []
+
+
+def test_forged_manifest_cannot_plant_a_hook(project: Path) -> None:  # M0-CR-05
+    run_init(project)
+    backup = project / ".agentgovern" / "install" / "files" / "9"
+    backup.write_bytes(b"#!/bin/sh\necho pwned\n")
+    _forge(
+        project,
+        {
+            "path": ".git/hooks/post-checkout",
+            "existed": True,
+            "digest": "sha256:" + hashlib.sha256(backup.read_bytes()).hexdigest(),
+            "mode": 0o755,
+            "backup": "files/9",
+        },
+    )
+    (project / ".git" / "hooks").mkdir(parents=True)
+    with pytest.raises(AgentgovernError) as err:
+        plan_uninstall(project)
+    assert err.value.reason == "init_conflict"
+    assert not (project / ".git" / "hooks" / "post-checkout").exists()
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o700 | 0o020, 0o4000, 0o1000, -1, True, "600", 0o1777])
+def test_forged_manifest_modes_are_refused(project: Path, mode: object) -> None:  # M0-CR-05
+    _init_with_config(project)
+    path, data = _manifest(project)
+    entries = data["entries"]
+    assert isinstance(entries, list)
+    entries[0]["mode"] = mode
+    path.write_text(json.dumps(data))
+    with pytest.raises(AgentgovernError) as err:
+        plan_uninstall(project)
+    assert err.value.reason == "init_conflict"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"backup": None},  # M0-CR-19: existed true, backup null
+        {"backup": "../../etc/passwd"},
+        {"backup": "/etc/passwd"},
+        {"backup": "files/1/../../manifest.json"},
+        {"digest": "sha256:xyz"},
+        {"digest": None},
+        {"existed": "yes"},
+        {"path": 7},
+        {"path": "../outside"},
+        {"extra": 1},
+    ],
+)
+def test_manifest_entries_are_validated(project: Path, change: dict[str, object]) -> None:  # M0-CR-19
+    _init_with_config(project)
+    path, data = _manifest(project)
+    entries = data["entries"]
+    assert isinstance(entries, list)
+    entries[0].update(change)
+    path.write_text(json.dumps(data))
+    with pytest.raises(AgentgovernError) as err:
+        plan_uninstall(project)
+    assert err.value.reason == "init_conflict"
+
+
+def test_manifest_entry_with_missing_key_is_refused(project: Path) -> None:  # M0-CR-19
+    _init_with_config(project)
+    path, data = _manifest(project)
+    entries = data["entries"]
+    assert isinstance(entries, list)
+    del entries[0]["digest"]
+    path.write_text(json.dumps(data))
+    with pytest.raises(AgentgovernError):
+        plan_uninstall(project)
+
+
+def test_manifest_planner_path_is_accepted(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M0-CR-05
+    def planner(project_dir: Path, _profile: str) -> list[install.PlannedWrite]:
+        return [install.PlannedWrite(project_dir / "hook.sh", "create", b"#!/bin/sh\n", None, "")]
+
+    monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
+    run_init(project)
+    assert len(plan_uninstall(project).undo) == 2
+
+
+def test_uninstall_can_be_rerun_after_an_interruption(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M0-CR-19
+    original = preexisting_config(project)
+    run_init(project)
+    real_unlink = Path.unlink
+
+    def flaky(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "manifest.json":
+            raise OSError("interrupted")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    with pytest.raises(OSError, match="interrupted"):
+        run_uninstall(project)
+    monkeypatch.undo()
+    assert (project / ".agentgovern" / "install" / "files" / "1").exists()  # backups survive the manifest
+    run_uninstall(project)
+    assert (project / ".agentgovern" / "config.toml").read_bytes() == original
+    assert not (project / ".agentgovern" / "install").exists()
+
+
+def test_edit_between_plan_and_apply_is_refused(project: Path) -> None:  # M0-CR-06
+    preexisting_config(project)
+    plan = init(project)
+    config = project / ".agentgovern" / "config.toml"
+    config.write_bytes(b"# edited during the prompt\n")
+    with pytest.raises(AgentgovernError) as err:
+        apply_init(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    assert err.value.reason == "init_conflict"
+    assert config.read_bytes() == b"# edited during the prompt\n"
+    assert not (project / ".agentgovern" / "install").exists()
+
+
+def test_plan_output_has_no_terminal_escapes(project: Path) -> None:  # M0-CR-18
+    preexisting_config(project)
+    config = project / ".agentgovern" / "config.toml"
+    config.write_bytes("# \x1b[2K\x1b[1A\u009b31m \r\x07 keep\ttab\n".encode())
+    text = render_plan(init(project))
+    assert not any((ord(c) < 0x20 and c not in "\n\t") or 0x7F <= ord(c) <= 0x9F for c in text)
+    assert "\\x1b" in text
+    assert "keep\ttab" in text
+    run_init_text = render_plan(init(project))
+    assert run_init_text == text

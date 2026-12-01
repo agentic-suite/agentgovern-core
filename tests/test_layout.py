@@ -305,3 +305,41 @@ def test_parent_is_a_file(tmp_path: Path) -> None:
     with pytest.raises(AgentgovernError) as exc:
         ensure_store(blocker / "sub" / "s")
     assert exc.value.reason == "store_unwritable"
+
+
+def test_symlinked_store_is_refused(tmp_path: Path) -> None:  # M0-CR-01
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    store = tmp_path / "store"
+    store.symlink_to(outside)
+    with pytest.raises(AgentgovernError) as err:
+        ensure_store(store)
+    assert err.value.reason == "store_unwritable"
+    assert list(outside.iterdir()) == []
+
+
+def test_symlinked_subdir_is_refused(tmp_path: Path) -> None:  # M0-CR-01
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    store = tmp_path / "store"
+    store.mkdir(mode=0o700)
+    (store / "logs").symlink_to(outside)
+    with pytest.raises(AgentgovernError) as err:
+        ensure_store(store)
+    assert err.value.reason == "store_unwritable"
+    with pytest.raises(AgentgovernError):
+        ensure_dir(store, "logs")
+    assert list(outside.iterdir()) == []
+
+
+def test_files_never_follow_a_link(tmp_path: Path) -> None:  # M0-CR-01
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    link = tmp_path / "link"
+    link.symlink_to(victim)
+    with pytest.raises(AgentgovernError):
+        create_file(link, b"x")
+    with pytest.raises(AgentgovernError):
+        write_file_atomic(link, b"x")
+    assert victim.read_text() == "keep"
+    assert link.is_symlink()

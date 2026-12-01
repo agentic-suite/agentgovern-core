@@ -281,9 +281,54 @@ def test_get_or_create_validates_inputs(tmp_path: Path) -> None:
     with pytest.raises(AgentgovernError) as err:
         reg.get_or_create("bad id", harness="raw")
     assert err.value.reason == "identifier_invalid"
-    with pytest.raises(ValueError, match="nope"):
+    with pytest.raises(AgentgovernError) as unknown:
         reg.get_or_create("a", harness="nope")
+    assert unknown.value.reason == "unknown_harness"  # M0-CR-17
     assert reg.list() == []
+
+
+def test_naive_now_is_rejected(tmp_path: Path) -> None:  # M0-CR-17
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    with pytest.raises(ValueError, match="naive"):
+        reg.get_or_create("a", harness="raw", now=datetime(2026, 1, 1, 12, 0))
+    assert reg.list() == []
+
+
+def test_recreated_db_is_0600(tmp_path: Path) -> None:  # M0-CR-16
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    db = tmp_path / "registry" / "registry.db"
+    for name in ("", "-wal", "-shm"):
+        (tmp_path / "registry" / f"registry.db{name}").unlink(missing_ok=True)
+    old = os.umask(0o022)
+    try:
+        with pytest.raises(AgentgovernError):
+            reg.get("a")  # the recreated db is empty, so the call fails, but the file is private
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+
+
+def test_symlinked_db_is_refused(tmp_path: Path) -> None:  # M0-CR-16
+    store = tmp_path / "store"
+    (store / "registry").mkdir(parents=True, mode=0o700)
+    victim = tmp_path / "victim.db"
+    victim.write_bytes(b"")
+    victim.chmod(0o600)
+    (store / "registry" / "registry.db").symlink_to(victim)
+    with pytest.raises(AgentgovernError) as err:
+        AgentRegistry(store, FakeClock(T0))
+    assert err.value.reason == "store_unwritable"
+    assert victim.read_bytes() == b""
+
+
+def test_loose_wal_sidecar_is_refused(tmp_path: Path) -> None:  # M0-CR-16
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    wal = tmp_path / "registry" / "registry.db-wal"
+    wal.write_bytes(b"")
+    wal.chmod(0o644)
+    with pytest.raises(AgentgovernError) as err:
+        reg.get("a")
+    assert err.value.reason == "store_mode_loose"
 
 
 def test_db_create_failure_is_store_unwritable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -129,7 +129,8 @@ def _verify(path: Path, want: int) -> None:
         )
 
 
-def _mkdir(path: Path) -> None:
+def make_private_dir(path: Path) -> None:
+    """Create one 0700 directory (never recursive); the only private-directory creator."""
     old = os.umask(_UMASK)
     try:
         os.mkdir(path, DIR_MODE)
@@ -140,11 +141,35 @@ def _mkdir(path: Path) -> None:
         os.umask(old)
 
 
+def _refuse_link(path: Path) -> os.stat_result | None:
+    """``lstat`` the path: ``None`` if missing, refuse a symlink or anything that is not a plain entry."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _unwritable(path, exc.strerror or "lstat failed") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise _unwritable(path, "it is a symbolic link, which agentgovern does not follow")
+    return info
+
+
+def _require_dir(path: Path) -> bool:
+    """True if ``path`` is an existing real directory, False if missing; refuse links and non-directories."""
+    info = _refuse_link(path)
+    if info is None:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        raise _unwritable(path, "it exists and is not a directory")
+    return True
+
+
 def ensure_store(store: Path) -> None:
-    """Create the store and the M0 directories if missing; existing entries are left as they are."""
-    if store.exists():
-        if not store.is_dir():
-            raise _unwritable(store, "it exists and is not a directory")
+    """Create the store and the M0 directories if missing; existing entries are left as they are.
+
+    The store and every directory below it must be real directories: a symbolic link is refused.
+    """
+    if _require_dir(store):
         if not os.access(store, os.W_OK | os.X_OK):
             raise _unwritable(store, "it is not writable")
     else:
@@ -155,13 +180,13 @@ def ensure_store(store: Path) -> None:
             raise _unwritable(store, exc.strerror or "mkdir failed") from exc
         finally:
             os.umask(old)
-        _mkdir(store)
+        make_private_dir(store)
     for name in M0_DIRS:
         ensure_dir(store, name)
 
 
 def ensure_dir(store: Path, name: str) -> Path:
-    """Create one known store directory lazily and return its path."""
+    """Create one known store directory lazily and return its path. A symbolic link is refused."""
     if name not in STORE_DIRS:
         raise AgentgovernError(
             "identifier_invalid",
@@ -169,17 +194,18 @@ def ensure_dir(store: Path, name: str) -> Path:
             now="Nothing was created",
             next_step="Use one of the directory names in PRD 14 §10a",
         )
+    _require_dir(store)
     path = store / name
-    if not path.is_dir():
-        _mkdir(path)
+    if not _require_dir(path):
+        make_private_dir(path)
     return path
 
 
 def create_file(path: Path, data: bytes) -> None:
-    """Create a new 0600 file; never overwrites (O_EXCL)."""
+    """Create a new 0600 file; never overwrites (O_EXCL) and never follows a link (O_NOFOLLOW)."""
     old = os.umask(_UMASK)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
         _verify(path, FILE_MODE)
@@ -191,6 +217,9 @@ def create_file(path: Path, data: bytes) -> None:
 
 def write_file_atomic(path: Path, data: bytes) -> None:
     """Write via a 0600 temp file in the same directory, then os.replace."""
+    info = _refuse_link(path)
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise _unwritable(path, "it exists and is not a regular file")
     old = os.umask(_UMASK)
     tmp_name = ""
     try:

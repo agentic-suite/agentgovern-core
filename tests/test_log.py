@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import logging.handlers
+import os
 import stat
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 
 from agentgovern.clock import FakeClock
+from agentgovern.errors import AgentgovernError
 from agentgovern.layout import ensure_store
 from agentgovern.log import (
     OMITTED,
@@ -288,3 +290,38 @@ def test_no_propagation_to_root(store: Path) -> None:
     finally:
         root.removeHandler(spy)
     assert seen == []
+
+
+def test_symlinked_log_is_refused_and_target_untouched(store: Path, tmp_path: Path) -> None:  # M0-CR-02
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    victim.chmod(0o644)
+    (store / "logs" / "agentgovern.log").symlink_to(victim)
+    with pytest.raises(AgentgovernError) as err:
+        setup_logging(store, FakeClock(T0)).info("x")
+    assert err.value.reason == "store_unwritable"
+    assert victim.read_text() == "keep\n"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+
+
+def test_handler_open_never_follows_a_link(store: Path, tmp_path: Path) -> None:  # M0-CR-02
+    logger = setup_logging(store, FakeClock(T0))
+    handler = next(h for h in logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler))
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    victim.chmod(0o644)
+    live = store / "logs" / "agentgovern.log"
+    live.unlink()
+    live.symlink_to(victim)  # planted after the rollover renamed the live file
+    with pytest.raises(OSError):  # noqa: PT011 - ELOOP
+        handler._open()
+    assert victim.read_text() == "keep\n"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+
+
+def test_non_regular_log_is_refused(store: Path) -> None:  # M0-CR-02
+    live = store / "logs" / "agentgovern.log"
+    live.unlink(missing_ok=True)
+    os.mkfifo(live)
+    with pytest.raises(AgentgovernError):
+        setup_logging(store, FakeClock(T0))

@@ -19,15 +19,18 @@ Rules enforced here:
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import logging.handlers
 import os
+import stat
 from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
 from agentgovern.clock import Clock
+from agentgovern.errors import AgentgovernError
 from agentgovern.layout import FILE_MODE, create_file, ensure_dir
 from agentgovern.redact import DEFAULT
 
@@ -91,8 +94,14 @@ class _OwnerOnlyRotatingHandler(logging.handlers.RotatingFileHandler):
     """Every file the handler opens (first file and each fresh file after rollover) is 0600."""
 
     def _open(self) -> TextIOWrapper:
-        fd = os.open(self.baseFilename, os.O_CREAT | os.O_WRONLY | os.O_APPEND, FILE_MODE)
-        os.fchmod(fd, FILE_MODE)
+        fd = os.open(self.baseFilename, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, FILE_MODE)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "the log path is not a regular file", self.baseFilename)
+            os.fchmod(fd, FILE_MODE)  # on the descriptor we opened: never on a file reached through a link
+        except BaseException:
+            os.close(fd)
+            raise
         return TextIOWrapper(os.fdopen(fd, "ab"), encoding=self.encoding or "utf-8", errors=self.errors)
 
 
@@ -111,8 +120,19 @@ def setup_logging(
     if any(isinstance(h, _OwnerOnlyRotatingHandler) for h in logger.handlers):
         return logger
     path = ensure_dir(store, "logs") / LOG_NAME
-    if not path.exists():
+    try:
+        info: os.stat_result | None = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is None:
         create_file(path, b"")
+    elif not stat.S_ISREG(info.st_mode):
+        raise AgentgovernError(
+            "store_unwritable",
+            what=f"The log file {path} is a link or not a regular file",
+            now="Logging was not started and nothing was written",
+            next_step="Remove it, or pick another store with --home or AGENTGOVERN_HOME",
+        )
     handler = _OwnerOnlyRotatingHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
     handler.setFormatter(JsonLinesFormatter(clock))
     logger.addHandler(handler)

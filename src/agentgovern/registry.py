@@ -111,17 +111,45 @@ class AgentEntry(Model):
 _SCHEMA = "CREATE TABLE IF NOT EXISTS agents (agent_id TEXT PRIMARY KEY, doc TEXT NOT NULL) WITHOUT ROWID"
 
 
+_SIDECARS = ("-wal", "-shm")
+
+
 def _create_db_file(path: Path) -> None:
+    """Create the db 0600 if missing (never through a link) and verify it and its -wal/-shm files."""
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
-    except FileExistsError:
-        return
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, FILE_MODE)
     except OSError as exc:
         raise _unwritable(path, exc.strerror or "create failed") from exc
     try:
-        os.fchmod(fd, FILE_MODE)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _unwritable(path, "it is not a regular file")
+        if stat.S_IMODE(os.fstat(fd).st_mode) != FILE_MODE:
+            raise _loose(path, stat.S_IMODE(os.fstat(fd).st_mode))
     finally:
         os.close(fd)
+    _check_sidecars(path)
+
+
+def _check_sidecars(path: Path) -> None:
+    for suffix in _SIDECARS:
+        side = path.with_name(path.name + suffix)
+        try:
+            info = side.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise _unwritable(side, "it is a link or not a regular file")
+        if stat.S_IMODE(info.st_mode) != FILE_MODE:
+            raise _loose(side, stat.S_IMODE(info.st_mode))
+
+
+def _loose(path: Path, mode: int) -> AgentgovernError:
+    return AgentgovernError(
+        "store_mode_loose",
+        what=f"{path} has mode {mode:o}, not {FILE_MODE:o}",
+        now="The registry was not opened and nothing was changed",
+        next_step=f"Run chmod {FILE_MODE:o} {shlex.quote(str(path))} and try again",
+    )
 
 
 def _unwritable(path: Path, why: str) -> AgentgovernError:
@@ -141,25 +169,27 @@ class AgentRegistry:
         ensure_store(store_path)
         ensure_dir(store_path, "registry")
         self._path = store_subpath(store_path, "registry") / "registry.db"
-        _create_db_file(self._path)
-        mode = stat.S_IMODE(self._path.stat().st_mode)
-        if mode != FILE_MODE:
-            raise AgentgovernError(
-                "store_mode_loose",
-                what=f"{self._path} has mode {mode:o}, not {FILE_MODE:o}",
-                now="The registry was not opened and nothing was changed",
-                next_step=f"Run chmod {FILE_MODE:o} {shlex.quote(str(self._path))} and try again",
-            )
         self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        """Open the db read-write only (SQLite never creates it), after the file checks."""
+        old = os.umask(0o077)
+        try:
+            _create_db_file(self._path)
+        finally:
+            os.umask(old)
+        uri = f"{self._path.absolute().as_uri()}?mode=rw"
+        return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
 
     def _init_db(self) -> None:
         try:
-            con = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+            con = self._connect()
             try:
                 con.execute("PRAGMA journal_mode=WAL").fetchone()  # persistent, cannot run in a tx
                 con.execute(_SCHEMA)
             finally:
                 con.close()
+            _check_sidecars(self._path)
         except sqlite3.Error as exc:
             raise _unwritable(self._path, exc.__class__.__name__) from exc
 
@@ -167,8 +197,9 @@ class AgentRegistry:
     def _tx(self) -> Iterator[sqlite3.Connection]:
         con: sqlite3.Connection | None = None
         try:
-            con = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+            con = self._connect()
             con.execute("BEGIN IMMEDIATE")
+            _check_sidecars(self._path)
             try:
                 yield con
             except BaseException:
@@ -206,7 +237,17 @@ class AgentRegistry:
         """The only creation path. Creates a probation entry or moves ``last_seen`` forward."""
         if not _AGENT_ID.fullmatch(agent_id):
             raise _invalid("The agent id is not a valid identifier")
-        HarnessName(harness)  # unknown harness names fail here, before anything is written
+        try:
+            HarnessName(harness)  # unknown harness names fail here, before anything is written
+        except ValueError:
+            raise AgentgovernError(
+                "unknown_harness",
+                what=f"The harness {harness!r} is not known",
+                now="Nothing was changed",
+                next_step="Use one of: " + ", ".join(h.value for h in HarnessName),
+            ) from None
+        if now is not None and (now.tzinfo is None or now.utcoffset() is None):
+            raise ValueError("naive datetime rejected: an aware datetime is required")
         seen = (now if now is not None else self._clock.now()).astimezone(UTC)
         with self._tx() as con:
             fresh = AgentEntry(agent_id=agent_id, first_seen=seen, last_seen=seen)

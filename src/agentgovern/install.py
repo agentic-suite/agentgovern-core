@@ -53,10 +53,11 @@ from agentgovern.canonical import sorted_json
 from agentgovern.config import load_config
 from agentgovern.errors import AgentgovernError
 from agentgovern.layout import (
-    DIR_MODE,
     M0_DIRS,
     create_file,
     ensure_store,
+    make_private_dir,
+    safe_identifier,
     write_file_atomic,
 )
 from agentgovern.redact import redact_text
@@ -76,9 +77,6 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
     "ci": {"policy.posture": "strict", "log.level": "WARNING", "retention.activity_days": 7},
 }
-
-_KEY_PART = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)
-_UMASK = 0o077
 
 
 @dataclass(frozen=True)
@@ -176,7 +174,12 @@ def _key(project_dir: Path, path: Path) -> str:
 
 def _from_key(project_dir: Path, key: str) -> Path:
     path = Path(key)
-    if path.is_absolute() or not (project_dir / path).resolve().is_relative_to(project_dir.resolve()):
+    if (
+        not key
+        or path.is_absolute()
+        or ".." in path.parts
+        or not (project_dir / path).resolve().is_relative_to(project_dir.resolve())
+    ):
         raise _bad_manifest("an entry points outside the project")
     return project_dir / path
 
@@ -190,19 +193,113 @@ def _bad_manifest(why: str) -> AgentgovernError:
     )
 
 
-def _mkdir_private(path: Path) -> None:
-    old = os.umask(_UMASK)
-    try:
-        os.mkdir(path, DIR_MODE)
-    except OSError as exc:
+def _no_link(path: Path, *, store: bool = False) -> None:
+    """Refuse a symbolic link at ``path`` (``lstat``, so a link is never followed)."""
+    if path.is_symlink():
         raise _fail(
-            "store_unwritable",
-            f"The directory {path} cannot be created ({exc.strerror})",
-            "Nothing else was written",
-            "Pick a writable directory and run the command again",
-        ) from exc
-    finally:
-        os.umask(old)
+            "init_conflict" if not store else "store_unwritable",
+            f"{path} is a symbolic link",
+            "Nothing was written",
+            "Remove the link or replace it with a real directory or file, then run the command again",
+        )
+
+
+def _inside(project_dir: Path, path: Path) -> None:
+    """The real location of ``path`` (links resolved) must stay inside the project."""
+    if not path.resolve().is_relative_to(project_dir.resolve()):
+        raise _fail(
+            "init_conflict",
+            f"{path} resolves to a location outside the project {project_dir}",
+            "Nothing was written",
+            "Remove the symbolic link in that path, then run the command again",
+        )
+
+
+def _check_store_tree(project_dir: Path, store: Path) -> None:
+    """No link in the store, in the directories init creates, or in ``install/files``."""
+    for path in (store, *(store / n for n in M0_DIRS), store / "install" / "files"):
+        _no_link(path, store=True)
+    _inside(project_dir, store)
+
+
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
+_BACKUP = re.compile(r"files/[0-9]{1,9}", re.ASCII)
+_MAX_MODE = 0o777
+_LOOSE_BITS = 0o022  # group/other write
+_EXEC_BITS = 0o111
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _allowed_outside_store(project_dir: Path) -> set[str]:
+    """Paths a registered harness planner could plan for this project (any profile)."""
+    keys: set[str] = set()
+    for planner in HARNESS_PLANNERS:
+        for profile in PROFILES:
+            keys.update(_key(project_dir, w.path) for w in planner(project_dir, profile))
+    return keys
+
+
+def _is_ident(part: str) -> bool:
+    try:
+        safe_identifier(part)
+    except AgentgovernError:
+        return False
+    return True
+
+
+def _is_store_path(key: str) -> bool:
+    parts = Path(key).parts
+    return len(parts) >= 2 and parts[0] == STORE_NAME and parts[1] != "install"
+
+
+def _mode_ok(key: str, mode: int) -> bool:
+    """Group/other write is never restored; execute is restored only outside the store (a hook file)."""
+    return not mode & (_LOOSE_BITS | (_EXEC_BITS if _is_store_path(key) else 0))
+
+
+def _entry_fields(raw: object) -> dict[str, Any]:
+    if not isinstance(raw, dict) or set(raw) != {"path", "existed", "digest", "mode", "backup"}:
+        raise _bad_manifest("an entry has missing or unknown fields")
+    if not isinstance(raw["path"], str) or not isinstance(raw["existed"], bool):
+        raise _bad_manifest("an entry has a wrong field type")
+    return raw
+
+
+def _validate_entry(project_dir: Path, raw: object, allowed: set[str]) -> dict[str, Any]:
+    entry = _entry_fields(raw)
+    key = entry["path"]
+    _from_key(project_dir, key)
+    if not _is_store_path(key) and key not in allowed:
+        raise _bad_manifest("an entry names a path init never writes")
+    if not entry["existed"]:
+        if entry["digest"] is not None or entry["mode"] is not None or entry["backup"] is not None:
+            raise _bad_manifest("an entry for a created file carries prior state")
+        return entry
+    digest, mode, backup = entry["digest"], entry["mode"], entry["backup"]
+    if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
+        raise _bad_manifest("an entry has a malformed digest")
+    if not isinstance(backup, str) or _BACKUP.fullmatch(backup) is None:
+        raise _bad_manifest("an entry has a backup path outside install/files")
+    if isinstance(mode, bool) or not isinstance(mode, int) or not 0 <= mode <= _MAX_MODE:
+        raise _bad_manifest("an entry has a malformed mode")
+    if not _mode_ok(key, mode):
+        raise _bad_manifest("an entry has an executable or group/other-writable mode")
+    return entry
+
+
+def _validate_manifest(project_dir: Path, data: dict[str, Any]) -> list[dict[str, Any]]:
+    allowed = _allowed_outside_store(project_dir)
+    entries = [_validate_entry(project_dir, e, allowed) for e in data["entries"]]
+    if len({e["path"] for e in entries}) != len(entries):
+        raise _bad_manifest("a path is listed twice")
+    for d in data["created_dirs"]:
+        if not isinstance(d, str):
+            raise _bad_manifest("a directory entry has a wrong type")
+        parts = Path(d).parts
+        if not parts or parts[0] != STORE_NAME or not all(_is_ident(p) for p in parts[1:]):
+            raise _bad_manifest("a directory entry is outside the store")
+        _from_key(project_dir, d)
+    return entries
 
 
 # ---------------------------------------------------------------------------- config text
@@ -229,7 +326,7 @@ def _render_config(profile: str, settings: Mapping[str, Any]) -> bytes:
     sections: dict[tuple[str, ...], dict[str, Any]] = {}
     for dotted, value in settings.items():
         parts = dotted.split(".")
-        if not all(_KEY_PART.fullmatch(p) for p in parts):
+        if not all(_is_ident(p) for p in parts):
             raise _fail(
                 "config_invalid",
                 f"The config key {dotted!r} is not valid",
@@ -260,14 +357,18 @@ def _validate(data: bytes) -> None:
 
 
 def _prior(path: Path) -> bytes | None:
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
         raise _fail(
             "init_conflict",
             f"{path} exists and is not a regular file",
             "Nothing was written",
             "Move it aside or remove it, then run init again",
         )
-    return path.read_bytes() if path.exists() else None
+    return path.read_bytes()
 
 
 # ---------------------------------------------------------------------------- init
@@ -293,6 +394,7 @@ def plan_init(
         settings["policy.posture"] = posture
     settings.update(overrides)
     store = project_dir / STORE_NAME
+    _check_store_tree(project_dir, store)
     config_bytes = _render_config(profile, settings)
     _validate(config_bytes)
     targets = [(store / "config.toml", config_bytes)]
@@ -301,16 +403,23 @@ def plan_init(
     writes = []
     for path, new in targets:
         _key(project_dir, path)
+        _inside(project_dir, path.parent)
         old = _prior(path)
         writes.append(
             PlannedWrite(path, "create" if old is None else "modify", new, old, _diff(path, old, new))
         )
     wanted = [store, *(store / name for name in M0_DIRS)]
-    return Plan(project_dir, store, profile, tuple(writes), tuple(d for d in wanted if not d.exists()))
+    return Plan(
+        project_dir,
+        store,
+        profile,
+        tuple(writes),
+        tuple(d for d in wanted if not d.exists() and not d.is_symlink()),
+    )
 
 
 def render_plan(plan: Plan | UninstallPlan) -> str:
-    """Every path, the action and the diffs, passed through the redactor."""
+    """Every path, the action and the diffs, redacted, with control characters shown as ``\\xNN``."""
     lines: list[str] = []
     if isinstance(plan, Plan):
         lines.append(f"agentgovern init (profile {plan.profile}) will write:")
@@ -328,7 +437,8 @@ def render_plan(plan: Plan | UninstallPlan) -> str:
         lines.append(f"  remove {plan.manifest} last")
         for u in plan.undo:
             lines += ["", u.diff.rstrip("\n") if u.diff else f"(no changes to {u.path})"]
-    return redact_text("\n".join(lines) + "\n")
+    text = redact_text("\n".join(lines) + "\n")
+    return _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
 
 
 def _gate(*, is_tty: bool, yes: bool, dry_run: bool, confirm: Callable[[str], bool], question: str) -> bool:
@@ -349,8 +459,12 @@ def _gate(*, is_tty: bool, yes: bool, dry_run: bool, confirm: Callable[[str], bo
 
 def _load_manifest(store: Path) -> dict[str, Any] | None:
     path = store / "install" / "manifest.json"
-    if not path.exists():
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         return None
+    if not stat.S_ISREG(info.st_mode):
+        raise _bad_manifest("it is not a regular file")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
@@ -372,13 +486,37 @@ def apply_init(
 ) -> Result:
     if not _gate(is_tty=is_tty, yes=yes, dry_run=dry_run, confirm=confirm, question="Write these files?"):
         return Result("init", dry_run, False)
+    _check_store_tree(plan.project_dir, plan.store)
+    modes: dict[Path, int] = {}
+    for w in plan.writes:
+        _inside(plan.project_dir, w.path.parent)
+        if (
+            _prior(w.path) != w.old_bytes
+        ):  # the consent prompt can wait; an edit made meanwhile must not be lost
+            raise _fail(
+                "init_conflict",
+                f"{w.path} changed after the plan was made",
+                "Nothing was written",
+                "Run init again to see the current plan",
+            )
+        if w.old_bytes is not None:
+            modes[w.path] = stat.S_IMODE(w.path.lstat().st_mode)
+            if not _mode_ok(_key(plan.project_dir, w.path), modes[w.path]):
+                raise _fail(
+                    "init_conflict",
+                    f"{w.path} has a mode that uninstall could not restore safely",
+                    "Nothing was written",
+                    "Run chmod 644 on it, then run init again",
+                )
     existing = _load_manifest(plan.store)
+    if existing is not None:
+        _validate_manifest(plan.project_dir, existing)
     ensure_store(plan.store)
     install_dir = plan.store / "install"
     files_dir = install_dir / "files"
     created = [_key(plan.project_dir, d) for d in plan.new_dirs]
     if not files_dir.is_dir():
-        _mkdir_private(files_dir)
+        make_private_dir(files_dir)
         created.append(_key(plan.project_dir, files_dir))
     manifest: dict[str, Any] = existing or {"schema": SCHEMA, "created_dirs": [], "entries": []}
     manifest["created_dirs"] = sorted({*manifest["created_dirs"], *created})
@@ -399,7 +537,7 @@ def apply_init(
         if w.old_bytes is not None:
             name = f"files/{number}"
             create_file(install_dir / name, w.old_bytes)
-            entry.update(digest=_sha(w.old_bytes), mode=stat.S_IMODE(w.path.stat().st_mode), backup=name)
+            entry.update(digest=_sha(w.old_bytes), mode=modes[w.path], backup=name)
         manifest["entries"].append(entry)
     write_file_atomic(install_dir / "manifest.json", (sorted_json(manifest, indent=2) + "\n").encode())
     for w in plan.writes:
@@ -421,13 +559,19 @@ def plan_uninstall(project_dir: Path) -> UninstallPlan:
             "Nothing was changed",
             "Run uninstall in the project where init was run",
         )
+    _check_store_tree(project_dir, store)
+    entries = _validate_manifest(project_dir, manifest)
     undo: list[PlannedUndo] = []
-    for entry in manifest["entries"]:
+    for entry in entries:
         path = _from_key(project_dir, entry["path"])
+        _no_link(path)
+        _inside(project_dir, path.parent)
         current = path.read_bytes() if path.is_file() else None
         if entry["existed"]:
             backup = store / "install" / entry["backup"]
-            prior = backup.read_bytes() if backup.is_file() else b""
+            if backup.is_symlink() or not backup.is_file():
+                raise _bad_manifest(f"the saved copy of {path} is missing")
+            prior = backup.read_bytes()
             if _sha(prior) != entry["digest"]:
                 raise _bad_manifest(f"the saved copy of {path} does not match its digest")
             undo.append(
@@ -459,10 +603,10 @@ def apply_uninstall(
             write_file_atomic(u.path, u.prior_bytes)
             os.chmod(u.path, u.prior_mode)
         done.append(u.path)
+    plan.manifest.unlink()  # the manifest goes before the backups: an interrupted run can be repeated
     for u in plan.undo:
         if u.backup is not None:
             u.backup.unlink(missing_ok=True)
-    plan.manifest.unlink()
     kept: list[Path] = []
     for directory in sorted(plan.created_dirs, key=lambda d: len(d.parts), reverse=True):
         try:
