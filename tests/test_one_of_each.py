@@ -232,3 +232,42 @@ def test_private_directory_creator_home_and_plain_mkdir_pass(tmp_path: Path) -> 
 def test_longer_pattern_embedding_the_class_is_not_a_copy(tmp_path: Path) -> None:
     body = 'import re\nX = re.compile(r"^\\s*([a-zA-Z0-9_-]+)\\s*=")\n'
     assert _bad(tmp_path, body) == []
+
+
+# --- 1.12: signing rules (design ledger §2.2) --------------------------------------------------
+
+
+def test_ed25519_outside_record_sign_fails(tmp_path: Path) -> None:
+    body = "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey\n"
+    out = _bad(tmp_path, body, name="other.py")
+    assert len(out) == 1
+    assert "ed25519 imported outside record/sign/" in out[0]
+    assert len(_bad(tmp_path / "b", "import nacl.ed25519\n", name="record/ledger/writer.py")) == 1
+    assert len(_bad(tmp_path / "c", "from cryptography.hazmat.primitives.asymmetric import ed25519\n")) == 1
+
+
+def test_ed25519_under_record_sign_is_fine(tmp_path: Path) -> None:
+    body = "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey\n"
+    assert _bad(tmp_path, body, name="record/sign/signer.py") == []
+    assert _bad(tmp_path / "b", body, name="record/sign/keys.py") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import hashlib\n\n\ndef f(b: bytes) -> str:\n    return hashlib.sha256(b).hexdigest()\n",
+        "import hashlib as h\n\n\ndef f(b: bytes) -> str:\n    return h.sha256(b).hexdigest()\n",
+        "from hashlib import sha256\n\n\ndef f(b: bytes) -> str:\n    return sha256(b).hexdigest()\n",
+    ],
+)
+def test_sha256_under_record_outside_sign_keys_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body, name="record/ledger/envelope.py")
+    assert len(out) == 1
+    assert "hashlib.sha256 called under record/" in out[0]
+    assert _bad(tmp_path / "b", body, name="record/sign/signer.py") != []
+
+
+def test_sha256_in_sign_keys_and_flat_files_is_fine(tmp_path: Path) -> None:
+    body = "import hashlib\n\n\ndef f(b: bytes) -> str:\n    return hashlib.sha256(b).hexdigest()\n"
+    assert _bad(tmp_path, body, name="record/sign/keys.py") == []
+    assert _bad(tmp_path / "b", body, name="canonical.py") == []
