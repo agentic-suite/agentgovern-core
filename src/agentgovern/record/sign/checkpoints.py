@@ -23,8 +23,9 @@ Verifying
 * ``self`` reads "integrity only (self-attested)", never attribution, and never consults a trust store;
 * ``keyed`` is returned only when the trust store (1.14, the ``TrustCheck`` hook) accepts the key for
   ``ledger`` at the signing time; with no trust store, or a refusing one, it is ``untrusted_key`` (I1);
-* ``unsigned`` is valid and labelled (Q19); a stripped signature on a signed or ``keyed`` artifact is not
-  ``unsigned`` but ``bad_signature``;
+* ``unsigned`` is valid and labelled (Q19) only in a store that has never signed. A store with a ledger key
+  or any signed checkpoint must be signed: the caller says so with ``require_signature`` and an unsigned
+  item is then ``bad_signature``. So is a partly stripped one, or a ``keyed`` claim with no signature;
 * a missing public key is ``key_unavailable`` (K9), a fact the caller supplies, not a guess.
 """
 
@@ -35,8 +36,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
+from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.checkpoint import Checkpoint, Segment
-from agentgovern.record.sign.keys import ALG, PurposeError, key_id_of, list_keys
+from agentgovern.record.sign.keys import ALG, PurposeError, key_id_of, scan_keys
 from agentgovern.record.sign.signer import Signer, open_signer, sign_subject, verify_signature
 
 PURPOSE = "ledger"
@@ -127,13 +129,26 @@ class LedgerCheckpointSigner:
         return f"LedgerCheckpointSigner(key_id={self.signer.key_id!r}, attestation={self.attestation!r})"
 
 
+def store_has_ledger_key(store: Path) -> bool:
+    """True when ``secrets/`` holds a ledger key, or a key that cannot be read (it may be one).
+
+    One of the two reasons a store requires signatures; the other, any signed checkpoint or seal, is for
+    the caller that has the ledger.
+    """
+    try:
+        found = scan_keys(store)
+    except AgentgovernError:  # secrets/ cannot be listed: assume it holds one
+        return True
+    return bool(found.unreadable) or any(r.purpose == PURPOSE for r in found.records)
+
+
 def ledger_checkpoint_signer(store: Path, *, signer_name: str | None = None) -> LedgerCheckpointSigner | None:
     """The signer for the store's newest ``ledger`` key, or ``None`` when the store has none (Q19).
 
-    A key that exists but cannot be used (loose mode, mismatch) raises ``signing_key_missing``: the ledger
-    does not quietly fall back to writing unsigned checkpoints (I1).
+    A key that exists but cannot be used (record missing or corrupt, loose mode, mismatch) raises
+    ``signing_key_missing``: the ledger does not fall back to unsigned checkpoints or to an older key (I1).
     """
-    if not list_keys(store, PURPOSE):
+    if not store_has_ledger_key(store):
         return None
     return LedgerCheckpointSigner(open_signer(store, PURPOSE), signer_name=signer_name)
 
@@ -159,15 +174,21 @@ def verify_checkpoint_signature(
     item: Checkpoint | Segment,
     public_key: bytes | None,
     trust: TrustCheck | None = None,
+    *,
+    require_signature: bool = False,
 ) -> SignatureResult:
     """Label the signature of a checkpoint or segment seal. Pure: no file, clock or trust-store access.
 
     ``public_key`` is the raw 32-byte key for ``item.key_id`` (``None`` when the caller has none).
     ``trust`` is the 1.14 hook; without it a ``keyed`` claim is ``untrusted_key``.
+    ``require_signature`` is true when the store has a ledger key or any signed checkpoint or seal; an
+    unsigned item is then ``bad_signature``.
     """
     if item.sig is None and item.key_id is None and item.alg is None:
         if item.attestation == "keyed":
             return SignatureResult("bad_signature", "it claims to be keyed but carries no signature")
+        if require_signature:
+            return SignatureResult("bad_signature", "this store requires signatures and there is none")
         return SignatureResult("unsigned", "the artifact carries no signature")
     early = _before_signature(item, public_key)
     if early is not None:
@@ -191,7 +212,11 @@ def _attribution(item: Checkpoint | Segment, key_id: str, trust: TrustCheck | No
 
 
 def verify_segment_signature(
-    seg: Segment, public_key: bytes | None, trust: TrustCheck | None = None
+    seg: Segment,
+    public_key: bytes | None,
+    trust: TrustCheck | None = None,
+    *,
+    require_signature: bool = False,
 ) -> SignatureResult:
     """``verify_checkpoint_signature`` for a segment seal (judged at ``sealed_at``)."""
-    return verify_checkpoint_signature(seg, public_key, trust)
+    return verify_checkpoint_signature(seg, public_key, trust, require_signature=require_signature)

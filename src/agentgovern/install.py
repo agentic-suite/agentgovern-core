@@ -61,7 +61,8 @@ from agentgovern.layout import (
     safe_identifier,
     write_file_atomic,
 )
-from agentgovern.record.sign.keys import generate_key, list_keys
+from agentgovern.record.sign.checkpoints import store_has_ledger_key
+from agentgovern.record.sign.keys import generate_key
 from agentgovern.redact import redact_text
 
 SCHEMA = "agentgovern.install.v1"
@@ -424,7 +425,7 @@ def plan_init(
         profile,
         tuple(writes),
         tuple(d for d in wanted if not d.exists() and not d.is_symlink()),
-        creates_ledger_key=ledger_key and not list_keys(store, "ledger"),
+        creates_ledger_key=ledger_key and not store_has_ledger_key(store),
     )
 
 
@@ -556,7 +557,7 @@ def apply_init(
     write_file_atomic(install_dir / "manifest.json", (sorted_json(manifest, indent=2) + "\n").encode())
     for w in plan.writes:
         write_file_atomic(w.path, w.new_bytes)
-    if plan.creates_ledger_key and not list_keys(plan.store, "ledger"):
+    if plan.creates_ledger_key and not store_has_ledger_key(plan.store):
         generate_key(plan.store, "ledger", SystemClock())  # self-attested; uninstall never removes it
     return Result("init", False, True, tuple(w.path for w in plan.writes))
 

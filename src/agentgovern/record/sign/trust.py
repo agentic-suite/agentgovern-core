@@ -68,7 +68,10 @@ _FIELDS = frozenset({"key_id", "purpose", "signer", "not_before", "not_after", "
 def parse_time(value: object) -> datetime | None:
     """A UTC instant from ``Z`` stamp text or an aware ``datetime``; ``None`` for anything else."""
     if isinstance(value, datetime):
-        return value.astimezone(UTC) if value.tzinfo is not None else None
+        try:
+            return value.astimezone(UTC) if value.tzinfo is not None else None
+        except OverflowError:  # an offset that carries year 1 or 9999 out of range
+            return None
     if isinstance(value, str):
         try:
             return datetime.strptime(value, _TS_FORMAT).replace(tzinfo=UTC)
@@ -151,6 +154,8 @@ def parse_trust(text: str, source: str) -> list[TrustEntry]:
         data = parse_toml(text)
     except ValueError as exc:  # tomllib.TOMLDecodeError
         raise _invalid(source, f"is not valid TOML ({exc})") from None
+    except RecursionError:
+        raise _invalid(source, "is nested too deeply to read") from None
     tables = data.get("key", [])
     if set(data) - {"key"} or not isinstance(tables, list):
         raise _invalid(source, "must hold only [[key]] tables")

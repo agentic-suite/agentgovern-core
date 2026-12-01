@@ -18,8 +18,11 @@ What rotation does and does not do
 * It does not edit a trust file: ``trust.toml`` is the owner's file. To make the new key ``keyed``, list
   it there. ``SupersededTrust`` makes the old key stop being accepted for artifacts at or after
   ``rotated_at`` whatever its window says.
-* If the append fails the new key already exists on disk, unused; run rotation again to use it or
-  leave it. Key files are never removed by this code.
+* The new key carries a ``.pending`` marker until its record is appended. A pending key neither signs nor
+  counts as the key to retire, so after a failed append the old key goes on signing and a rerun retires the
+  old key into that same pending key. Key files are never removed by this code.
+* A crash between the append and the removal of the marker makes the rerun append the same link again;
+  ``verify_rotation_chain`` accepts an exact repeat of the last link. Until the rerun the old key signs.
 """
 
 from __future__ import annotations
@@ -44,9 +47,14 @@ from agentgovern.record.sign.keys import (
     b64u_decode,
     b64u_encode,
     check_purpose,
+    clear_pending,
+    generate_key,
+    is_pending,
     key_id_of,
+    key_missing,
+    scan_keys,
 )
-from agentgovern.record.sign.signer import ROTATION_DOMAIN, Ed25519Signer, create_signer, open_signer
+from agentgovern.record.sign.signer import ROTATION_DOMAIN, Ed25519Signer, open_signer
 from agentgovern.record.sign.trust import parse_time, publish_key
 
 if TYPE_CHECKING:
@@ -111,6 +119,13 @@ def build_rotation_payload(old: Ed25519Signer, new: Ed25519Signer, rotated_at: s
     return {**subject, "sig_old": b64u_encode(old.sign(data)), "sig_new": b64u_encode(new.sign(data))}
 
 
+def _unused_key(store: Path, purpose: str, clock: Clock) -> Ed25519Signer:
+    """The pending key an earlier, unfinished rotation left, else a new pending one."""
+    left = [r for r in scan_keys(store).records if r.purpose == purpose and is_pending(store, r.key_id)]
+    record = left[-1] if left else generate_key(store, purpose, clock, pending=True)
+    return open_signer(store, purpose, record.key_id)
+
+
 def rotate_key(
     store: Path,
     ledger: Ledger,
@@ -121,16 +136,23 @@ def rotate_key(
 ) -> Rotation:
     """Replace the ``purpose`` key: make a new one, publish both, append the signed rotation record.
 
-    ``old_key_id`` names the key being retired (default: the newest key of ``purpose``). With no such
-    key this fails closed (``signing_key_missing``) before anything is created.
+    ``old_key_id`` names the key being retired (default: the newest key of ``purpose`` that is not pending).
+    With no such key this fails closed (``signing_key_missing``) before anything is created.
     """
     checked = check_purpose(purpose)
     old = open_signer(store, checked, old_key_id)
-    new = create_signer(store, checked, clock)
+    if is_pending(store, old.key_id):
+        raise key_missing(
+            f"Key {old.key_id} is still pending a rotation, so it cannot be the key retired",
+            now="Nothing was signed",
+            next_step="Rotate without naming a key, which finishes the pending rotation",
+        )
+    new = _unused_key(store, checked, clock)
     publish_key(store, old.record)
     publish_key(store, new.record)
     payload = build_rotation_payload(old, new, clock.now().strftime(_TS_FORMAT))
     event = ledger.append(EVENT_TYPE, payload, ctx=None)
+    clear_pending(store, new.key_id)
     return Rotation(payload, event, new)
 
 
@@ -257,10 +279,42 @@ class RotationChain:
     reason: str = ""
 
 
+def _link_problem(
+    payload: Mapping[str, Any],
+    previous: Mapping[str, Any] | None,
+    current: str,
+    keys: Mapping[str, bytes],
+    purpose: str | None,
+) -> tuple[str, bool]:
+    """What stops ``payload`` being the next link, or ``""``; and whether it repeats the last one."""
+    repeat = previous is not None and all(
+        payload.get(name) == previous.get(name) for name in ("old_key_id", "new_key_id", "purpose")
+    )
+    if not repeat and payload.get("old_key_id") != current:
+        return "does not retire the current key", repeat
+    if purpose is not None and payload.get("purpose") != purpose:
+        return "changes the purpose of the key", repeat
+    if previous is not None:
+        before, now = parse_time(previous.get("rotated_at")), parse_time(payload.get("rotated_at"))
+        if before is not None and now is not None and now <= before:
+            return "rotated_at is not after the rotation before it", repeat
+    if not repeat and str(payload.get("new_key_id")) in keys:
+        return "brings back a key already in the chain", repeat
+    return "", repeat
+
+
 def verify_rotation_chain(
-    payloads: Sequence[Mapping[str, Any]], root_key_id: str, root_public_key: bytes
+    payloads: Sequence[Mapping[str, Any]],
+    root_key_id: str,
+    root_public_key: bytes,
+    *,
+    purpose: str | None = None,
 ) -> RotationChain:
     """Walk rotation records from a root key (design §11.5): each must retire the key the last one made.
+
+    The purpose must stay the same all the way (``purpose``, the root key's, when the caller knows it, else
+    the first record's), ``rotated_at`` must increase and no key may come back. An exact repeat of the last
+    link, with a later ``rotated_at``, is accepted (a rotation rerun after a crash).
 
     Returns every public key reached, so a verifier holding only the first key and the ledger can check
     checkpoints signed by later keys. ``ok`` is false at the first hole, wrong order or invalid record;
@@ -270,16 +324,18 @@ def verify_rotation_chain(
         return RotationChain(False, {}, root_key_id, (), "the root public key is not the key named")
     keys: dict[str, bytes] = {root_key_id: root_public_key}
     current = root_key_id
+    previous: Mapping[str, Any] | None = None
     results: list[SignatureResult] = []
     for number, payload in enumerate(payloads, start=1):
-        if payload.get("old_key_id") != current:
-            return RotationChain(
-                False, keys, current, tuple(results), f"rotation #{number} does not retire the current key"
-            )
-        result = verify_rotation(payload, keys[current], None)
-        results.append(result)
-        if result.failing:
-            return RotationChain(False, keys, current, tuple(results), f"rotation #{number}: {result.reason}")
+        problem, repeat = _link_problem(payload, previous, current, keys, purpose)
+        if not problem:
+            signed_by = str(payload["old_key_id"]) if repeat else current
+            result = verify_rotation(payload, keys[signed_by], None)
+            results.append(result)
+            problem = result.reason if result.failing else ""
+        if problem:
+            return RotationChain(False, keys, current, tuple(results), f"rotation #{number}: {problem}")
+        previous, purpose = payload, str(payload["purpose"])
         current = str(payload["new_key_id"])
         keys[current] = b64u_decode(str(payload["new_public_key"]))
     return RotationChain(True, keys, current, tuple(results))
