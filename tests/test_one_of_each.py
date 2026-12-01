@@ -129,3 +129,106 @@ def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
 
 def test_real_tree_is_clean() -> None:
     assert check.scan(ROOT) == []
+
+
+def _bad(tmp_path: Path, body: str, *, name: str = "other.py") -> list[str]:
+    out: list[str] = check.scan(_tree(tmp_path, {**CLEAN, name: body}))
+    return out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import time\nx = time.time_ns()\n",
+        "import time\nx = time.perf_counter()\n",
+        "import time\nx = time.perf_counter_ns()\n",
+        "import datetime\nx = datetime.date.today()\n",
+        "from datetime import date\nx = date.today()\n",
+        "from datetime import datetime\nx = datetime.today()\n",
+        "import time as t\nx = t.time()\n",
+        "import time as t\nx = t.monotonic_ns()\n",
+        "from datetime import datetime as dt\nx = dt.now()\n",
+        "from time import time\nx = time()\n",
+        "from time import time as now\nx = now()\n",
+        "from time import perf_counter\nx = perf_counter()\n",
+        "import datetime as d\nx = d.datetime.utcnow()\n",
+    ],
+)
+def test_clock_reads_in_every_spelling_fail(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert len(out) == 1, out
+    assert "clock.py" in out[0]
+
+
+def test_clock_names_that_are_not_clock_reads_pass(tmp_path: Path) -> None:
+    assert _bad(tmp_path, "import time\ntime.sleep(1)\nx = dt.now()\n") == []
+
+
+def test_clock_reads_are_fine_in_clock_py(tmp_path: Path) -> None:
+    body = "import time\nfrom datetime import date\nx = time.perf_counter_ns()\ny = date.today()\n"
+    assert _bad(tmp_path, body, name="clock.py") == []
+
+
+def test_raise_system_exit_literal_outside_cli_fails(tmp_path: Path) -> None:
+    out = _bad(tmp_path, "def f() -> None:\n    raise SystemExit(2)\n")
+    assert len(out) == 1
+    assert "SystemExit" in out[0]
+
+
+def test_raise_system_exit_non_literal_or_in_cli_is_fine(tmp_path: Path) -> None:
+    assert _bad(tmp_path / "a", "def f(c: int) -> None:\n    raise SystemExit(c)\n") == []
+    assert _bad(tmp_path / "b", "def f() -> None:\n    raise SystemExit\n") == []
+    assert _bad(tmp_path / "c", "def f() -> None:\n    raise SystemExit(2)\n", name="cli.py") == []
+
+
+def test_second_criticality_fails(tmp_path: Path) -> None:
+    out = _bad(tmp_path, "class Criticality:\n    pass\n", name="config.py")
+    assert len(out) == 1
+    assert "Criticality" in out[0]
+    assert _bad(tmp_path / "home", "class Criticality:\n    pass\n", name="decision.py") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'import re\nX = re.compile(r"^[a-zA-Z0-9_-]+$")\n',
+        'import re\nX = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)\n',
+        'import re\nok = re.fullmatch("[a-zA-Z0-9_-]+", "x")\n',
+    ],
+)
+def test_identifier_regex_outside_layout_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert len(out) == 1, out
+    assert "layout.py" in out[0]
+
+
+def test_identifier_regex_home_and_other_regexes_pass(tmp_path: Path) -> None:
+    home = 'import re\nX = re.compile(r"[a-zA-Z0-9_-]+")\n'
+    assert _bad(tmp_path, home, name="layout.py") == []
+    assert _bad(tmp_path / "b", 'import re\nX = re.compile(r"[a-z]+")\n') == []
+    assert _bad(tmp_path / "c", 'DOC = "ids match [a-zA-Z0-9_-]+"\n') == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import os\nos.mkdir('p', 0o700)\n",
+        "import os\nos.makedirs('p', mode=0o700)\n",
+        "from pathlib import Path\nPath('p').mkdir(mode=0o700, parents=True)\n",
+        "import os\nfrom agentgovern.layout import DIR_MODE\nos.mkdir('p', DIR_MODE)\n",
+    ],
+)
+def test_private_directory_creator_outside_layout_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert len(out) == 1, out
+    assert "layout.py" in out[0]
+
+
+def test_private_directory_creator_home_and_plain_mkdir_pass(tmp_path: Path) -> None:
+    assert _bad(tmp_path, "import os\nos.mkdir('p', 0o700)\n", name="layout.py") == []
+    assert _bad(tmp_path / "b", "from pathlib import Path\nPath('p').mkdir(parents=True)\n") == []
+
+
+def test_longer_pattern_embedding_the_class_is_not_a_copy(tmp_path: Path) -> None:
+    body = 'import re\nX = re.compile(r"^\\s*([a-zA-Z0-9_-]+)\\s*=")\n'
+    assert _bad(tmp_path, body) == []

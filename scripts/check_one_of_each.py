@@ -26,27 +26,39 @@ CLASS_HOMES: dict[str, str] = {
     "Config": "config.py",
     "Clock": "clock.py",
     "Redactor": "redact.py",
+    "Criticality": "decision.py",
 }
 
 TOMLLIB_HOME = "config.py"
 CLOCK_HOME = "clock.py"
 CANONICAL_HOME = "canonical.py"
 EXIT_HOME = "cli.py"
+LAYOUT_HOME = "layout.py"  # identifier regex and private-directory creation live here
 
-# Calls that read the wall or monotonic clock: only clock.py may make them.
+# Calls that read the wall or monotonic clock: only clock.py may make them. Matched on the last two
+# parts of the call name AFTER import aliases are resolved (``import time as t`` -> ``time.time``).
 CLOCK_CALLS: frozenset[str] = frozenset(
     {
         "datetime.now",
         "datetime.utcnow",
+        "datetime.today",
+        "date.today",
         "time.time",
+        "time.time_ns",
         "time.monotonic",
         "time.monotonic_ns",
+        "time.perf_counter",
+        "time.perf_counter_ns",
     }
 )
-# Names that become clock calls when imported bare (``from time import time``).
-CLOCK_FROM_IMPORTS: dict[str, frozenset[str]] = {
-    "time": frozenset({"time", "monotonic", "monotonic_ns"}),
-}
+
+# The one identifier character class (layout.safe_identifier); a whole-pattern copy of it elsewhere
+# is a second copy. Both spellings seen in the tree are listed. A longer pattern that merely embeds
+# the class (a TOML key grammar, say) is not flagged.
+IDENT_CLASSES: tuple[str, ...] = ("a-zA-Z0-9_-", "A-Za-z0-9_-")
+RE_FUNCS: frozenset[str] = frozenset(
+    {"compile", "match", "fullmatch", "search", "sub", "findall", "finditer", "split"}
+)
 
 # Existing json.dumps(sort_keys=...) uses outside canonical.py that are tolerated for now.
 # Modules allowed to call json.dumps(sort_keys=...) besides canonical.py. Empty: use
@@ -90,26 +102,91 @@ def _check_declarations(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
                 yield node.lineno, f"tomllib imported outside {TOMLLIB_HOME}"
 
 
-def _bare_clock_names(tree: ast.AST) -> set[str]:
-    """Local names bound by ``from time import time`` and friends."""
-    names: set[str] = set()
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Local name -> qualified name for every import (``import time as t``, ``from x import y as z``)."""
+    out: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            wanted = CLOCK_FROM_IMPORTS.get(node.module or "", frozenset())
-            names.update(a.asname or a.name for a in node.names if a.name in wanted)
-    return names
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                out[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for a in node.names:
+                out[a.asname or a.name] = f"{node.module}.{a.name}"
+    return out
+
+
+def _resolve(name: str, aliases: dict[str, str]) -> str:
+    head, _, rest = name.partition(".")
+    full = aliases.get(head, head)
+    return f"{full}.{rest}" if rest else full
+
+
+def _literal_int(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool)
+
+
+def _mkdir_mode(node: ast.Call) -> ast.expr | None:
+    """The mode argument of ``os.mkdir``/``os.makedirs``/``Path.mkdir``, if one is given."""
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            return kw.value
+    name = _dotted(node.func)
+    if name in {"os.mkdir", "os.makedirs"} and len(node.args) >= 2:
+        return node.args[1]
+    return None
+
+
+def _is_private_mode(node: ast.expr | None) -> bool:
+    return _literal_int(node) or (isinstance(node, ast.Name | ast.Attribute) and "MODE" in ast.unparse(node))
+
+
+def _is_ident_regex(pattern: str) -> bool:
+    """True for ``[a-zA-Z0-9_-]+`` with optional ``^``/``$`` anchors: the whole pattern, not a part."""
+    core = pattern.removeprefix("^").removesuffix("$").removesuffix("\\Z")
+    return core in {f"[{c}]+" for c in IDENT_CLASSES}
+
+
+def _check_duplicates(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
+    """A second identifier regex, a second private-directory creator, raise SystemExit(<int>)."""
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Raise)
+            and isinstance(node.exc, ast.Call)
+            and rel != EXIT_HOME
+            and _dotted(node.exc.func) == "SystemExit"
+            and _literal_int(node.exc.args[0] if node.exc.args else None)
+        ):
+            yield node.lineno, f"raise SystemExit with a literal exit code outside {EXIT_HOME}"
+        if not isinstance(node, ast.Call) or rel == LAYOUT_HOME:
+            continue
+        name = _dotted(node.func) or ""
+        first = node.args[0] if node.args else None
+        if (
+            name.startswith("re.")
+            and name.split(".")[-1] in RE_FUNCS
+            and isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and _is_ident_regex(first.value)
+        ):
+            yield node.lineno, f"identifier regex outside {LAYOUT_HOME}; use layout.safe_identifier"
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"mkdir", "makedirs"}
+            and _is_private_mode(_mkdir_mode(node))
+        ):
+            yield node.lineno, f"private directory created outside {LAYOUT_HOME}; use the layout creator"
 
 
 def _check_calls(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
-    """Clock reads, json.dumps(sort_keys=...) and sys.exit(<int literal>)."""
-    bare_clock = _bare_clock_names(tree)
+    """Clock reads (aliases resolved), json.dumps(sort_keys=...) and sys.exit(<int literal>)."""
+    aliases = _aliases(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         name = _dotted(node.func)
         if name is None:
             continue
-        if rel != CLOCK_HOME and (_tail2(name) in CLOCK_CALLS or name in bare_clock):
+        if rel != CLOCK_HOME and _tail2(_resolve(name, aliases)) in CLOCK_CALLS:
             yield node.lineno, f"{name}() called outside {CLOCK_HOME}"
         if (
             rel != CANONICAL_HOME
@@ -132,6 +209,7 @@ def _check_file(path: Path, rel: str) -> Iterator[tuple[int, str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     yield from _check_declarations(tree, rel)
     yield from _check_calls(tree, rel)
+    yield from _check_duplicates(tree, rel)
 
 
 def scan(root: Path) -> list[str]:
