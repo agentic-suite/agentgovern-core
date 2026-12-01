@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a newer push to the same pull request cancels the old run; a push to main never does.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   UV_PYTHON: "3.11"
@@ -120,6 +121,16 @@ jobs:
           fi
           failed=0
           for sha in $(git rev-list --no-merges "$range"); do
+            author="$(git log -1 --format='%an' "$sha")"
+            committer="$(git log -1 --format='%cn <%ce>' "$sha")"
+            if [ "$author" = "dependabot[bot]" ]; then
+              echo "Skipped $sha: authored by dependabot[bot]."
+              continue
+            fi
+            if [ "$committer" = "GitHub <noreply@github.com>" ]; then
+              echo "Skipped $sha: committed by GitHub <noreply@github.com> (web-flow merge)."
+              continue
+            fi
             if ! git log -1 --format=%B "$sha" | grep -qE '^Signed-off-by: .+ <.+>$'; then
               echo "::error::Commit $sha has no Signed-off-by line (use: git commit -s)."
               failed=1
