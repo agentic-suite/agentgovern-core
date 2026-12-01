@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.grant.issued.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A standing grant was issued.",
+  "properties": {},
+  "title": "GrantIssued",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

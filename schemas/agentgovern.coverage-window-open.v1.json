@@ -1,0 +1,26 @@
+{
+  "$id": "agentgovern.coverage-window-open.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Recording started; opens a coverage window.",
+  "properties": {
+    "config_digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Config Digest"
+    }
+  },
+  "title": "CoverageWindowOpen",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.drift-detected.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Observed behaviour drifted from its baseline.",
+  "properties": {},
+  "title": "DriftDetected",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

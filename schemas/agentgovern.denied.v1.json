@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "EnforcedBy": {
+      "enum": [
+        "hook",
+        "proxy",
+        "credentials",
+        "stop",
+        "none",
+        "unknown"
+      ],
+      "title": "EnforcedBy",
+      "type": "string"
+    },
+    "RecordPhase": {
+      "enum": [
+        "pre",
+        "post",
+        "unknown"
+      ],
+      "title": "RecordPhase",
+      "type": "string"
+    }
+  },
+  "$id": "agentgovern.denied.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A tool call or request was denied. Carries phase and enforcer; never inferred (RE-13a).",
+  "properties": {
+    "enforced_by": {
+      "$ref": "#/$defs/EnforcedBy",
+      "default": "unknown"
+    },
+    "record_phase": {
+      "$ref": "#/$defs/RecordPhase",
+      "default": "unknown"
+    }
+  },
+  "title": "Denied",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$id": "agentgovern.ledger.tombstoned.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A payload was nulled. Names the tombstoned record by ``seq`` (verify checks it).",
+  "properties": {
+    "hold_checked": {
+      "title": "Hold Checked",
+      "type": "boolean"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seq",
+    "reason",
+    "hold_checked"
+  ],
+  "title": "LedgerTombstoned",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

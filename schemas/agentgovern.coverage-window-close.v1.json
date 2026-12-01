@@ -1,0 +1,26 @@
+{
+  "$id": "agentgovern.coverage-window-close.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Recording stopped cleanly; closes the coverage window.",
+  "properties": {
+    "config_digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Config Digest"
+    }
+  },
+  "title": "CoverageWindowClose",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

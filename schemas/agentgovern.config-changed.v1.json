@@ -1,0 +1,46 @@
+{
+  "$id": "agentgovern.config-changed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A config key changed (key, old and new value after redaction, never a secret).\n\nOne type for RE-31 ``recorder-config-changed`` and RE-32 ``config-changed`` (Q3).",
+  "properties": {
+    "config_digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Config Digest"
+    },
+    "key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Key"
+    },
+    "new": {
+      "default": null,
+      "title": "New"
+    },
+    "old": {
+      "default": null,
+      "title": "Old"
+    }
+  },
+  "title": "ConfigChanged",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

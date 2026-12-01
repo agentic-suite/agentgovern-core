@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.tool-surface-changed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "The set or shape of tools an agent can reach changed.",
+  "properties": {},
+  "title": "ToolSurfaceChanged",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

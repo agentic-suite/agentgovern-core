@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.outcome-divergence.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "What happened differed from what was decided.",
+  "properties": {},
+  "title": "OutcomeDivergence",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}
