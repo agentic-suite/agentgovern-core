@@ -278,9 +278,7 @@ def test_writer_refuses_a_bad_ctx_and_its_chain_stays_intact(tmp_path: Path, ctx
     ],
 )
 @pytest.mark.parametrize("event_type", ["agentgovern.denied.v1", "agentgovern.x.v1"])
-def test_a_float_anywhere_in_a_payload_is_an_invalid_event(
-    event_type: str, payload: dict[str, Any]
-) -> None:
+def test_a_float_anywhere_in_a_payload_is_an_invalid_event(event_type: str, payload: dict[str, Any]) -> None:
     """M1-CR-EVT-20: open schemas keep unknown fields, which must still be canonical."""
     r = default_registry()
     if event_type == "agentgovern.x.v1":
