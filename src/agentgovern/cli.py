@@ -201,7 +201,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.enforce:
         overrides["capture.enforce"] = True
     plan = install.plan_init(
-        project_dir=Path.cwd(), profile=args.profile or "solo", posture=args.posture, overrides=overrides
+        project_dir=Path.cwd(),
+        profile=args.profile or "solo",
+        posture=args.posture,
+        overrides=overrides,
+        ledger_key=True,
     )
     print(install.render_plan(plan))
     result = install.apply_init(

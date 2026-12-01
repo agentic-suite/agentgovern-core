@@ -57,7 +57,14 @@ def test_init_yes_writes_then_uninstall_restores(project: Path) -> None:
     assert 'posture = "strict"' in config
     assert 'level = "DEBUG"' in config
     assert main(["uninstall", "--yes"]) == 0
-    assert snapshot(project) == before
+    after = snapshot(project)
+    # uninstall never deletes the signing key (1.13): only the store and its secrets/ stay behind
+    kept = {k for k in after if k not in before}
+    assert {k for k in kept if not k.startswith(".agentgovern/secrets/key-")} == {
+        ".agentgovern",
+        ".agentgovern/secrets",
+    }
+    assert {k: v for k, v in after.items() if k not in kept} == before
 
 
 def test_init_posture_and_enforce(project: Path) -> None:

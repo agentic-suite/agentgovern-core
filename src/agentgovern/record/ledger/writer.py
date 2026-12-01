@@ -328,13 +328,20 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
     is_registered: Callable[[str], bool] | None = None,
     sink: Sink | None = None,
     redactor: Redactor = DEFAULT,
+    checkpoint_signer: checkpoint.CheckpointSigner | None = None,
 ) -> Ledger:
     """Open the ledger of ``store`` as ``config`` says: sink by name, durability, record ceiling.
 
     ``sink`` replaces the configured one (tests, embedding). The ``ledger/`` directory is created
     lazily and ``0700`` (``layout.ensure_dir``). ``is_registered`` defaults to the one event
-    registry (1.16).
+    registry (1.16). Checkpoints and seals are signed by ``checkpoint_signer``, else by the store's
+    ``ledger`` key when it has one (1.13); with no key they are written unsigned (Q19), and a key that
+    cannot be used fails closed.
     """
+    if checkpoint_signer is None:
+        from agentgovern.record.sign.checkpoints import ledger_checkpoint_signer  # noqa: PLC0415 - lazy
+
+        checkpoint_signer = ledger_checkpoint_signer(store)
     if is_registered is None:
         from agentgovern.record.events import registry  # noqa: PLC0415 - lazy (design base §2.2)
 
@@ -353,4 +360,5 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
         checkpoint_every=config.ledger.checkpoint_every,
         segment_checkpoints=config.ledger.segment_checkpoints,
         full_verify_every=config.ledger.full_verify_every,
+        checkpoint_signer=checkpoint_signer,
     )
