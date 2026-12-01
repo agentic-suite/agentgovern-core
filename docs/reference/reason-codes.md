@@ -100,6 +100,7 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="event_type_unregistered"></a>`event_type_unregistered` | 2 `USAGE` | The event type is not in the registry |
 | <a id="event_invalid"></a>`event_invalid` | 2 `USAGE` | An event's payload or ctx does not satisfy its registered schema |
 | <a id="genesis_reserved"></a>`genesis_reserved` | 2 `USAGE` | The genesis record is written by the ledger itself; a caller may not append it |
+| <a id="event_type_reserved"></a>`event_type_reserved` | 2 `USAGE` | The event type is written by the ledger itself; a caller may not append it |
 | <a id="tombstone_refused"></a>`tombstone_refused` | 2 `USAGE` | The record cannot be tombstoned (missing, already tombstoned, or not allowed) |
 | <a id="record_too_large"></a>`record_too_large` | 4 `FAIL_CLOSED` | A record exceeds the hard size ceiling |
 | <a id="signing_key_missing"></a>`signing_key_missing` | 4 `FAIL_CLOSED` | A key needed to sign is not present |

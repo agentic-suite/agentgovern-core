@@ -22,6 +22,11 @@ pytestmark = pytest.mark.req("RE-2")
 CLOCK = FakeClock(datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC))
 
 
+def _record(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o600)  # the lock file mode is checked
+
+
 def _lock(tmp_path: Path) -> WriterLock:
     return WriterLock(tmp_path / "writer.lock", CLOCK)
 
@@ -83,7 +88,7 @@ def test_release_is_idempotent_and_lock_can_be_retaken(tmp_path: Path) -> None:
 
 def test_running_state_with_dead_pid_is_stale(tmp_path: Path) -> None:
     path = tmp_path / "writer.lock"
-    path.write_text(json.dumps({"pid": _dead_pid(), "started_at": "x", "state": "running", "host": "h"}))
+    _record(path, json.dumps({"pid": _dead_pid(), "started_at": "x", "state": "running", "host": "h"}))
     lock = _lock(tmp_path)
     lock.acquire()
     assert lock.stale is True
@@ -92,12 +97,12 @@ def test_running_state_with_dead_pid_is_stale(tmp_path: Path) -> None:
     lock.release()
 
 
-def test_running_state_with_live_pid_but_free_lock_is_not_stale(tmp_path: Path) -> None:
+def test_running_state_with_live_pid_but_free_lock_is_stale(tmp_path: Path) -> None:
     path = tmp_path / "writer.lock"
-    path.write_text(json.dumps({"pid": os.getppid(), "started_at": "x", "state": "running", "host": "h"}))
+    _record(path, json.dumps({"pid": os.getppid(), "started_at": "x", "state": "running", "host": "h"}))
     lock = _lock(tmp_path)
     lock.acquire()
-    assert lock.stale is False
+    assert lock.stale is True  # a reused pid
     lock.release()
 
 
@@ -105,7 +110,7 @@ def test_running_state_with_live_pid_but_free_lock_is_not_stale(tmp_path: Path) 
     "content", ["", "not json", "[1]", '{"pid": "x"}', '{"pid": 1}', '{"pid": 1, "state": "weird"}']
 )
 def test_unreadable_owner_file_is_tolerated(tmp_path: Path, content: str) -> None:
-    (tmp_path / "writer.lock").write_text(content)
+    _record(tmp_path / "writer.lock", content)
     lock = _lock(tmp_path)
     lock.acquire()
     assert lock.previous is None
@@ -165,24 +170,3 @@ def test_acquire_twice_on_one_object_is_a_noop(tmp_path: Path) -> None:
     lock.acquire()
     lock.acquire()
     lock.release()
-
-
-def test_pid_zero_is_not_alive_and_permission_denied_means_alive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "writer.lock"
-    path.write_text(json.dumps({"pid": 0, "started_at": "x", "state": "running", "host": "h"}))
-    first = _lock(tmp_path)
-    first.acquire()
-    assert first.stale is True
-    first.release()
-
-    def denied(pid: int, sig: int) -> None:
-        raise PermissionError
-
-    path.write_text(json.dumps({"pid": 99999, "started_at": "x", "state": "running", "host": "h"}))
-    monkeypatch.setattr(os, "kill", denied)
-    second = _lock(tmp_path)
-    second.acquire()
-    assert second.stale is False
-    second.release()

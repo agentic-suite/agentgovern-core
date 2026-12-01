@@ -50,12 +50,33 @@ def start_up(sink: Sink) -> tuple[Tip | None, RecoveryReport]:
         ) from exc
 
 
+def _unreadable_record(why: str) -> AgentgovernError:
+    return AgentgovernError(
+        "chain_broken",
+        what=f"A stored ledger record cannot be read ({why}).",
+        now="Nothing was changed.",
+        next_step="Run `agentgovern verify` to find the damage; the writer never repairs it.",
+    )
+
+
+def load_record(line: bytes) -> dict[str, Any]:
+    """A stored line as a dict, or ``chain_broken``: no raw JSON error leaves the ledger."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise _unreadable_record(exc.__class__.__name__) from exc
+    if not isinstance(record, dict):
+        raise _unreadable_record("not a JSON object")
+    return record
+
+
 @dataclass(frozen=True)
 class TransactionRecovery:
-    """What :func:`recover_pending` did: ``tx_id`` of each change finalized and each aborted."""
+    """What :func:`recover_pending` did: ``tx_id`` of each change finalized, aborted or left pending."""
 
     finalized: tuple[str, ...] = ()
     aborted: tuple[str, ...] = ()
+    unresolved: tuple[str, ...] = ()
 
 
 def recover_pending(
@@ -67,6 +88,11 @@ def recover_pending(
     ``skip`` names changes that belong to a transaction still open. The ledger is read only when
     something is pending. ``finalize`` and ``abort`` are idempotent, so running this twice, or after a
     crash during a first run, ends in the same state.
+
+    Limitation: a tombstoned commit marker has lost its payload, and the ``ledger.tombstoned`` event
+    names only its ``seq``, so its domain id cannot be recovered. A change that is not found while a
+    record of its marker type is tombstoned may be that transaction: it is neither finalized nor aborted
+    (``unresolved``) and stays pending.
     """
     pending = [(tx_id, key) for tx_id, key in participant.pending() if tx_id not in skip]
     if not pending:
@@ -74,21 +100,29 @@ def recover_pending(
     wanted = {key for _tx, key in pending}
     types = {t for t, _id in wanted}
     found: set[tuple[str, str]] = set()
+    erased: set[str] = set()  # marker types with a tombstoned record
     for line in sink.read():
-        record = json.loads(line)
-        payload = record.get("payload")
-        if record.get("type") in types and isinstance(payload, dict):
-            found.update((record["type"], v) for v in payload.values() if isinstance(v, str))
+        record = load_record(line)
+        kind, payload = record.get("type"), record.get("payload")
+        if not isinstance(kind, str) or kind not in types:
+            continue
+        if isinstance(payload, dict):
+            found.update((kind, v) for v in payload.values() if isinstance(v, str))
+        elif record.get("tombstone") is not None:
+            erased.add(kind)
     finalized: list[str] = []
     aborted: list[str] = []
+    unresolved: list[str] = []
     for tx_id, key in pending:
         if key in found:
             participant.finalize(tx_id)
             finalized.append(tx_id)
+        elif key[0] in erased:
+            unresolved.append(tx_id)
         else:
             participant.abort(tx_id)
             aborted.append(tx_id)
-    return TransactionRecovery(tuple(finalized), tuple(aborted))
+    return TransactionRecovery(tuple(finalized), tuple(aborted), tuple(unresolved))
 
 
 def _parse_ts(text: str) -> datetime:
@@ -125,11 +159,14 @@ def record_gap(
     torn = ledger.recovery.torn_bytes > 0
     if tip is None or not (torn or ledger.stale_lock):
         return False
-    last = json.loads(next(iter(ledger.sink.read(tip.seq, tip.seq))))
-    age = (now - _parse_ts(last["ts"])).total_seconds()
+    last = load_record(next(iter(ledger.sink.read(tip.seq, tip.seq)), b""))
+    try:
+        age = (now - _parse_ts(last["ts"])).total_seconds()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _unreadable_record("its ts is not a ledger timestamp") from exc
     if not torn and age <= threshold_seconds:
         return False
-    ledger.append(
+    ledger.append_reserved(
         GAP_TYPE,
         {
             "from": last["ts"],
@@ -188,15 +225,20 @@ def null_target(sink: Sink, event: Mapping[str, Any]) -> bool:
     if named is None:
         return False
     seq, why, held = named
-    if not 0 <= seq < event["seq"]:
+    own = event.get("seq")
+    if not isinstance(own, int) or not isinstance(event.get("ts"), str) or not 0 <= seq < own:
         return False
     stored = next(iter(sink.read(seq, seq)), None)
-    record = None if stored is None else json.loads(stored)
+    record = None if stored is None else load_record(stored)
     if record is None or why_not_tombstonable(record, seq) is not None:
         return False
     record["payload"] = None
     record["tombstone"] = {"reason": why, "at": event["ts"], "hold_checked": held}
-    sink.replace_line(seq, canonical.canonical_bytes(record) + b"\n")
+    try:
+        line = canonical.canonical_bytes(record) + b"\n"
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise _unreadable_record(exc.__class__.__name__) from exc
+    sink.replace_line(seq, line)
     return True
 
 
@@ -211,7 +253,7 @@ def finish_tombstones(sink: Sink) -> list[int]:
     for line in sink.read():
         if marker not in line:
             continue
-        event = json.loads(line)
+        event = load_record(line)
         named = _naming(event)
         if named is not None:
             events.setdefault(named[0], event)

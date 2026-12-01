@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError, field_validator
 
 from agentgovern.canonical import digest
 from agentgovern.decision import Criticality
@@ -118,6 +118,13 @@ class Ledger(_Section):
     full_verify_every: PosInt = 100_000
     #: How long an idempotent intake key is remembered (Q15).
     dedup_window_seconds: PosInt = 86_400
+
+    @field_validator("sink")
+    @classmethod
+    def _durable_sink(cls, name: str) -> str:
+        if name == "memory":  # for tests and embedding only: the record would be lost at exit
+            raise ValueError("the memory sink keeps no record; use jsonl or sqlite")
+        return name
 
 
 class Retention(_Section):

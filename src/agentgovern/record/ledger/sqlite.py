@@ -15,10 +15,12 @@ import sqlite3
 import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Literal
 
 from agentgovern import layout
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.chain import parse_line
+from agentgovern.record.ledger.checkpoint import as_blob, lenient_text, segment_paths
 from agentgovern.record.ledger.envelope import STORE_FORMAT
 from agentgovern.record.ledger.format import check_first_record, require_supported
 from agentgovern.record.ledger.sink import (
@@ -115,11 +117,19 @@ class SqliteSink:
         if not ledger_dir.is_dir():
             layout.make_private_dir(ledger_dir)
         path = ledger_dir / DB_NAME
+        if segment_paths(ledger_dir):
+            raise AgentgovernError(
+                "ledger_unsupported",
+                what="The store holds JSON Lines segments (seg-*.jsonl), not a SQLite ledger.",
+                now="The ledger did not start and nothing was changed.",
+                next_step='Set [ledger] sink = "jsonl", or move the other ledger out of the store.',
+            )
         _create_db_file(path)
         try:
             con = sqlite3.connect(
                 f"{path.absolute().as_uri()}?mode=rw", uri=True, timeout=30, isolation_level=None
             )
+            con.text_factory = lenient_text
             con.execute("PRAGMA journal_mode=WAL").fetchone()
             con.execute("PRAGMA synchronous=FULL")
             con.executescript(_SCHEMA)
@@ -131,7 +141,7 @@ class SqliteSink:
         try:
             require_supported(int(found) if found.isdigit() else found)
             first = con.execute("SELECT line FROM records WHERE seq = 0").fetchone()
-            check_first_record(None if first is None else parse_line(first[0]))
+            check_first_record(None if first is None else parse_line(as_blob(first[0])))
         except AgentgovernError:
             con.close()
             raise
@@ -171,7 +181,7 @@ class SqliteSink:
         row = self._db().execute("SELECT line FROM records ORDER BY seq DESC LIMIT 1").fetchone()
         if row is None:
             return None
-        record = parse_line(row[0])
+        record = parse_line(as_blob(row[0]))
         if (
             record is None
             or not isinstance(record.get("seq"), int)
@@ -199,7 +209,7 @@ class SqliteSink:
                 "SELECT line FROM records WHERE seq BETWEEN ? AND ? ORDER BY seq", (first_seq, last_seq)
             )
         for (line,) in rows:
-            yield bytes(line)
+            yield as_blob(line)
 
     def fingerprint(self) -> Fingerprint:
         count, size = (
@@ -252,7 +262,7 @@ class SqliteSink:
 
     def last_line(self) -> bytes | None:
         row = self._db().execute("SELECT line FROM records ORDER BY seq DESC LIMIT 1").fetchone()
-        return None if row is None else bytes(row[0])
+        return None if row is None else as_blob(row[0])
 
     def put_checkpoint(self, seq: int, body: bytes) -> bytes | None:
         return self._put_once("checkpoints", "seq", seq, body)
@@ -265,17 +275,21 @@ class SqliteSink:
         with self._tx() as con:
             row = con.execute(f"SELECT body FROM {table} WHERE {key} = ?", (value,)).fetchone()  # noqa: S608
             if row is not None:
-                return bytes(row[0])
+                return as_blob(row[0])
             con.execute(f"INSERT INTO {table}({key}, body) VALUES (?, ?)", (value, body))  # noqa: S608
         return None
 
+    def discard_torn(self, kind: Literal["checkpoint", "segment"], key: int | str) -> bool:
+        """Rows are written in one transaction and are never torn: a bad body is damage and stays."""
+        return False
+
     def checkpoint_bodies(self) -> list[tuple[int, bytes]]:
         rows = self._db().execute("SELECT seq, body FROM checkpoints ORDER BY seq")
-        return [(int(seq), bytes(body)) for seq, body in rows]
+        return [(int(seq), as_blob(body)) for seq, body in rows]
 
     def seal_bodies(self) -> list[tuple[str, bytes]]:
         rows = self._db().execute("SELECT id, body FROM segments ORDER BY id")
-        return [(str(ident), bytes(body)) for ident, body in rows]
+        return [(str(ident), as_blob(body)) for ident, body in rows]
 
     def segment_files(self) -> list[tuple[str, int]]:
         return []  # segments are logical ranges of ``records``
