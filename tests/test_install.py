@@ -28,6 +28,11 @@ pytestmark = pytest.mark.req("X-2")
 Snapshot = dict[str, tuple[str, int, bytes | None]]
 
 
+ROOT_SKIP = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ignores directory permissions (no-network job runs under unshare -r)"
+)
+
+
 def snapshot(root: Path) -> Snapshot:
     out: Snapshot = {}
     for path in sorted(root.rglob("*")):
@@ -463,6 +468,9 @@ def test_manifest_path_escaping_the_project_is_refused(project: Path) -> None:
     assert exc.value.reason == "init_conflict"
 
 
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ignores directory permissions (no-network job runs under unshare -r)"
+)
 def test_unwritable_target_surfaces_a_store_error(project: Path) -> None:
     plan = init(project)
     store = project / ".agentgovern"
@@ -544,6 +552,9 @@ def test_uninstall_tolerates_a_created_dir_already_gone(project: Path) -> None:
     assert not (project / ".agentgovern").exists()
 
 
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ignores directory permissions (no-network job runs under unshare -r)"
+)
 def test_failed_init_leaves_target_untouched_when_backup_dir_cannot_be_made(project: Path) -> None:
     store = project / ".agentgovern"
     store.mkdir()

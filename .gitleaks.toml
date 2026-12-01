@@ -1,5 +1,6 @@
 # Extends the default gitleaks rules. The redactor canary corpus (0.6) holds deliberately fake
-# secrets so the redactor can be tested; they are synthetic and built at test time.
+# secrets so the redactor can be tested, and tests/test_redact.py holds fake credential shapes
+# (curl -u, Basic auth); all are synthetic.
 title = "agentgovern gitleaks config"
 
 [extend]
@@ -7,4 +8,4 @@ useDefault = true
 
 [[allowlists]]
 description = "Synthetic canary secrets used to test the redactor"
-paths = ['''^tests/canary\.py$''']
+paths = ['''^tests/canary\.py$''', '''^tests/test_redact\.py$''']
