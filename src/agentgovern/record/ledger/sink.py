@@ -148,6 +148,8 @@ def register_sink(name: str, factory: SinkFactory) -> None:
 
 def get_sink(name: str) -> Sink:
     """A new sink by config name; an unknown or unbuilt name is ``ledger_unsupported``."""
+    from agentgovern.record.ledger import jsonl, sqlite  # noqa: F401, PLC0415 - registers the built sinks
+
     factory = _SINKS.get(name)
     if factory is None:
         built = "not built in 0.1.0" if name in _DECLARED_NOT_BUILT else "unknown"

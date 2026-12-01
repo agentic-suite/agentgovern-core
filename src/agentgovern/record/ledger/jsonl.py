@@ -1,0 +1,248 @@
+"""The JSON Lines sink: the default ledger store (design/ledger.md §4.3, §5.4; WBS 1.3, RE-3).
+
+One record is one line of canonical bytes. Segments are ``seg-<8 digits>.jsonl`` in the ledger
+directory; reads span them in name order and appends go to the last one. Rotation and seals belong
+to the checkpoint work (1.6), not to this sink. The sink never hashes: ``chain`` does.
+
+Position, not the ``seq`` field, addresses a line (line ``n`` is record ``n``), so a damaged ledger
+can still be read and reported on.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import re
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+from agentgovern import canonical, layout
+from agentgovern.errors import AgentgovernError
+from agentgovern.record.ledger.chain import parse_line
+from agentgovern.record.ledger.sink import (
+    Capabilities,
+    Fingerprint,
+    RecoveryReport,
+    Tip,
+    register_sink,
+)
+
+_SEGMENT = re.compile(r"seg-(\d{8})\.jsonl")
+_CHUNK = 64 * 1024
+_TORN_DIR = "torn"
+
+_Stat = tuple[int, int, int]  # size, mtime_ns, inode: a cache key for a per-file line count
+
+
+def _segment_name(number: int) -> str:
+    return f"seg-{number:08d}.jsonl"
+
+
+def _sink_error(exc: OSError, path: Path) -> AgentgovernError:
+    full = exc.errno in {errno.ENOSPC, errno.EDQUOT}
+    return AgentgovernError(
+        "store_full" if full else "audit_sink_error",
+        what=f"The ledger segment {path.name} could not be written ({exc.strerror or 'I/O error'}).",
+        now="Nothing was recorded by this write.",
+        next_step="Free disk space or fix the store directory, then restart the writer.",
+    )
+
+
+def _broken(what: str) -> AgentgovernError:
+    return AgentgovernError(
+        "chain_broken",
+        what=what,
+        now="The sink did not write.",
+        next_step="Run agentgovern verify; the writer repairs only an incomplete final line.",
+    )
+
+
+def _last_complete_line(path: Path) -> bytes | None:
+    """The last newline-terminated line of ``path`` without its newline, read from the end."""
+    with path.open("rb") as handle:
+        pos = os.fstat(handle.fileno()).st_size
+        buf = b""
+        while pos > 0:
+            step = min(_CHUNK, pos)
+            pos -= step
+            buf = os.pread(handle.fileno(), step, pos) + buf
+            end = buf.rfind(b"\n")
+            if end == -1:
+                continue
+            start = buf.rfind(b"\n", 0, end) + 1
+            if start > 0 or pos == 0:
+                return buf[start:end]
+    return None
+
+
+class JsonlSink:
+    """Append-only JSON Lines segments. Single writer (the lock is the caller's), atomic tombstone."""
+
+    capabilities = Capabilities(single_writer=True, atomic_issue=True, cluster_safe=False)
+
+    def __init__(self) -> None:
+        self._dir: Path | None = None
+        self._fd: int | None = None
+        self._active: Path | None = None
+        self._counts: dict[Path, tuple[_Stat, int]] = {}
+
+    # -- lifecycle ------------------------------------------------------------------------
+
+    def open(self, ledger_dir: Path) -> None:
+        if not ledger_dir.is_dir():
+            layout.make_private_dir(ledger_dir)
+        self._dir = ledger_dir
+        segments = self._segments()
+        if not segments:
+            first = ledger_dir / _segment_name(1)
+            layout.create_file(first, b"")
+            self._fsync_dir()
+            segments = [first]
+        self._open_active(segments[-1])
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+        self._fd = None
+
+    def _root(self) -> Path:
+        if self._dir is None:
+            raise RuntimeError("the sink is not open")
+        return self._dir
+
+    def _segments(self) -> list[Path]:
+        root = self._root()
+        return sorted(p for p in root.iterdir() if _SEGMENT.fullmatch(p.name))
+
+    def _open_active(self, path: Path) -> None:
+        self.close()
+        try:
+            self._fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise _sink_error(exc, path) from exc
+        self._active = path
+
+    def _fsync_dir(self) -> None:
+        fd = os.open(self._root(), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _live(self) -> tuple[int, Path]:
+        if self._fd is None or self._active is None:
+            raise RuntimeError("the sink is not open")
+        return self._fd, self._active
+
+    # -- reads ----------------------------------------------------------------------------
+
+    def tip(self) -> Tip | None:
+        for path in reversed(self._segments()):
+            line = _last_complete_line(path)
+            if line is None:
+                continue
+            record = parse_line(line)
+            if (
+                record is None
+                or not isinstance(record.get("seq"), int)
+                or not isinstance(record.get("hash"), str)
+            ):
+                raise _broken(f"The last complete line of {path.name} is not a ledger record.")
+            return Tip(seq=record["seq"], hash=record["hash"])
+        return None
+
+    def read(self, first_seq: int = 0, last_seq: int | None = None) -> Iterator[bytes]:
+        index = 0
+        for path in self._segments():
+            with path.open("rb") as handle:
+                for raw in handle:
+                    if not raw.endswith(b"\n"):
+                        break  # torn tail: bytes after the last newline are not a record (§5.4)
+                    if last_seq is not None and index > last_seq:
+                        return
+                    if index >= first_seq:
+                        yield raw[:-1]
+                    index += 1
+
+    def fingerprint(self) -> Fingerprint:
+        records = size = 0
+        for path in self._segments():
+            info = path.stat()
+            key = (info.st_size, info.st_mtime_ns, info.st_ino)
+            cached = self._counts.get(path)
+            if cached is None or cached[0] != key:
+                cached = (key, self._count_lines(path))
+                self._counts[path] = cached
+            records += cached[1]
+            size += info.st_size
+        return Fingerprint(records=records, size=size)
+
+    @staticmethod
+    def _count_lines(path: Path) -> int:
+        total = 0
+        with path.open("rb") as handle:
+            while chunk := handle.read(_CHUNK):
+                total += chunk.count(b"\n")
+        return total
+
+    # -- writes ---------------------------------------------------------------------------
+
+    def append(self, lines: Sequence[bytes], *, sync: bool) -> None:
+        fd, path = self._live()
+        if not lines:
+            return
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            raise _broken(f"{path.name} ends in an incomplete line; recover() was not run.")
+        data = b"".join(line.rstrip(b"\n") + b"\n" for line in lines)
+        try:
+            view = memoryview(data)
+            while view:  # one write in the normal case; a short write is finished, never abandoned
+                view = view[os.write(fd, view) :]
+            if sync:
+                os.fsync(fd)
+        except OSError as exc:
+            raise _sink_error(exc, path) from exc
+
+    def recover(self) -> RecoveryReport:
+        """Save an incomplete final line aside and truncate to the last complete record (§5.4)."""
+        fd, path = self._live()
+        size = os.fstat(fd).st_size
+        if size == 0 or os.pread(fd, 1, size - 1) == b"\n":
+            return RecoveryReport()
+        data = path.read_bytes()
+        keep = data.rfind(b"\n") + 1
+        fragment = data[keep:]
+        tip = self.tip()
+        saved = self._save_fragment(fragment, "none" if tip is None else str(tip.seq))
+        os.ftruncate(fd, keep)
+        os.fsync(fd)
+        return RecoveryReport(torn_bytes=len(fragment), saved_to=saved)
+
+    def _save_fragment(self, fragment: bytes, after: str) -> Path:
+        torn = self._root() / _TORN_DIR
+        if not torn.is_dir():
+            layout.make_private_dir(torn)
+        target = torn / f"{after}-{canonical.digest(fragment.hex())[7:23]}.bin"
+        if not target.exists():  # the same fragment after the same record is the same file
+            layout.create_file(target, fragment)
+        return target
+
+    def replace_line(self, seq: int, line: bytes) -> None:
+        """Atomically replace one line (tombstone); an incomplete tail, if any, is left untouched."""
+        self._live()
+        base = 0
+        for path in self._segments():
+            parts = path.read_bytes().split(b"\n")  # the last part is the (maybe empty) tail
+            complete = len(parts) - 1
+            if 0 <= seq - base < complete:
+                parts[seq - base] = line.rstrip(b"\n")
+                layout.write_file_atomic(path, b"\n".join(parts))
+                if path == self._active:
+                    self._open_active(path)  # the old descriptor points at the replaced inode
+                return
+            base += complete
+        raise IndexError(f"no record at seq {seq}")
+
+
+register_sink("jsonl", JsonlSink)
