@@ -56,6 +56,7 @@ class Command:
     yes: bool = False
     destructive: bool = False
     handler: Handler | None = None
+    options: tuple[tuple[str, str], ...] = ()  # command-specific store_true flags: (flag, help)
 
     def __post_init__(self) -> None:
         if self.yes and self.group not in _YES_GROUPS:
@@ -85,11 +86,42 @@ class CommandRegistry:
         return tuple(self._commands.values())
 
 
+# --- command handlers (imported lazily so `import agentgovern.cli` stays light) -------------
+
+
+def _cmd_redact(args: argparse.Namespace) -> int:
+    import json  # noqa: PLC0415
+
+    from agentgovern.redact import DEFAULT  # noqa: PLC0415
+
+    out = DEFAULT.text(sys.stdin.read())
+    if args.json:
+        receipts = [r.as_dict() for r in out.receipts]
+        doc = {"schema": "agentgovern.redact.v1", "text": out.value, "receipts": receipts}
+        print(json.dumps(doc, sort_keys=True))
+    elif args.preview:
+        if not out.receipts:
+            print("nothing to redact")
+        for r in out.receipts:
+            print(f"{r.cls}\t{r.count}\t{r.rule_id}")
+    else:
+        sys.stdout.write(out.value)
+    return ExitCode.OK
+
+
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
     reg = CommandRegistry()
 
-    def add(path: str, group: str, summary: str, **kw: bool) -> None:
-        reg.add(Command(tuple(path.split()), group, summary, **kw))  # type: ignore[arg-type]
+    def add(
+        path: str,
+        group: str,
+        summary: str,
+        *,
+        handler: Handler | None = None,
+        options: tuple[tuple[str, str], ...] = (),
+        **kw: bool,
+    ) -> None:
+        reg.add(Command(tuple(path.split()), group, summary, handler=handler, options=options, **kw))
 
     # Setup
     add("init", "Setup", "Install agentgovern for this project (consent-first).", writes=True, yes=True)
@@ -167,7 +199,14 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("evidence find", "Record", "Find evidence for a subject.", read=True)
     add("evidence collect", "Record", "Collect stop evidence again.", writes=True)
     add("verify-privacy", "Record", "Check that no content leaked under the privacy mode.", read=True)
-    add("redact", "Record", "Redact stdin to stdout.", read=True)
+    add(
+        "redact",
+        "Record",
+        "Redact stdin to stdout.",
+        read=True,
+        handler=_cmd_redact,
+        options=(("--preview", "list what would be redacted (classes and counts, never values)"),),
+    )
     for sub in ("list", "inspect"):
         add(f"rejects {sub}", "Record", f"Rejected input: {sub}.", read=True)
     add("rejects requeue", "Record", "Requeue rejected input.", writes=True)
@@ -280,6 +319,8 @@ def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, .
         parser.set_defaults(_command=node.command)
         for flag in common_flags(node.command):
             parser.add_argument(flag, action="store_true", help=_FLAG_HELP[flag])
+        for flag, text in node.command.options:
+            parser.add_argument(flag, action="store_true", help=text)
     else:
         parser.set_defaults(_command=None, _group=prefix)
     if node.children:
@@ -328,9 +369,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return ExitCode.USAGE
     if cmd.handler is None:
         return _not_built(cmd)
-    if extra:  # pragma: no cover - no built command takes free arguments yet
+    if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
-    return cmd.handler(args)  # pragma: no cover - first handlers arrive with later tickets
+    return cmd.handler(args)
 
 
 def run() -> None:

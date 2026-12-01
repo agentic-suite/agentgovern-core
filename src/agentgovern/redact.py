@@ -1,0 +1,230 @@
+"""The one redactor (RE-40, PRD 06 §3, design/base.md §10).
+
+Everything that writes, renders, logs, exports or emits passes through :data:`DEFAULT`.
+Secrets and personal data become typed placeholders (``secret:aws-access-key[redacted]``,
+``pii:email[redacted x2]``) and every redaction leaves a receipt that never holds the value.
+
+Matching runs on the original text: every rule's matches are collected, overlaps are resolved
+(secrets before personal data, then earliest start, longest, rule order), and only then is
+the text rewritten, so one rule never re-reads another rule's placeholder. Existing
+placeholders are protected, which makes redaction idempotent.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Generic, TypeVar
+
+T = TypeVar("T")
+
+_PLACEHOLDER = re.compile(r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]")
+
+#: Mapping keys whose values are masked whole, whatever they contain.
+_SECRET_KEY = re.compile(
+    r"(?i)^(?:.*[_-])?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|authorization|"
+    r"cookie|set-cookie|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|"
+    r"credentials?)$"
+)
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One redaction rule. If ``pattern`` has a group, only group 1 is replaced."""
+
+    id: str
+    cls: str
+    pattern: str
+    kind: str = "secret"
+    validator: Callable[[str], bool] | None = None
+    regex: re.Pattern[str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("secret", "pii"):
+            raise ValueError(f"rule {self.id}: kind must be 'secret' or 'pii', not {self.kind!r}")
+        object.__setattr__(self, "regex", re.compile(self.pattern))
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """What was redacted where. Never the value, never a hash of it."""
+
+    field_path: str
+    cls: str
+    count: int
+    rule_id: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "field_path": self.field_path,
+            "class": self.cls,
+            "count": self.count,
+            "rule_id": self.rule_id,
+        }
+
+
+@dataclass(frozen=True)
+class Redacted(Generic[T]):
+    value: T
+    receipts: tuple[Receipt, ...]
+
+
+def _luhn(text: str) -> bool:
+    digits = [int(c) for c in text if c.isdigit()]
+    total = 0
+    for i, digit in enumerate(reversed(digits)):
+        doubled = digit * 2 if i % 2 else digit
+        total += doubled - 9 if doubled > 9 else doubled
+    return total % 10 == 0
+
+
+def _iban(text: str) -> bool:
+    s = text.replace(" ", "")
+    moved = s[4:] + s[:4]
+    number = "".join(str(int(c, 36)) for c in moved)
+    return int(number) % 97 == 1
+
+
+def _phone(text: str) -> bool:
+    return 10 <= sum(c.isdigit() for c in text) <= 15
+
+
+_B64 = r"[A-Za-z0-9/+=]"
+
+#: Default rules. Order matters only to break ties between matches with the same span.
+DEFAULT_RULES: tuple[Rule, ...] = (
+    Rule(
+        "private-key",
+        "private-key",
+        r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z]+ )*PRIVATE KEY-----",
+    ),
+    Rule("aws-access-key", "aws-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    Rule(
+        "aws-secret-key",
+        "aws-secret-key",
+        rf"(?i)\baws_?secret_?access_?key\b\s*[:=]\s*['\"]?({_B64}{{40}})(?!{_B64})",
+    ),
+    Rule("github-token", "github-token", r"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"),
+    Rule("github-pat", "github-token", r"\bgithub_pat_[A-Za-z0-9_]{22,255}\b"),
+    Rule("anthropic-key", "anthropic-key", r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
+    Rule("openai-key", "openai-key", r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"),
+    Rule("slack-token", "slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    Rule("stripe-key", "stripe-key", r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"),
+    Rule("google-api-key", "google-api-key", r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"),
+    Rule(
+        "jwt",
+        "jwt",
+        r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
+    ),
+    Rule("bearer-token", "bearer-token", r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]+=*)"),
+    Rule("connection-string", "connection-string", r"\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@]+:([^\s@/]+)@"),
+    Rule("azure-storage-key", "azure-storage-key", rf"AccountKey=({_B64}{{40,}})"),
+    Rule(
+        "credential-assignment",
+        "credential",
+        r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\b"
+        r"\s*[:=]\s*['\"]?([^\s'\"&;,]{6,})",
+    ),
+    Rule(
+        "email",
+        "email",
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
+        kind="pii",
+    ),
+    Rule(
+        "phone-intl",
+        "phone",
+        r"\+\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}\b",
+        kind="pii",
+        validator=_phone,
+    ),
+    Rule("phone-nanp", "phone", r"\b\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b", kind="pii", validator=_phone),
+    Rule("credit-card", "credit-card", r"\b[3-6](?:[ -]?\d){12,18}\b", kind="pii", validator=_luhn),
+    Rule("iban", "iban", r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b", kind="pii", validator=_iban),
+)
+
+
+@dataclass(frozen=True)
+class _Hit:
+    start: int
+    end: int
+    order: int
+    rule: Rule
+
+
+class Redactor:
+    """Applies a fixed rule set to text and to structured values."""
+
+    def __init__(self, rules: Sequence[Rule]) -> None:
+        self.rules = tuple(rules)
+
+    def _hits(self, text: str) -> list[_Hit]:
+        protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
+        hits: list[_Hit] = []
+        for order, rule in enumerate(self.rules):
+            for m in rule.regex.finditer(text):
+                start, end = m.span(1) if rule.regex.groups else m.span()
+                value = text[start:end]
+                if rule.validator is not None and not rule.validator(value):
+                    continue
+                if any(start < pe and ps < end for ps, pe in protected):
+                    continue
+                hits.append(_Hit(start, end, order, rule))
+        # Secrets are chosen before personal data, so an overlapping PII match never hides a secret.
+        hits.sort(key=lambda h: (h.rule.kind != "secret", h.start, -(h.end - h.start), h.order))
+        chosen: list[_Hit] = []
+        for h in hits:
+            if all(h.end <= c.start or c.end <= h.start for c in chosen):
+                chosen.append(h)
+        return sorted(chosen, key=lambda h: h.start)
+
+    def text(self, text: str, path: str = "$") -> Redacted[str]:
+        """Redact one string field."""
+        hits = self._hits(text)
+        if not hits:
+            return Redacted(text, ())
+        per_class = Counter(h.rule.cls for h in hits)
+        per_rule = Counter((h.rule.cls, h.rule.id) for h in hits)
+        out: list[str] = []
+        pos = 0
+        for h in hits:
+            n = per_class[h.rule.cls]
+            suffix = f" x{n}" if n > 1 else ""
+            out += [text[pos : h.start], f"{h.rule.kind}:{h.rule.cls}[redacted{suffix}]"]
+            pos = h.end
+        out.append(text[pos:])
+        receipts = tuple(Receipt(path, cls, count, rid) for (cls, rid), count in sorted(per_rule.items()))
+        return Redacted("".join(out), receipts)
+
+    def value(self, obj: Any, path: str = "$") -> Redacted[Any]:  # noqa: ANN401 - any JSON-like value
+        """Redact a JSON-like value: dicts, lists, tuples and string leaves."""
+        receipts: list[Receipt] = []
+        result = self._walk(obj, path, receipts, masked=False)
+        return Redacted(result, tuple(receipts))
+
+    def _walk(self, obj: Any, path: str, receipts: list[Receipt], *, masked: bool) -> Any:  # noqa: ANN401
+        if isinstance(obj, Mapping):
+            return {
+                k: self._walk(v, f"{path}.{k}", receipts, masked=masked or bool(_SECRET_KEY.match(str(k))))
+                for k, v in obj.items()
+            }
+        if isinstance(obj, list | tuple):
+            return [self._walk(v, f"{path}[{i}]", receipts, masked=masked) for i, v in enumerate(obj)]
+        if masked and obj is not None:
+            receipts.append(Receipt(path, "credential", 1, "secret-key-name"))
+            return "secret:credential[redacted]"
+        if isinstance(obj, str):
+            r = self.text(obj, path)
+            receipts.extend(r.receipts)
+            return r.value
+        return obj
+
+
+DEFAULT = Redactor(DEFAULT_RULES)
+
+
+def redact_text(text: str) -> str:
+    """Shortcut: the redacted form of ``text`` under the default rules."""
+    return DEFAULT.text(text).value

@@ -156,3 +156,14 @@ def test_committed_assets_match_registry() -> None:
     for rel, text in cli.generated_assets().items():
         path = ROOT / rel
         assert path.read_text() == text, f"{rel} is stale: run `make generate`"
+
+
+def test_yes_on_non_destructive_record_command_is_rejected() -> None:
+    with pytest.raises(ValueError, match="destructive"):
+        Command(("verify",), "Record", "Verify.", yes=True)
+
+
+def test_write_generated_assets(tmp_path: Path) -> None:
+    cli.write_generated_assets(str(tmp_path))
+    for rel, text in cli.generated_assets().items():
+        assert (tmp_path / rel).read_text() == text
