@@ -1,0 +1,242 @@
+"""On-disk store layout and file modes (0.12, PRD 14 §10a and §11, RE-6).
+
+Rules:
+
+- Which store: ``--home`` flag, then ``AGENTGOVERN_HOME``, then the nearest ``.agentgovern/``
+  directory at or above the working directory, then ``~/.agentgovern/``. Resolution is a pure
+  function; the caller passes the environment.
+- Directories are created ``0700`` with ``os.mkdir`` and files ``0600`` with ``os.open``
+  (``O_CREAT | O_EXCL``), under a restrictive umask, and the mode is verified with ``stat``.
+  M0 creates ``logs/``, ``registry/`` and ``install/`` eagerly; every other directory is
+  created lazily by the milestone that uses it.
+- Existing modes are never changed. ``check_modes`` reports loose or foreign-owned entries with
+  the exact ``chmod`` line, and the caller decides (``doctor`` warns, RE-6).
+- A path component derived from an identifier must match ``^[a-zA-Z0-9_-]+$`` first.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import stat
+import tempfile
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from agentgovern.errors import AgentgovernError
+
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+_UMASK = 0o077
+_IDENT = re.compile(r"[a-zA-Z0-9_-]+", re.ASCII)
+
+# PRD 14 §10a top-level directories, plus logs/ (X-1) and install/ (design base §8.3, Q11).
+STORE_DIRS: tuple[str, ...] = (
+    "ledger",
+    "index",
+    "rejects",
+    "spool",
+    "registry",
+    "policy",
+    "approvals",
+    "credentials",
+    "secrets",
+    "stops",
+    "receipts",
+    "evidence",
+    "lineage",
+    "journal",
+    "rehearsals",
+    "attack",
+    "manifests",
+    "snapshots",
+    "canaries",
+    "exports",
+    "logs",
+    "install",
+)
+M0_DIRS: tuple[str, ...] = ("logs", "registry", "install")
+
+StoreSource = Literal["flag", "env", "project", "user"]
+
+
+@dataclass(frozen=True)
+class StoreResolution:
+    path: Path
+    source: StoreSource
+
+
+@dataclass(frozen=True)
+class ModeFinding:
+    path: Path
+    mode: int
+    expected: int
+    fix: str
+
+
+def resolve_store(*, flag: Path | None, env: Mapping[str, str], cwd: Path, home: Path) -> StoreResolution:
+    """Pick the store: flag > AGENTGOVERN_HOME > nearest project .agentgovern/ > ~/.agentgovern/."""
+    if flag is not None:
+        return StoreResolution(flag, "flag")
+    env_home = env.get("AGENTGOVERN_HOME", "")
+    if env_home:
+        return StoreResolution(Path(env_home), "env")
+    for directory in (cwd, *cwd.parents):
+        candidate = directory / ".agentgovern"
+        if candidate.is_dir():
+            return StoreResolution(candidate, "project")
+    return StoreResolution(home / ".agentgovern", "user")
+
+
+def safe_identifier(value: str) -> str:
+    if _IDENT.fullmatch(value) is None:
+        raise AgentgovernError(
+            "identifier_invalid",
+            what="An identifier used in a store path is not valid",
+            now="Only letters, digits, underscore and hyphen are allowed, so nothing was touched",
+            next_step="Use an identifier that matches [a-zA-Z0-9_-]+",
+        )
+    return value
+
+
+def store_subpath(store: Path, *parts: str) -> Path:
+    return store.joinpath(*(safe_identifier(p) for p in parts))
+
+
+def _unwritable(path: Path, why: str) -> AgentgovernError:
+    return AgentgovernError(
+        "store_unwritable",
+        what=f"The store path {path} cannot be written ({why})",
+        now="Nothing was changed",
+        next_step="Pick a writable directory with --home or AGENTGOVERN_HOME",
+    )
+
+
+def _expected_ok(path: Path, want: int) -> bool:
+    return stat.S_IMODE(path.lstat().st_mode) == want
+
+
+def _verify(path: Path, want: int) -> None:
+    if not _expected_ok(path, want):
+        raise AgentgovernError(
+            "store_mode_loose",
+            what=f"{path} was created with a mode other than {want:o}",
+            now="The entry was left as created and nothing else was written",
+            next_step=f"Run chmod {want:o} {shlex.quote(str(path))} and try again",
+        )
+
+
+def _mkdir(path: Path) -> None:
+    old = os.umask(_UMASK)
+    try:
+        os.mkdir(path, DIR_MODE)
+        _verify(path, DIR_MODE)
+    except OSError as exc:
+        raise _unwritable(path, exc.strerror or "mkdir failed") from exc
+    finally:
+        os.umask(old)
+
+
+def ensure_store(store: Path) -> None:
+    """Create the store and the M0 directories if missing; existing entries are left as they are."""
+    if store.exists():
+        if not store.is_dir():
+            raise _unwritable(store, "it exists and is not a directory")
+        if not os.access(store, os.W_OK | os.X_OK):
+            raise _unwritable(store, "it is not writable")
+    else:
+        old = os.umask(_UMASK)
+        try:
+            store.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise _unwritable(store, exc.strerror or "mkdir failed") from exc
+        finally:
+            os.umask(old)
+        _mkdir(store)
+    for name in M0_DIRS:
+        ensure_dir(store, name)
+
+
+def ensure_dir(store: Path, name: str) -> Path:
+    """Create one known store directory lazily and return its path."""
+    if name not in STORE_DIRS:
+        raise AgentgovernError(
+            "identifier_invalid",
+            what=f"{name!r} is not a store directory",
+            now="Nothing was created",
+            next_step="Use one of the directory names in PRD 14 §10a",
+        )
+    path = store / name
+    if not path.is_dir():
+        _mkdir(path)
+    return path
+
+
+def create_file(path: Path, data: bytes) -> None:
+    """Create a new 0600 file; never overwrites (O_EXCL)."""
+    old = os.umask(_UMASK)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        _verify(path, FILE_MODE)
+    except OSError as exc:
+        raise _unwritable(path, exc.strerror or "create failed") from exc
+    finally:
+        os.umask(old)
+
+
+def write_file_atomic(path: Path, data: bytes) -> None:
+    """Write via a 0600 temp file in the same directory, then os.replace."""
+    old = os.umask(_UMASK)
+    tmp_name = ""
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        _verify(path, FILE_MODE)
+    except OSError as exc:
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        raise _unwritable(path, exc.strerror or "write failed") from exc
+    finally:
+        os.umask(old)
+
+
+def _current_uid() -> int:
+    return os.getuid()
+
+
+def _walk(store: Path) -> Iterator[Path]:
+    yield store
+    for current, dirs, files in os.walk(store, followlinks=False):
+        base = Path(current)
+        for name in (*dirs, *files):
+            yield base / name
+
+
+def check_modes(store: Path) -> list[ModeFinding]:
+    """Report entries that are not owner-only or not ours. Never changes anything."""
+    if not store.is_dir():
+        return []
+    uid = _current_uid()
+    findings: list[ModeFinding] = []
+    for path in _walk(store):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        mode = stat.S_IMODE(info.st_mode)
+        expected = DIR_MODE if stat.S_ISDIR(info.st_mode) else FILE_MODE
+        if info.st_uid != uid:
+            findings.append(
+                ModeFinding(path, mode, expected, f"entry is owned by uid {info.st_uid}, not {uid}: {path}")
+            )
+        elif mode != expected:
+            findings.append(ModeFinding(path, mode, expected, f"chmod {expected:o} {shlex.quote(str(path))}"))
+    return findings
