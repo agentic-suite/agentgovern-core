@@ -1,0 +1,20 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    }
+  },
+  "exit": 6,
+  "label": "bad_signature",
+  "note": "the rotation record lacks a valid signature from the new key",
+  "rotations": {
+    "6": {
+      "exit": 6,
+      "label": "bad_signature",
+      "result": "invalid"
+    }
+  },
+  "signature_result": "invalid"
+}

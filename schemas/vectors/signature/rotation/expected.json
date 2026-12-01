@@ -1,0 +1,25 @@
+{
+  "checkpoints": {
+    "cp-000000000004.json": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    },
+    "cp-000000000011.json": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    }
+  },
+  "exit": 0,
+  "label": "keyed",
+  "note": "rotation signed by both keys; old key before it, new key after it",
+  "rotations": {
+    "6": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    }
+  },
+  "signature_result": "verified (keyed)"
+}

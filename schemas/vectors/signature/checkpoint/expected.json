@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    }
+  },
+  "exit": 0,
+  "label": "keyed",
+  "note": "signed by a trusted, published key",
+  "signature_result": "verified (keyed)"
+}

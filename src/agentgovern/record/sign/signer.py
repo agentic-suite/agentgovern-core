@@ -43,6 +43,10 @@ class Signer(Protocol):
     def sign(self, data: bytes) -> bytes: ...
 
 
+#: A key signs its own purpose's domain and, with the new key, the rotation record that replaces it (K4).
+ROTATION_DOMAIN = "agentgovern.sign.rotation.v1"
+
+
 def domain(purpose: str) -> str:
     return f"agentgovern.sign.{check_purpose(purpose)}.v1"
 
@@ -62,11 +66,16 @@ class Ed25519Signer:
         self.purpose: Purpose = record.purpose
         self.record = record
         self._private = private
-        self._prefix = domain(record.purpose).encode("ascii") + b"\n"
+        self._prefixes = (
+            domain(record.purpose).encode("ascii") + b"\n",
+            ROTATION_DOMAIN.encode("ascii") + b"\n",
+        )
 
     def sign(self, data: bytes) -> bytes:
-        if not data.startswith(self._prefix):
-            raise PurposeError(f"a {self.purpose} key signs only under the {domain(self.purpose)} domain")
+        if not data.startswith(self._prefixes):
+            raise PurposeError(
+                f"a {self.purpose} key signs only under {domain(self.purpose)} or the rotation domain"
+            )
         return self._private.sign(data)
 
     def __repr__(self) -> str:

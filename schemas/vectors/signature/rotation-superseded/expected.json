@@ -1,0 +1,20 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 6,
+      "label": "untrusted_key",
+      "result": "untrusted key"
+    }
+  },
+  "exit": 6,
+  "label": "untrusted_key",
+  "note": "the retired key signed a checkpoint made after rotated_at",
+  "rotations": {
+    "6": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    }
+  },
+  "signature_result": "untrusted key"
+}

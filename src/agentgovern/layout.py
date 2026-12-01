@@ -33,7 +33,8 @@ FILE_MODE = 0o600
 _UMASK = 0o077
 _IDENT = re.compile(r"[a-zA-Z0-9_-]+", re.ASCII)
 
-# PRD 14 §10a top-level directories, plus logs/ (X-1) and install/ (design base §8.3, Q11).
+# PRD 14 §10a top-level directories, plus logs/ (X-1), install/ (design base §8.3, Q11) and keys/
+# (published public keys, design ledger Q14b).
 STORE_DIRS: tuple[str, ...] = (
     "ledger",
     "index",
@@ -44,6 +45,7 @@ STORE_DIRS: tuple[str, ...] = (
     "approvals",
     "credentials",
     "secrets",
+    "keys",
     "stops",
     "receipts",
     "evidence",
