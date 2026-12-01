@@ -68,6 +68,9 @@ SHA256_HOMES: frozenset[str] = frozenset({"canonical.py", "record/sign/keys.py"}
 # Tolerated until they move to ``canonical.digest``: a registry id and an install file digest (M0).
 SHA256_TOLERATED: frozenset[str] = frozenset({"registry.py", "install.py"})
 LEDGER_DIR = "record/ledger/"
+JSON_ENCODERS: frozenset[str] = frozenset(
+    {"json.dump", "json.dumps", "json.JSONEncoder", "json.encoder.JSONEncoder"}
+)
 
 # Existing json.dumps(sort_keys=...) uses outside canonical.py that are tolerated for now.
 # Modules allowed to call json.dumps(sort_keys=...) besides canonical.py. Empty: use
@@ -235,8 +238,16 @@ def _check_crypto(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
             yield node.lineno, f"ed25519 imported outside {SIGN_DIR}"
 
 
+def _is_new_sha256(call: ast.Call) -> bool:
+    """``hashlib.new("sha256", ...)``, positionally or by ``name=``."""
+    values = [*call.args[:1], *(k.value for k in call.keywords if k.arg == "name")]
+    return any(
+        isinstance(v, ast.Constant) and str(v.value).lower().replace("-", "") == "sha256" for v in values
+    )
+
+
 def _check_ledger(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
-    """``hashlib.sha256`` outside its homes; ``json.dumps`` inside ``record/ledger/``."""
+    """``hashlib`` SHA-256 outside its homes; a ``json`` encoder inside ``record/ledger/``."""
     aliases = _aliases(tree)
     for node in ast.walk(tree):
         if (
@@ -253,12 +264,13 @@ def _check_ledger(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
         if name is None:
             continue
         resolved = _resolve(name, aliases)
-        if resolved == "hashlib.sha256" and not _sha256_allowed(rel):
+        sha256 = resolved == "hashlib.sha256" or (resolved == "hashlib.new" and _is_new_sha256(node))
+        if sha256 and not _sha256_allowed(rel):
             yield node.lineno, "hashlib.sha256 called outside canonical.py and record/sign/keys.py"
-        if rel.startswith(LEDGER_DIR) and _tail2(resolved) == "json.dumps":
+        if rel.startswith(LEDGER_DIR) and resolved in JSON_ENCODERS:
             yield (
                 node.lineno,
-                "json.dumps in record/ledger/; encode ledger lines with canonical via envelope.py",
+                f"{_tail2(resolved)} in record/ledger/; encode ledger lines with canonical via envelope.py",
             )
 
 
@@ -279,7 +291,8 @@ def scan(root: Path) -> list[str]:
     """Return one ``path:line: message`` per violation under ``root/src/agentgovern``."""
     package = root / PACKAGE
     if not package.is_dir():
-        return []
+        # A mis-set root checks nothing; that must not read as clean.
+        return [f"{root}: no {PACKAGE.as_posix()} directory; wrong root, nothing was checked"]
     out: list[str] = []
     for path in sorted(package.rglob("*.py")):
         rel = path.relative_to(package).as_posix()
