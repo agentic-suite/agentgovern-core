@@ -27,6 +27,7 @@ from agentgovern.doctor import (
     run_checks,
 )
 from agentgovern.errors import ExitCode
+from agentgovern.record.sign.keys import generate_key
 from tests.canary import CANARIES, assert_no_canary
 
 pytestmark = pytest.mark.req("X-3")
@@ -36,6 +37,8 @@ IDS = [
     "store.resolved",
     "store.writable",
     "store.modes",
+    "keys.files",
+    "keys.ledger",
     "store.disk_free",
     "sockets.dir_modes",
     "clock.skew",
@@ -534,3 +537,46 @@ def test_cli_reads_project_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     ctx = build_context(env={}, cwd=tmp_path, home=tmp_path, clock=FakeClock(), system=None)
     assert ctx.config is not None
     assert ctx.config_error is None
+
+
+# --- 1.12 keys.* checks ------------------------------------------------------------------------
+
+
+def test_keys_checks_ok_when_store_or_keys_dir_missing(tmp_path: Path) -> None:
+    ctx = ctx_for(tmp_path)
+    assert result(ctx, "keys.files").status == "ok"
+    assert result(ctx, "keys.ledger").status == "ok"
+    make_store(tmp_path)
+    assert result(ctx, "keys.files").detail == "no keys yet"
+    warn = result(ctx, "keys.ledger")
+    assert warn.status == "warn"
+    assert warn.fix is not None
+    assert "init" in warn.fix
+
+
+def test_keys_checks_ok_with_a_good_ledger_key(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    layout.ensure_dir(store, "secrets")
+    rec = generate_key(store, "ledger", FakeClock())
+    ctx = ctx_for(tmp_path)
+    assert result(ctx, "keys.files").status == "ok"
+    ledger = result(ctx, "keys.ledger")
+    assert ledger.status == "ok"
+    assert rec.key_id[:12] in ledger.detail
+
+
+def test_keys_files_fails_on_loose_or_orphan_key_and_never_prints_it(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    rec = generate_key(store, "ledger", FakeClock())
+    pem = store / "secrets" / f"key-{rec.key_id}.pem"
+    marker = pem.read_text().splitlines()[1]
+    pem.chmod(0o644)
+    ctx = ctx_for(tmp_path)
+    loose = result(ctx, "keys.files")
+    assert loose.status == "fail"
+    assert marker not in loose.detail
+    pem.chmod(0o600)
+    (store / "secrets" / "key-orphan.pem").write_bytes(b"x")
+    orphan = result(ctx, "keys.files")
+    assert orphan.status == "fail"
+    assert "key-orphan" in orphan.detail

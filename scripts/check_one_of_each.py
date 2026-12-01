@@ -34,6 +34,9 @@ CLOCK_HOME = "clock.py"
 CANONICAL_HOME = "canonical.py"
 EXIT_HOME = "cli.py"
 LAYOUT_HOME = "layout.py"  # identifier regex and private-directory creation live here
+SIGN_DIR = "record/sign/"  # the one signing facility: Ed25519 lives only here (design ledger 2.2)
+RECORD_DIR = "record/"
+KEY_ID_HOME = "record/sign/keys.py"  # under record/, hashlib.sha256 only here (key_id derivation)
 
 # Calls that read the wall or monotonic clock: only clock.py may make them. Matched on the last two
 # parts of the call name AFTER import aliases are resolved (``import time as t`` -> ``time.time``).
@@ -205,11 +208,37 @@ def _check_calls(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
             yield node.lineno, f"sys.exit with a literal exit code outside {EXIT_HOME}"
 
 
+def _imports_ed25519(node: ast.AST) -> bool:
+    if isinstance(node, ast.Import):
+        return any("ed25519" in a.name.lower() for a in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return "ed25519" in (node.module or "").lower() or any(
+            "ed25519" in a.name.lower() for a in node.names
+        )
+    return False
+
+
+def _check_crypto(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
+    """``ed25519`` only under record/sign/; ``hashlib.sha256`` under record/ only in sign/keys.py."""
+    aliases = _aliases(tree)
+    for node in ast.walk(tree):
+        if not rel.startswith(SIGN_DIR) and _imports_ed25519(node):
+            yield node.lineno, f"ed25519 imported outside {SIGN_DIR}"
+        if rel.startswith(RECORD_DIR) and rel != KEY_ID_HOME and isinstance(node, ast.Call):
+            name = _dotted(node.func)
+            if name is not None and _resolve(name, aliases) == "hashlib.sha256":
+                yield (
+                    node.lineno,
+                    f"hashlib.sha256 called under {RECORD_DIR} outside {KEY_ID_HOME}; use canonical.digest",
+                )
+
+
 def _check_file(path: Path, rel: str) -> Iterator[tuple[int, str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     yield from _check_declarations(tree, rel)
     yield from _check_calls(tree, rel)
     yield from _check_duplicates(tree, rel)
+    yield from _check_crypto(tree, rel)
 
 
 def scan(root: Path) -> list[str]:

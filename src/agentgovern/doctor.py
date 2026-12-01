@@ -253,6 +253,51 @@ def check_os(ctx: DoctorContext) -> Outcome:
     )
 
 
+def check_key_files(ctx: DoctorContext) -> Outcome:
+    """Every key under ``secrets/`` has a readable record, a private file at 0600 that matches it."""
+    from agentgovern.record.sign.keys import SECRETS_DIR, load_private, read_record  # noqa: PLC0415
+
+    base = ctx.store.path / SECRETS_DIR
+    if not base.is_dir():
+        return "ok", "no keys yet", None
+    bad: list[str] = []
+    count = 0
+    for meta in sorted(base.glob("key-*.json")):
+        key_id = meta.stem.removeprefix("key-")
+        count += 1
+        try:
+            read_record(ctx.store.path, key_id)
+            load_private(ctx.store.path, key_id)
+        except AgentgovernError:
+            bad.append(meta.stem)
+    for pem in sorted(base.glob("key-*.pem")):
+        if not pem.with_suffix(".json").exists():
+            bad.append(pem.stem)
+    if bad:
+        return (
+            "fail",
+            f"{len(bad)} signing key(s) are unusable: " + ", ".join(bad[:5]),
+            f"Check mode 0600 and contents of those files under {_quote(base)}; restore from a backup",
+        )
+    return "ok", f"{count} signing key(s) are readable and owner-only", None
+
+
+def check_ledger_key(ctx: DoctorContext) -> Outcome:
+    """A ``ledger`` key must exist once the store exists, or checkpoints are written unsigned (Q19)."""
+    from agentgovern.record.sign.keys import list_keys  # noqa: PLC0415
+
+    if not ctx.store.path.is_dir():
+        return "ok", "not created yet", None
+    keys = list_keys(ctx.store.path, "ledger")
+    if not keys:
+        return (
+            "warn",
+            "no ledger signing key; checkpoints are written unsigned",
+            "Run agentgovern init to create the ledger key",
+        )
+    return "ok", f"ledger key {keys[-1].key_id[:12]} (created {keys[-1].created_at})", None
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config.loads",
@@ -274,6 +319,18 @@ CHECKS: tuple[Check, ...] = (
         40,
         "The store holds sensitive records; it must be owner-only and yours.",
         check_store_modes,
+    ),
+    Check(
+        "keys.files",
+        45,
+        "A signing key that is loose, unreadable or does not match its id cannot be trusted to sign.",
+        check_key_files,
+    ),
+    Check(
+        "keys.ledger",
+        46,
+        "Checkpoints are signed by the ledger key; without one they are written unsigned.",
+        check_ledger_key,
     ),
     Check(
         "store.disk_free",
