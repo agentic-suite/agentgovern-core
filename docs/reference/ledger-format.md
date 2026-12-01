@@ -315,15 +315,20 @@ Requeue is idempotent: the entry keeps its `requeued_seq`, and a second call ret
 | Item | Rule |
 |---|---|
 | Table `dedup` | `key TEXT PRIMARY KEY`, `seq INTEGER`, `hash TEXT`, `ts REAL`; index on `ts` |
-| Table `meta` | `key`, `value`; the last `(seq, hash)` the index saw |
 | Mode | `0600`, never through a link |
 | Where the key lives | In the record's payload, as `intake` |
 | Key | `(session_id, span_id, step_type)` |
-| Fallback | With no `span_id`: `(session_id, step_type, payload digest, 1 s bucket)`, only for event types the caller lists; any other type is refused |
-| Window | `[ledger] dedup_window_seconds`, default 86400. Older rows are deleted on every append and never rebuilt. |
-| On open | Checked against the ledger tip. Behind: caught up. Missing, unreadable, ahead or not matching: rebuilt by scanning back through the window. |
+| Redacted key parts | When redaction would change the stored `intake` fields, `intake.ref` (a keyed digest of the raw fields) is the key |
+| Fallback | With no `span_id`: `(session_id, step_type, content_digest, 1 s bucket)`, only for event types the caller lists; any other type is refused |
+| Window | `[ledger] dedup_window_seconds`, default 86400. A redelivery after the window appends again. Older rows are deleted on every append and never rebuilt. |
+| On open | The window is read back from the chain. The index is replaced unless its rows are exactly what the records say (missing, tampered, stale or ahead rows included). |
+| Same key twice in the window | The first record wins |
 
-The `intake` payload field is `{session_id, span_id, step_type}`, or for the fallback `{session_id, span_id: null, step_type, content_digest, bucket}`. A payload may not carry its own `intake`. A redelivered frame inside the window appends nothing and returns the first record's `seq` and `hash`.
+The `intake` payload field is `{session_id, span_id, step_type}`, or for the fallback `{session_id, span_id: null, step_type, content_digest, bucket}`, plus `ref` and `caller` when they apply. A payload with its own `intake` field is recorded, with that value nested as `intake.caller`. A redelivered frame inside the window appends nothing and returns the first record's `seq` and `hash`. A tombstoned record has no payload, so its key is not remembered after a restart.
+
+**Keyed digests.** `content_digest` and `ref` are `hmac-sha256:<hex>` over canonical bytes, keyed by 32 random bytes in `<store>/secrets/local-digest.key` (`0600`, never in the ledger). A plain digest of an unredacted value is never stored, since a short secret could be guessed from it. `content_digest` covers the whole payload as the caller gave it. If the key file is lost, a new one is made, and a redelivery of a frame keyed by `ref` or `content_digest` appends again. The recorder-state field `value_mac` uses the same key.
+
+**Fallback limits.** Which event types may use the fallback is a set the caller passes in this release, not a registry flag. The bucket is the whole second, so identical frames either side of a second boundary both append. Age is read from the wall clock, so a forward clock jump larger than the window drops every key early.
 
 ## Conformance vectors
 

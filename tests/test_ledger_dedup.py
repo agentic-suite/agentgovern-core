@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from agentgovern import canonical
 from agentgovern import config as cfgmod
 from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.errors import AgentgovernError
@@ -152,7 +153,7 @@ def test_restart_rebuilds_when_the_index_is_ahead_of_the_chain(rig: Rig) -> None
     rig.send(span_id="a")
     rig.close()
     con = sqlite3.connect(rig.index)
-    con.execute("UPDATE meta SET value = '999' WHERE key = 'last_seq'")
+    con.execute("INSERT INTO dedup VALUES ('ahead', 999, 'sha256:00', ?)", (START.timestamp(),))
     con.commit()
     con.close()
     rig.open()
@@ -318,11 +319,6 @@ def test_an_unreadable_index_is_replaced_and_rebuilt(rig: Rig) -> None:
     assert rig.send().seq == first.seq
 
 
-def test_a_payload_may_not_carry_its_own_intake_key(rig: Rig) -> None:
-    with pytest.raises(ValueError, match="intake"):
-        rig.intake.append(TYPE, {"intake": 1}, session_id="s", step_type="t", span_id="p")
-
-
 def test_an_empty_span_id_is_refused(rig: Rig) -> None:
     with pytest.raises(ValueError, match="span_id"):
         rig.send(span_id="")
@@ -359,3 +355,170 @@ def test_an_index_that_is_a_link_is_refused(rig: Rig, tmp_path: Path) -> None:
         rig.open()
     assert err.value.reason == "store_unwritable"
     rig.ledger.close()
+
+
+# -- M1 review findings (#225) ----------------------------------------------------------------
+
+TOKEN_A = "ghp_" + "a" * 36
+TOKEN_B = "ghp_" + "b" * 36
+
+
+def _sql(rig: Rig, statement: str, *args: Any) -> None:
+    con = sqlite3.connect(rig.index)
+    con.execute(statement, args)
+    con.commit()
+    con.close()
+
+
+def test_a_deleted_index_row_is_restored_at_open(rig: Rig) -> None:
+    first = rig.send(span_id="a")
+    rig.send(span_id="b")
+    rig.close()
+    _sql(rig, "DELETE FROM dedup WHERE seq = ?", first.seq)
+    rig.open()
+    again = rig.send(span_id="a")
+    assert again.duplicate
+    assert again.seq == first.seq
+
+
+def test_a_forged_index_row_does_not_swallow_a_new_frame(rig: Rig) -> None:
+    first = rig.send(span_id="a")
+    rig.close()
+    forged = dedup._primary_key("s1", "never-seen", "decide")
+    _sql(rig, "INSERT INTO dedup VALUES (?, 99, 'sha256:00', ?)", forged, START.timestamp())
+    rig.open()
+    assert not rig.send(span_id="never-seen").duplicate
+    assert rig.send(span_id="a").seq == first.seq
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["UPDATE dedup SET seq = 0", "UPDATE dedup SET hash = 'sha256:00'", "UPDATE dedup SET ts = ts + 9"],
+)
+def test_a_tampered_index_row_is_corrected_at_open(rig: Rig, change: str) -> None:
+    first = rig.send()
+    rig.close()
+    _sql(rig, change)
+    rig.open()
+    again = rig.send()
+    assert (again.seq, again.hash) == (first.seq, first.hash)
+
+
+@pytest.mark.parametrize("part", ["session_id", "span_id", "step_type"])
+def test_a_secret_shaped_id_keeps_its_key_under_redaction(rig: Rig, part: str) -> None:
+    one: dict[str, Any] = {part: TOKEN_A}
+    two: dict[str, Any] = {part: TOKEN_B}
+    first = rig.send(**one)
+    other = rig.send(**two)  # redacts to the same text, still a different frame
+    assert not other.duplicate
+    assert rig.send(**one).seq == first.seq
+    assert TOKEN_A.encode() not in b"".join(rig.lines())
+    assert TOKEN_A.encode() not in rig.index.read_bytes()
+    rig.close()
+    rig.index.unlink()
+    rig.open()
+    assert rig.send(**one).seq == first.seq
+    assert rig.send(**two).seq == other.seq
+    assert rig.send(**one).duplicate
+
+
+def test_an_email_shaped_session_id_in_a_fallback_key_survives_a_rebuild(rig: Rig) -> None:
+    first = _fb(rig, session_id="someone@example.com")
+    assert not _fb(rig, session_id="other@example.com").duplicate
+    rig.close()
+    rig.index.unlink()
+    rig.open()
+    assert _fb(rig, session_id="someone@example.com").seq == first.seq
+
+
+def test_no_plain_digest_of_an_unredacted_payload_is_stored(rig: Rig) -> None:
+    payload = {"token": "hunter2"}
+    first = _fb(rig, payload)
+    assert not _fb(rig, {"token": "hunter3"}).duplicate
+    raw = b"".join(rig.lines()).decode()
+    assert canonical.digest(payload).removeprefix("sha256:") not in raw
+    rig.close()
+    rig.index.unlink()
+    rig.open()
+    assert _fb(rig, payload).seq == first.seq
+
+
+def test_without_a_store_layout_the_key_lasts_one_process(tmp_path: Path) -> None:
+    guard = TimeGuard(FakeClock(START))
+    (tmp_path / "idx").mkdir()
+    sink = get_sink("jsonl")
+    with Ledger.open(tmp_path, sink=sink, guard=guard, is_registered=lambda _t: True) as ledger:
+        intake = Intake.open(ledger, tmp_path / "idx", guard=guard, window_seconds=DAY)
+        parts: dict[str, Any] = {"session_id": TOKEN_A, "span_id": "p", "step_type": "t"}
+        first = intake.append(TYPE, {}, **parts)
+        assert intake.append(TYPE, {}, **parts).seq == first.seq
+        intake.close()
+    assert not (tmp_path.parent / "secrets").exists()
+
+
+def test_a_damaged_local_key_is_replaced(rig: Rig) -> None:
+    rig.send(span_id=TOKEN_A)
+    key = rig.store / "secrets" / "local-digest.key"
+    rig.close()
+    key.write_bytes(b"short")
+    rig.open()
+    rig.send(span_id=TOKEN_B)
+    assert len(key.read_bytes()) == 32
+
+
+def test_fallback_identical_frames_across_a_second_boundary_both_append(rig: Rig) -> None:
+    rig.clock.advance(0.999)
+    first = _fb(rig)
+    rig.clock.advance(0.002)
+    assert _fb(rig).seq != first.seq  # Q15: the bucket is the whole second, not a sliding second
+
+
+def test_a_forward_clock_jump_past_the_window_evicts_every_key(rig: Rig) -> None:
+    for span in ("a", "b"):
+        rig.send(span_id=span)
+    rig.clock.advance(DAY * 3)  # the wall clock is the only measure of age (Q15)
+    assert not rig.send(span_id="a").duplicate
+    assert not rig.send(span_id="b").duplicate
+
+
+@pytest.mark.parametrize("chunk", [1, 1000])
+def test_the_first_record_of_a_key_wins_on_rebuild(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    monkeypatch.setattr(dedup, "_CHUNK", chunk)
+    key = {"session_id": "s1", "span_id": "sp1", "step_type": "decide"}
+    original = rig.ledger.append(TYPE, {"n": 1, "intake": key})
+    rig.ledger.append(TYPE, {"n": 2, "intake": key})
+    rig.close()
+    rig.open()
+    assert rig.send().seq == original.seq
+
+
+def test_a_payload_with_its_own_intake_field_is_recorded(rig: Rig) -> None:
+    parts: dict[str, Any] = {"session_id": "s", "step_type": "t", "span_id": "p"}
+    first = rig.intake.append(TYPE, {"n": 1, "intake": {"from": "caller"}}, **parts)
+    stored = json.loads(rig.lines()[-1])["payload"]
+    assert stored["n"] == 1
+    assert stored["intake"] == {
+        "session_id": "s",
+        "span_id": "p",
+        "step_type": "t",
+        "caller": {"from": "caller"},
+    }
+    rig.close()
+    rig.open()
+    assert rig.intake.append(TYPE, {"intake": 2}, **parts).seq == first.seq
+
+
+def test_the_fallback_digest_covers_a_callers_intake_field(rig: Rig) -> None:
+    assert not _fb(rig, {"intake": 1}).duplicate
+    assert not _fb(rig, {"intake": 2}).duplicate
+    assert _fb(rig, {"intake": 1}).duplicate
+
+
+def test_a_local_key_that_is_a_link_is_refused(rig: Rig, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").write_bytes(b"k" * 32)
+    (ensure_dir(rig.store, "secrets") / dedup.LOCAL_KEY_NAME).symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgentgovernError) as err:
+        rig.send(span_id=TOKEN_A)
+    assert err.value.reason == "store_unwritable"
