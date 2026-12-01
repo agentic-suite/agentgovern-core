@@ -54,7 +54,7 @@
 
 ---
 
-## Milestone 0.1.0-M1 — Ledger, signing & event registry
+## Milestone 0.1.0-M1 — Ledger, signing & event registry — **Done (2026-11-30)**
 
 **Goal:** the one tamper-evident ledger every stage writes to: the canonical envelope with the hash over `payload_digest` (D-11), single writer with crash-safe append, JSON Lines and SQLite sinks with capability flags, checkpoints and continuous verification, recording-gap events, the rejects store, signed checkpoints with key rotation and a trust store, the event registry with published schemas, and `agentgovern verify`.
 
@@ -93,12 +93,14 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] Every conformance vector gives its expected verdict on both sinks; a seeded edit is detected (gate G13)
-- [ ] Every signing result in PRD 20 §4 is produced by a fixture; self-attested never reads as attribution
-- [ ] Every event type in RE-31/RE-32 is registered with a schema and changelog
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed (2937 tests, CI green)
+- [x] Every conformance vector gives its expected verdict on both sinks; a seeded edit is detected (gate G13, M1 part)
+- [x] Every signing result in PRD 20 §4 is produced by a fixture; self-attested never reads as attribution
+- [x] Every event type in RE-31/RE-32 is registered with a schema and changelog
 
-**Docs (1.D, planned):** [`docs/design/ledger.md`](../../design/ledger.md) · `docs/reference/ledger-format.md` · `docs/reference/verify.md` · `docs/reference/keys-and-trust.md` · `docs/reference/events.md` · `schemas/`
+**Docs (1.D):** [`docs/design/ledger.md`](../../design/ledger.md) · `docs/reference/ledger-format.md` · `docs/reference/verify.md` · `docs/reference/keys-and-trust.md` · `docs/reference/events.md` · `schemas/`
+
+**Status:** every work item above is done and its issue closed (#202–#216, #218–#226); `.CI` pushed to `feat-v0.1.0` (head `6af07ccb`); `.W` checkpoint in the [index](wbs-v0.1.0-index.md#checkpoints).
 
 ---
 

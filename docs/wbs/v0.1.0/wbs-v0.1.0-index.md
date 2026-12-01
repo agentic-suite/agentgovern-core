@@ -41,7 +41,7 @@ A milestone is **closed** only when all of these hold:
 | M | Name | Detail file | Status |
 |---|---|---|---|
 | 0.1.0-M0 | Foundation, shared base & CLI | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-12-01) |
-| 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | Not started |
+| 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-11-30) |
 | 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
 | 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
 | 0.1.0-M4 | Decide: explanations, shadow mode & signed policy | [Part 3](wbs-v0.1.0-part3-controls-supplychain.md) | Not started |
@@ -64,7 +64,7 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 | Milestone | Issues |
 |---|---|
 | 0.1.0-M0 | 22 (all closed) |
-| 0.1.0-M1 | 24 |
+| 0.1.0-M1 | 24 (all closed) |
 | 0.1.0-M2 | 28 |
 | 0.1.0-M3 | 22 |
 | 0.1.0-M4 | 11 |
@@ -80,10 +80,11 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 
 ## Progress
 
-0.1.0-M0 done (2026-12-01). 0.1.0-M1 is next.
+0.1.0-M0 done (2026-12-01) and 0.1.0-M1 done (2026-11-30). 0.1.0-M2 is next.
 
 ### Checkpoints
 
+- **2026-11-30 — 0.1.0-M1 done.** All work items and the eight standing gates on `feat-v0.1.0` (head `6af07ccb`). Gates: 2937 tests pass, 1 skipped; every M1 record module ≥ 95% coverage; `ruff`, `mypy --strict`, one-of-each, schema stewardship and `gitleaks` clean; CI green. Code review: 67 findings, 60 fixed and 7 closed by design or documented ([codereview-log.md](codereview-log.md#010-m1)). Open for the owner: M1-CR-VER-18 (raw-bytes reject digest) and the design §3.3 wording on keyed digests. Carried to M2: call `recover_transactions` at writer start; coverage-window and recorder-state call sites need the daemon; `init` does not record `recorder-installed`; authorization wiring into tool-call events.
 - **2026-12-01 — 0.1.0-M0 done.** All 17 work items and the eight standing gates on `feat-v0.1.0` (0.D0 `83878303` … 0.14 `ce89bfe9`; review fixes `cb38bb04`…`ae136253`; head `83d71d32`). Gates: 1200 tests pass; coverage 98.62% (≥ 95%); `ruff` and `mypy --strict` clean; one-of-each check clean; GitHub CI green on Python 3.11–3.13 × Linux/macOS plus lint, types, generated, DCO, secrets and no-network (run 46575134723). Code review: 24 findings, 22 fixed with reproducing tests, 2 left for the owner (M0-CR-11 `args_digest` over unredacted arguments; M0-CR-13 project config may loosen security keys), see [codereview-log.md](codereview-log.md). Issues #179–#201 closed.
 - **2026-11-30 — Owner decisions D-70 to D-85 applied.** G14 (ledger, receipts, evidence) and G22 gate 0.1.0; tool declarations that lower risk need a signed policy change (2.22); library weight caps set (2.25); Claude Code and LangGraph hook names checked (2.D0). Verified by script: all 145 rows marked 0.1.0 are covered.
 - **2026-11-30 — WBS cut to 0.1.0.** Every work item whose requirements PRD 05 marks 0.1.1 or 0.2.0 removed; items split across releases keep their 0.1.0 part; 0.1.0-M5, 0.1.0-M8, 0.1.0-M9 and 0.1.0-M10 removed (10.12 "never paywalled" folded into 17.1); seven builder items added (2.22–2.25, 3.22–3.24). Verified by script: every one of the 145 PRD 05 rows marked 0.1.0 maps to at least one work item. Milestones renamed `0.1.0-M<n>`. Not yet committed.
