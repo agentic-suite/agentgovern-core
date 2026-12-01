@@ -1,0 +1,9 @@
+{
+  "description": "More derivation fixtures for authorization.source (RE-33, design/ledger.md 12.4): a denial is a person's only with evidence that a person answered.",
+  "taxonomy": 1,
+  "cases": [
+    {"name": "human-denial-without-human-evidence-is-unknown", "evidence": {"denied_by": "human"}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "human-denial-with-classifier-approver-is-unknown", "evidence": {"denied_by": "human", "approver": "classifier"}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "human-denial-with-only-a-request-id-is-unknown", "evidence": {"denied_by": "human", "approval_request_id": "ask_04"}, "expected": {"source": "unknown", "taxonomy": 1}}
+  ]
+}
