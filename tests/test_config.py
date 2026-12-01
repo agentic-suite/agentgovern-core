@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agentgovern import config
+from agentgovern import config, decision
 from agentgovern.canonical import digest
 from agentgovern.config import explain, load_config, load_default
 from agentgovern.errors import AgentgovernError, ExitCode, envelope
@@ -186,7 +186,7 @@ def test_env_excluded_and_unrelated_variables_are_ignored() -> None:
         env={
             "AGENTGOVERN_HOME": "/somewhere",
             "AGENTGOVERN_POLICY_PATH": "/policy",
-            "AGENTGOVERN_SOMETHING": "x",
+            "AGENTGOVERN_RUN_ID": "r1",
             "PATH": "/bin",
             "OTHER__KEY": "x",
         }
@@ -349,7 +349,7 @@ def test_provenance_and_line_numbers(tmp_path: Path) -> None:
     # dotted key at the top level of a file
     assert eff.config.log.level == "DEBUG"
     assert eff.provenance["log.level"].line == 2
-    assert eff.provenance["vocabulary.risk.odd name"].line == 9
+    assert eff.provenance['vocabulary.risk."odd name"'].line == 9
 
 
 def test_line_is_none_when_not_found(tmp_path: Path) -> None:
@@ -462,3 +462,68 @@ def test_empty_table_does_not_wipe_a_lower_layer(tmp_path: Path) -> None:
     user = write(tmp_path / "u.toml", '[vocabulary.risk]\nshell = "high"\n')
     project = write(tmp_path / "p.toml", "[vocabulary.risk]\n")
     assert load(user=user, project=project).config.vocabulary.risk == {"shell": "high"}
+
+
+# ---------------------------------------------------------------- M0-CR-04: dotted keys
+
+
+def test_dotted_risk_key_loads_from_a_file(tmp_path: Path) -> None:
+    f = write(tmp_path / "p.toml", '[vocabulary.risk]\n"fs.delete" = "high"\n')
+    eff = load(project=f)
+    assert eff.config.vocabulary.risk == {"fs.delete": "high"}
+    prov = eff.provenance['vocabulary.risk."fs.delete"']
+    assert (prov.layer, prov.file, prov.line) == ("project", str(f), 2)
+
+
+def test_dotted_approval_class_name_loads(tmp_path: Path) -> None:
+    f = write(tmp_path / "p.toml", '[approval.class."a.b"]\nttl = 5\n')
+    eff = load(project=f)
+    assert eff.config.approval.class_["a.b"].ttl == 5
+    assert eff.provenance['approval.class."a.b".ttl'].layer == "project"
+
+
+def test_dotted_key_error_names_the_right_layer_and_file(tmp_path: Path) -> None:
+    f = write(tmp_path / "p.toml", '[vocabulary.risk]\n"fs.delete" = "extreme"\n')
+    err = expect_usage("config_invalid", project=f)
+    assert str(f) in err.message
+    assert "built-in defaults" not in err.message
+    assert 'vocabulary.risk."fs.delete"' in err.message
+
+
+def test_dotted_key_flag_uses_a_quoted_segment() -> None:
+    eff = load(flags={'vocabulary.risk."fs.delete"': "low"})
+    assert eff.config.vocabulary.risk == {"fs.delete": "low"}
+    assert eff.provenance['vocabulary.risk."fs.delete"'].layer == "flags"
+
+
+def test_dotted_key_is_distinct_from_nested_key(tmp_path: Path) -> None:
+    f = write(tmp_path / "p.toml", '[vocabulary.risk]\n"a.b" = "low"\n')
+    eff = load(project=f, flags={"vocabulary.risk.a": "high"})
+    assert eff.config.vocabulary.risk == {"a.b": "low", "a": "high"}
+
+
+def test_explain_selects_a_dotted_key(tmp_path: Path) -> None:
+    f = write(tmp_path / "p.toml", '[vocabulary.risk]\n"fs.delete" = "high"\n')
+    eff = load(project=f)
+    (row,) = explain(eff, 'vocabulary.risk."fs.delete"')
+    assert (row.value, row.layer, row.line) == ("high", "project", 2)
+
+
+def test_malformed_flag_key_is_a_usage_error() -> None:
+    expect_usage("config_invalid", flags={'vocabulary.risk."open': "low"})
+
+
+def test_criticality_is_the_decision_enum() -> None:
+    assert vars(config)["Criticality"] is decision.Criticality
+
+
+# ---------------------------------------------------------------- M0-CR-12: env names fail closed
+
+
+@pytest.mark.parametrize(
+    "name", ["AGENTGOVERN_LOG_LEVEL", "AGENTGOVERN_POLICY_ON_ERROR", "AGENTGOVERN_SOMETHING"]
+)
+def test_unknown_env_name_is_refused_and_value_not_shown(name: str) -> None:
+    err = expect_usage("config_unknown_key", env={name: "sentinel-value-123"})
+    assert name in err.message
+    assert "sentinel-value-123" not in err.message

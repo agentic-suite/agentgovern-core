@@ -33,7 +33,13 @@ Tables merge key by key. A list set at a higher layer replaces the list below it
 
 The value is read as a TOML scalar or array (`true`, `30`, `["a","b"]`); if it does not parse, it is the raw string (`AGENTGOVERN_LOG__LEVEL=DEBUG` is the string `DEBUG`).
 
-Not config, and ignored: `AGENTGOVERN_HOME`, `AGENTGOVERN_POLICY_PATH`, and any `AGENTGOVERN_*` name with no `__` in it. A name with an empty part (`AGENTGOVERN_LOG____LEVEL`) is an error.
+Not config, and ignored: `AGENTGOVERN_HOME`, `AGENTGOVERN_POLICY_PATH` and `AGENTGOVERN_RUN_ID` (the run marker). Every other `AGENTGOVERN_*` variable must map to a declared key. One with no `__` in it (`AGENTGOVERN_LOG_LEVEL`, a typo for `AGENTGOVERN_LOG__LEVEL`) stops the load with `config_unknown_key`; the message names the variable and never its value. A name with an empty part (`AGENTGOVERN_LOG____LEVEL`) is `config_invalid`.
+
+An environment segment cannot contain a dot; set such a key (for example `vocabulary.risk."fs.delete"`) in a file or with a flag.
+
+## Key paths and dotted keys
+
+A key is a path of TOML key segments, not a dotted string, so a segment may contain a dot: `[vocabulary.risk]` with `"fs.delete" = "high"`, or `[approval.class."a.b"]`. Wherever a key is written as one string (flags, `config explain KEY`, error messages, provenance), levels are separated by dots and a segment that is not a bare key (letters, digits, `_`, `-`) is quoted: `vocabulary.risk."fs.delete"`, `approval.class."a.b".ttl`. Use single quotes for a segment that contains a double quote. A key that does not parse (`vocabulary.risk."open`) is `config_invalid`.
 
 ## Strictness
 

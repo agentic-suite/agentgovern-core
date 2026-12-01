@@ -18,9 +18,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError
 
 from agentgovern.canonical import digest
+from agentgovern.decision import Criticality
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.layout import resolve_store
 from agentgovern.redact import DEFAULT
@@ -38,13 +39,17 @@ Value = Any
 
 SYSTEM_PATH = Path("/etc/agentgovern/config.toml")
 ENV_PREFIX = "AGENTGOVERN_"
-#: Environment variables that are not config keys (design §7.1).
-ENV_EXCLUDED = frozenset({"AGENTGOVERN_HOME", "AGENTGOVERN_POLICY_PATH"})
+#: Environment variables that are not config keys (design §7.1; PRD 05 IN-77 for the run marker). Any
+#: other ``AGENTGOVERN_*`` name must map to a declared key or the load fails (M0-CR-12).
+ENV_EXCLUDED = frozenset({"AGENTGOVERN_HOME", "AGENTGOVERN_POLICY_PATH", "AGENTGOVERN_RUN_ID"})
 LAYER_ORDER = ("defaults", "system", "user", "project", "env", "flags")
 
 PosInt = Annotated[int, Field(ge=1)]
 NonNegInt = Annotated[int, Field(ge=0)]
-Criticality = Literal["none", "low", "med", "high", "critical"]
+#: A config key path: one tuple element per TOML key segment, so a segment may itself contain a dot.
+KeyPath = tuple[str, ...]
+#: Same scale as ``decision.Criticality``; config files carry strings, so strictness is off for it.
+RiskLevel = Annotated[Criticality, Strict(False)]
 
 
 # ---------------------------------------------------------------------------- schema
@@ -139,7 +144,7 @@ class Agent(_Section):
 
 class VocabularySection(_Section):
     disabled_domains: list[str] = Field(default_factory=list)
-    risk: dict[str, Criticality] = Field(default_factory=dict)
+    risk: dict[str, RiskLevel] = Field(default_factory=dict)
 
 
 class Config(_Section):
@@ -227,6 +232,7 @@ _NOT_STARTED = "Nothing was started, because a config that cannot be trusted is 
 
 # ---------------------------------------------------------------------------- locator
 
+_BARE = re.compile(r"[A-Za-z0-9_-]+")
 _PART = re.compile(r"\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_-]+)")
 _HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(?:#.*)?$")
 _ARRAY_HEADER = re.compile(r"^\s*\[\[")
@@ -239,9 +245,45 @@ def _parts(text: str) -> list[str]:
     return [a or b or c for a, b, c in _PART.findall(text)]
 
 
-def _locate(text: str) -> dict[str, int]:
-    """Best-effort map of dotted key to first line number. For ``config explain`` only."""
-    found: dict[str, int] = {}
+def format_key(path: KeyPath) -> str:
+    """A key path as the dotted text used in messages, flags and ``config explain``.
+
+    A segment that is not a bare TOML key (letters, digits, ``_``, ``-``) is quoted, so
+    ``("vocabulary", "risk", "fs.delete")`` is ``vocabulary.risk."fs.delete"``.
+    """
+    out = []
+    for seg in path:
+        if _BARE.fullmatch(seg):
+            out.append(seg)
+        elif '"' in seg and "'" not in seg:
+            out.append(f"'{seg}'")
+        else:
+            out.append(f'"{seg}"')
+    return ".".join(out)
+
+
+def parse_key(text: str) -> KeyPath:
+    """Inverse of ``format_key``: split on dots outside quotes. Raises ``ValueError`` if malformed."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        m = _PART.match(text, pos)
+        if m is None:
+            raise ValueError(text)
+        parts.append(
+            m.group(1) if m.group(1) is not None else m.group(2) if m.group(2) is not None else m.group(3)
+        )
+        pos = m.end()
+        if pos == len(text):
+            return tuple(parts)
+        if text[pos] != ".":
+            raise ValueError(text)
+        pos += 1
+
+
+def _locate(text: str) -> dict[KeyPath, int]:
+    """Best-effort map of key path to first line number. For ``config explain`` only."""
+    found: dict[KeyPath, int] = {}
     table: list[str] = []
     skipping = False
     for number, line in enumerate(text.splitlines(), start=1):
@@ -255,7 +297,7 @@ def _locate(text: str) -> dict[str, int]:
             continue
         key = _KEY_LINE.match(line)
         if key and not skipping:
-            found.setdefault(".".join([*table, *_parts(key.group(1))]), number)
+            found.setdefault((*table, *_parts(key.group(1))), number)
     return found
 
 
@@ -264,7 +306,7 @@ def _locate(text: str) -> dict[str, int]:
 
 @dataclass(frozen=True)
 class _Entry:
-    key: str
+    key: KeyPath
     value: Value
     line: int | None = None
 
@@ -276,13 +318,13 @@ class _Layer:
     entries: tuple[_Entry, ...]
 
 
-def _flatten(data: Mapping[str, Any], prefix: str = "") -> list[tuple[str, Value]]:
+def _flatten(data: Mapping[str, Any], prefix: KeyPath = ()) -> list[tuple[KeyPath, Value]]:
     """Leaves of a nested mapping; an empty table is a leaf so that it can be told apart from absent."""
-    out: list[tuple[str, Value]] = []
+    out: list[tuple[KeyPath, Value]] = []
     for k, v in data.items():
-        key = f"{prefix}{k}"
+        key = (*prefix, k)
         if isinstance(v, Mapping) and v:
-            out.extend(_flatten(v, f"{key}."))
+            out.extend(_flatten(v, key))
         else:
             out.append((key, v))
     return out
@@ -308,7 +350,7 @@ def _check_secrets(layer: _Layer) -> None:
         if _looks_secret(e.value):
             raise _usage(
                 "config_secret_literal",
-                f"The value of `{e.key}` in {_where(layer.name, layer.file)} looks like a secret",
+                f"The value of `{format_key(e.key)}` in {_where(layer.name, layer.file)} looks like a secret",
                 f"{_NOT_STARTED}, and the value is not shown here",
                 "Keep the secret in a credential store and put a reference such as ref:name in the config",
             )
@@ -353,8 +395,16 @@ def _parse_env_value(raw: str) -> Value:
 def _env_layer(env: Mapping[str, str]) -> _Layer:
     entries: list[_Entry] = []
     for name in sorted(env):
-        if not name.startswith(ENV_PREFIX) or name in ENV_EXCLUDED or "__" not in name[len(ENV_PREFIX) :]:
+        if not name.startswith(ENV_PREFIX) or name in ENV_EXCLUDED:
             continue
+        if "__" not in name[len(ENV_PREFIX) :]:
+            # No `__`: it cannot name a key (every top-level key is a section). Fail closed.
+            raise _usage(
+                "config_unknown_key",
+                f"The environment variable {name} does not map to a config key",
+                _NOT_STARTED,
+                "Use AGENTGOVERN_<SECTION>__<KEY> with a double underscore between levels, or unset it",
+            )
         parts = name[len(ENV_PREFIX) :].lower().split("__")
         if not all(parts):
             raise _usage(
@@ -363,16 +413,30 @@ def _env_layer(env: Mapping[str, str]) -> _Layer:
                 _NOT_STARTED,
                 "Use AGENTGOVERN_<SECTION>__<KEY> with one double underscore between levels",
             )
-        entries.append(_Entry(".".join(parts), _parse_env_value(env[name])))
+        entries.append(_Entry(tuple(parts), _parse_env_value(env[name])))
     return _Layer("env", None, tuple(entries))
 
 
 def _flags_layer(flags: Mapping[str, Any]) -> _Layer:
-    return _Layer("flags", None, tuple(_Entry(k, v) for k, v in flags.items() if v is not None))
+    entries: list[_Entry] = []
+    for k, v in flags.items():
+        if v is None:
+            continue
+        try:
+            path = parse_key(k)
+        except ValueError:
+            raise _usage(
+                "config_invalid",
+                f"The flag key `{k}` is not a valid config key path",
+                _NOT_STARTED,
+                'Write dots between levels and quote a segment with a dot, as in vocabulary.risk."fs.delete"',
+            ) from None
+        entries.append(_Entry(path, v))
+    return _Layer("flags", None, tuple(entries))
 
 
-def _set(root: dict[str, Any], key: str, value: Value) -> None:
-    *path, last = key.split(".")
+def _set(root: dict[str, Any], key: KeyPath, value: Value) -> None:
+    *path, last = key
     node = root
     for part in path:
         child = node.get(part)
@@ -389,20 +453,19 @@ def _set(root: dict[str, Any], key: str, value: Value) -> None:
 # ---------------------------------------------------------------------------- load
 
 
-def _source(provenance: Mapping[str, Provenance], key: str) -> Provenance | None:
-    parts = key.split(".")
-    for n in range(len(parts), 0, -1):
-        found = provenance.get(".".join(parts[:n]))
+def _source(provenance: Mapping[KeyPath, Provenance], key: KeyPath) -> Provenance | None:
+    for n in range(len(key), 0, -1):
+        found = provenance.get(key[:n])
         if found is not None:
             return found
-    prefix = key + "."
-    return next((p for k, p in sorted(provenance.items()) if k.startswith(prefix)), None)
+    return next((p for k, p in sorted(provenance.items()) if k[: len(key)] == key), None)
 
 
-def _validation_error(exc: ValidationError, provenance: Mapping[str, Provenance]) -> AgentgovernError:
+def _validation_error(exc: ValidationError, provenance: Mapping[KeyPath, Provenance]) -> AgentgovernError:
     first = exc.errors()[0]
-    key = ".".join(str(p) for p in first["loc"])
-    src = _source(provenance, key)
+    path = tuple(str(p) for p in first["loc"])
+    key = format_key(path)
+    src = _source(provenance, path)
     where = _where(src.layer, src.file) if src else "the merged configuration"
     if first["type"] == "extra_forbidden":
         return _usage(
@@ -411,7 +474,7 @@ def _validation_error(exc: ValidationError, provenance: Mapping[str, Provenance]
             _NOT_STARTED,
             "Remove or correct the key; `agentgovern config explain` lists the keys that exist",
         )
-    if key == "policy.on_error" and first.get("input") == "allow":
+    if path == ("policy", "on_error") and first.get("input") == "allow":
         return _usage(
             "config_invalid",
             f"`policy.on_error` in {where} is set to allow, which is never permitted",
@@ -450,12 +513,12 @@ def load_config(
         _flags_layer(flags),
     ]
     merged: dict[str, Any] = {}
-    history: dict[str, list[tuple[Provenance, Value]]] = {}
+    history: dict[KeyPath, list[tuple[Provenance, Value]]] = {}
     for layer in layers:
         _check_secrets(layer)
         for e in layer.entries:
             _set(merged, e.key, e.value)
-            prov = Provenance(layer.name, layer.file, e.key, e.line)
+            prov = Provenance(layer.name, layer.file, format_key(e.key), e.line)
             history.setdefault(e.key, []).append((prov, e.value))
     provenance = {k: h[-1][0] for k, h in history.items()}
     try:
@@ -465,9 +528,13 @@ def load_config(
     # keys that exist only because a model default filled them in (e.g. a new custom class)
     for key, value in _flatten(cfg.model_dump(by_alias=True)):
         if key not in history:
-            history[key] = [(Provenance("defaults", None, key), value)]
+            history[key] = [(Provenance("defaults", None, format_key(key)), value)]
             provenance[key] = history[key][0][0]
-    return EffectiveConfig(cfg, provenance, {k: tuple(h) for k, h in history.items()})
+    return EffectiveConfig(
+        cfg,
+        {format_key(k): p for k, p in provenance.items()},
+        {format_key(k): tuple(h) for k, h in history.items()},
+    )
 
 
 def load_default(  # noqa: PLR0913 - the standard locations need these inputs
@@ -503,16 +570,22 @@ def explain(effective: EffectiveConfig, key: str | None = None) -> list[ExplainR
 
     ``key`` selects one key or every key under a section. Values pass through the redactor.
     """
+    selected: KeyPath | None = None
+    if key is not None:
+        try:
+            selected = parse_key(key)
+        except ValueError:
+            selected = (key,)  # cannot match any key; reported as unknown below
     leaves = dict(_flatten(effective.as_dict()))
     rows: list[ExplainRow] = []
     for k in sorted(leaves):
-        if key is not None and k != key and not k.startswith(key + "."):
+        if selected is not None and k[: len(selected)] != selected:
             continue
-        hist = effective.history[k]
-        prov = effective.provenance[k]
+        hist = effective.history[format_key(k)]
+        prov = effective.provenance[format_key(k)]
         rows.append(
             ExplainRow(
-                key=k,
+                key=format_key(k),
                 value=DEFAULT.value(leaves[k]).value,
                 layer=prov.layer,
                 file=prov.file,
