@@ -1,0 +1,24 @@
+{
+  "description": "Derivation fixtures for authorization.source (RE-33, design/ledger.md 12.4): observed evidence in, source out. Nothing is inferred from outcome=ok; absent evidence is unknown.",
+  "taxonomy": 1,
+  "cases": [
+    {"name": "human-once-from-approval-request", "evidence": {"approver": "human", "approval_request_id": "ask_01"}, "expected": {"source": "human-once", "taxonomy": 1, "request_id": "ask_01"}},
+    {"name": "human-remembered-from-grant", "evidence": {"approver": "human", "grant_id": "grant_01"}, "expected": {"source": "human-remembered", "taxonomy": 1, "grant_id": "grant_01"}},
+    {"name": "rule-allow", "evidence": {"rule_effect": "allow"}, "expected": {"source": "rule", "taxonomy": 1}},
+    {"name": "classifier-approval-is-not-human", "evidence": {"approver": "classifier", "approval_request_id": "ask_02"}, "expected": {"source": "classifier", "taxonomy": 1}},
+    {"name": "classifier-approval-without-ids", "evidence": {"approver": "classifier"}, "expected": {"source": "classifier", "taxonomy": 1}},
+    {"name": "hook-allowed", "evidence": {"hook_allowed": true}, "expected": {"source": "hook", "taxonomy": 1}},
+    {"name": "bypass-mode", "evidence": {"bypass_mode": true}, "expected": {"source": "bypass", "taxonomy": 1}},
+    {"name": "not-required", "evidence": {"not_required": true}, "expected": {"source": "not-required", "taxonomy": 1}},
+    {"name": "denied-by-policy", "evidence": {"denied_by": "policy"}, "expected": {"source": "denied", "taxonomy": 1, "by": "policy"}},
+    {"name": "denied-by-human", "evidence": {"denied_by": "human", "approval_request_id": "ask_03", "approver": "human"}, "expected": {"source": "denied", "taxonomy": 1, "by": "human"}},
+    {"name": "denied-by-classifier", "evidence": {"denied_by": "classifier"}, "expected": {"source": "denied", "taxonomy": 1, "by": "classifier"}},
+    {"name": "denied-by-stop", "evidence": {"denied_by": "stop"}, "expected": {"source": "denied", "taxonomy": 1, "by": "stop"}},
+    {"name": "denied-by-system", "evidence": {"denied_by": "system"}, "expected": {"source": "denied", "taxonomy": 1, "by": "system"}},
+    {"name": "no-evidence-is-unknown", "evidence": {}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "human-without-id-is-unknown", "evidence": {"approver": "human"}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "rule-that-asks-is-unknown", "evidence": {"rule_effect": "ask"}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "conflicting-sources-are-unknown", "evidence": {"approver": "classifier", "hook_allowed": true}, "expected": {"source": "unknown", "taxonomy": 1}},
+    {"name": "denial-with-unknown-denier-is-unknown", "evidence": {"denied_by": "someone"}, "expected": {"source": "unknown", "taxonomy": 1}}
+  ]
+}
