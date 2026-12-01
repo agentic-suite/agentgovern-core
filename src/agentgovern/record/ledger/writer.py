@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 LOCK_NAME = "writer.lock"
 DEFAULT_MAX_RECORD_BYTES = 65536
+DEFAULT_GAP_THRESHOLD_SECONDS = 5
 
 HealthState = Literal["recording", "degraded", "stopped"]
 
@@ -99,8 +100,9 @@ class Ledger:
         durability: str = "per-record",
         redactor: Redactor = DEFAULT,
         sink_name: str | None = None,
+        gap_threshold_seconds: float = DEFAULT_GAP_THRESHOLD_SECONDS,
     ) -> Ledger:
-        """Take the writer lock, recover a torn tail and read the tip, or raise.
+        """Take the writer lock, recover a torn tail, read the tip and record a gap, or raise.
 
         ``ledger_locked`` when another writer holds the lock, ``ledger_unsupported`` when the sink
         cannot be written by a single locked writer, ``chain_broken`` when the last complete record
@@ -133,7 +135,20 @@ class Ledger:
                 "torn_tail_recovered",
                 f"{ledger.recovery.torn_bytes} bytes of an incomplete final line were saved aside",
             )
+        ledger._record_gap(lock, gap_threshold_seconds)
         return ledger
+
+    def _record_gap(self, lock: WriterLock, threshold_seconds: float) -> None:
+        """Design §7.1, the first append after start-up; a failure leaves the lock stale."""
+        try:
+            recovery.record_gap(
+                self, previous=lock.previous, now=self._guard.now(), threshold_seconds=threshold_seconds
+            )
+        except BaseException:
+            self._open = False
+            self.sink.close()
+            lock.abandon()
+            raise
 
     def close(self) -> None:
         """Close the sink and write a clean stop to the lock. Safe to call twice."""
@@ -300,4 +315,5 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
         durability=config.ledger.durability,
         redactor=redactor,
         sink_name=config.ledger.sink if sink is None else None,
+        gap_threshold_seconds=config.ledger.gap_threshold_seconds,
     )
