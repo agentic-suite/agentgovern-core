@@ -1,15 +1,226 @@
-"""The ``agentgovern`` command.
+"""The ``agentgovern`` command: one command registry for the whole product (PRD 19 §1, 0.2).
 
-0.1 provides the entry point and ``--version``; the command registry arrives in 0.2.
+Every command in the PRD 19 command map is registered here once. The argparse parser, the
+top-level help, shell completions and the man page are all generated from the registry, so a
+name can never mean two things and the docs can never drift from the CLI.
+
+A command that is registered but not built yet has a working ``--help``; running it says so and
+exits 2 (``USAGE``) without doing anything (design/base.md §12.1, Q14).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from agentgovern._version import OTEL_GENAI_SEMCONV, __version__
+
+#: Command groups, in the order of PRD 19 §1.
+GROUPS: tuple[str, ...] = (
+    "Setup",
+    "Decide",
+    "Approve",
+    "Credentials",
+    "Supply chain",
+    "Files",
+    "Stop",
+    "Record",
+    "Investigate",
+    "Attack",
+    "Service",
+)
+
+#: Groups where ``--yes`` may appear (PRD 19 §1: setup and destructive record operations only).
+_YES_GROUPS = frozenset({"Setup", "Record"})
+
+EXIT_OK = 0
+EXIT_USAGE = 2  # replaced by the exit-code registry in 0.3
+
+Handler = Callable[[argparse.Namespace], int]
+
+
+@dataclass(frozen=True)
+class Command:
+    """One registered command.
+
+    ``read`` commands take ``--json``; ``writes`` commands take ``--dry-run``; ``yes`` adds
+    ``--yes`` and is only legal for Setup commands and destructive Record commands.
+    """
+
+    path: tuple[str, ...]
+    group: str
+    summary: str
+    read: bool = False
+    writes: bool = False
+    yes: bool = False
+    destructive: bool = False
+    handler: Handler | None = None
+
+    def __post_init__(self) -> None:
+        if self.yes and self.group not in _YES_GROUPS:
+            raise ValueError(f"--yes is not allowed on {self.group} commands: {' '.join(self.path)}")
+        if self.yes and self.group == "Record" and not self.destructive:
+            raise ValueError(f"--yes on a Record command needs destructive=True: {' '.join(self.path)}")
+
+    @property
+    def name(self) -> str:
+        return " ".join(self.path)
+
+
+class CommandRegistry:
+    """Ordered, duplicate-free set of commands."""
+
+    def __init__(self) -> None:
+        self._commands: dict[tuple[str, ...], Command] = {}
+
+    def add(self, command: Command) -> None:
+        if command.group not in GROUPS:
+            raise ValueError(f"unknown group {command.group!r} for {command.name}")
+        if command.path in self._commands:
+            raise ValueError(f"duplicate command: {command.name}")
+        self._commands[command.path] = command
+
+    def all(self) -> tuple[Command, ...]:
+        return tuple(self._commands.values())
+
+
+def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
+    reg = CommandRegistry()
+
+    def add(path: str, group: str, summary: str, **kw: bool) -> None:
+        reg.add(Command(tuple(path.split()), group, summary, **kw))  # type: ignore[arg-type]
+
+    # Setup
+    add("init", "Setup", "Install agentgovern for this project (consent-first).", writes=True, yes=True)
+    add("uninstall", "Setup", "Restore every file init changed.", writes=True, yes=True)
+    add("doctor", "Setup", "Run ordered health checks.", read=True)
+    add("config explain", "Setup", "Show the effective config and where each value came from.", read=True)
+    add("channels", "Setup", "List approval channels and their assurance.", read=True)
+    add("selftest", "Setup", "Run the redaction and integrity self-tests.", read=True)
+    add("runbook", "Setup", "Print the operational runbooks.", read=True)
+    add("demo", "Setup", "Run a local demo in a scratch store.", writes=True, yes=True)
+    # Decide
+    add("evaluate", "Decide", "Decide one action.", read=True)
+    add("explain", "Decide", "Explain a decision.", read=True)
+    add("check", "Decide", "Check policy files.", read=True)
+    add("posture diff", "Decide", "Compare policy against its posture preset.", read=True)
+    add("compile", "Decide", "Compile policy to a harness-native artifact.", writes=True)
+    add("test", "Decide", "Run policy tests.", read=True)
+    add("lint", "Decide", "Lint policy.", read=True)
+    for sub in ("validate", "test", "list", "info"):
+        add(f"pack {sub}", "Decide", f"Rule packs: {sub}.", read=True)
+    add("freeze declare", "Decide", "Declare a freeze window.", writes=True)
+    add("freeze list", "Decide", "List freeze windows.", read=True)
+    add("freeze lift", "Decide", "Lift a freeze window.", writes=True)
+    add("manifest submit", "Decide", "Submit a task manifest.", writes=True)
+    add("manifest show", "Decide", "Show a task manifest.", read=True)
+    add("manifest revoke", "Decide", "Revoke a task manifest.", writes=True)
+    add("policy init", "Decide", "Generate policy from declared tools.", writes=True)
+    add("policy sign", "Decide", "Sign a policy change.", writes=True)
+    add("policy verify", "Decide", "Verify policy signatures.", read=True)
+    add("rules list", "Decide", "List rules.", read=True)
+    add("rules test", "Decide", "Test rules.", read=True)
+    add("backtest", "Decide", "Replay recorded actions against a policy.", read=True)
+    add("suggest-policy", "Decide", "Suggest policy from recorded activity.", read=True)
+    add("draft", "Decide", "Draft a policy change.", writes=True)
+    # Approve
+    add("ask", "Approve", "Raise an approval request.", writes=True)
+    add("approve", "Approve", "Approve a pending request.", writes=True)
+    add("deny", "Approve", "Deny a pending request.", writes=True)
+    add("pending", "Approve", "List pending requests.", read=True)
+    add("checkpoint", "Approve", "Wait for an approval in CI.", read=True)
+    add("grant list", "Approve", "List grants.", read=True)
+    add("grant revoke", "Approve", "Revoke a grant.", writes=True)
+    add("approvers init", "Approve", "Write an approver roster.", writes=True)
+    add("reload", "Approve", "Reload config in running services.", writes=True)
+    add("train", "Approve", "Practise approvals on sample requests.", read=True)
+    add("conformance approvals", "Approve", "Run the approval conformance suite.", read=True)
+    # Credentials
+    for sub, w in (("ref", True), ("run", True), ("revoke", True), ("scan", False), ("import", True)):
+        add(f"credential {sub}", "Credentials", f"Credentials: {sub}.", read=not w, writes=w)
+    add("credential posture", "Credentials", "Report credential posture.", read=True)
+    # Supply chain
+    add("lock", "Supply chain", "Pin the agent supply chain.", writes=True)
+    add("lock verify", "Supply chain", "Check pins for drift.", read=True)
+    add("canary plant", "Supply chain", "Plant a canary.", writes=True)
+    add("canary list", "Supply chain", "List canaries.", read=True)
+    add("canary remove", "Supply chain", "Remove a canary.", writes=True)
+    # Files
+    add("snapshots list", "Files", "List pre-action file snapshots.", read=True)
+    add("restore", "Files", "Restore files from a snapshot.", writes=True)
+    # Stop
+    add("run", "Stop", "Run an agent under a supervisor.")
+    add("attach", "Stop", "Attach a supervisor to a running agent.")
+    for mode in ("stop", "pause", "quarantine", "kill", "escalate", "resume", "lift"):
+        add(mode, "Stop", f"Stop control: {mode}.")
+    add("status", "Stop", "Show stop and run status.", read=True)
+    add("rehearse", "Stop", "Rehearse a stop.")
+    add("prove", "Stop", "Verify a stop receipt.", read=True)
+    add("journal show", "Stop", "Show the stop journal.", read=True)
+    add("journal verify", "Stop", "Verify the stop journal.", read=True)
+    # Record
+    add("verify", "Record", "Verify the ledger chain offline.", read=True)
+    add("import-segment", "Record", "Import a ledger segment.", writes=True)
+    add("evidence", "Record", "Build an evidence bundle for a session.", writes=True)
+    add("evidence verify", "Record", "Verify an evidence bundle offline.", read=True)
+    add("evidence find", "Record", "Find evidence for a subject.", read=True)
+    add("evidence collect", "Record", "Collect stop evidence again.", writes=True)
+    add("verify-privacy", "Record", "Check that no content leaked under the privacy mode.", read=True)
+    add("redact", "Record", "Redact stdin to stdout.", read=True)
+    for sub in ("list", "inspect"):
+        add(f"rejects {sub}", "Record", f"Rejected input: {sub}.", read=True)
+    add("rejects requeue", "Record", "Requeue rejected input.", writes=True)
+    add("rejects clear", "Record", "Clear rejected input.", writes=True, yes=True, destructive=True)
+    add("purge", "Record", "Purge records.", writes=True, yes=True, destructive=True)
+    add("hold", "Record", "Manage legal holds.", writes=True)
+    add("retention apply", "Record", "Apply retention.", writes=True, yes=True, destructive=True)
+    add("archive", "Record", "Archive old segments.", writes=True, yes=True, destructive=True)
+    add("export", "Record", "Export records (also --request for approvals).", writes=True)
+    add("export-session", "Record", "Export one session.", writes=True)
+    add("ledger export", "Record", "Export the ledger.", writes=True)
+    add("bom", "Record", "Print the agent bill of materials.", read=True)
+    add("event emit", "Record", "Emit a registered event.", writes=True)
+    add("ingest", "Record", "Ingest foreign telemetry.", writes=True)
+    add("import transcripts", "Record", "Import harness transcripts.", writes=True)
+    # Investigate
+    for name in (
+        "sessions", "replay", "tail", "search", "impact", "oversight", "coverage", "cost", "diff",
+        "tree", "blame", "at", "trace", "provenance", "inventory", "digest", "flow", "secrets",
+        "outcomes", "concurrency",
+    ):  # fmt: skip
+        add(name, "Investigate", f"Investigate: {name}.", read=True)
+    add("annotate", "Investigate", "Annotate a record.", writes=True)
+    add("case", "Investigate", "Manage investigation cases.", writes=True)
+    add("report", "Investigate", "Build reports from results files.", read=True)
+    add("report manifests", "Investigate", "Report task manifests.", read=True)
+    add("compliance report", "Investigate", "Build a compliance report.", read=True)
+    add("detectors eval", "Investigate", "Evaluate detectors.", read=True)
+    add("index", "Investigate", "Manage the derived query index.", writes=True)
+    add("ui", "Investigate", "Open the local console.", read=True)
+    add("mcp-serve", "Investigate", "Serve read-only record tools over MCP.", read=True)
+    # Attack
+    for sub in (
+        "run", "list", "validate", "coverage", "attribute", "loop", "schedule", "quickstart",
+        "init", "diff", "outdated",
+    ):  # fmt: skip
+        add(f"attack {sub}", "Attack", f"Attack testing: {sub}.", read=True)
+    for sub in ("lint", "publish", "verify", "deprecate"):
+        add(f"attack pack {sub}", "Attack", f"Attack packs: {sub}.", read=True)
+    add("attack registry sync", "Attack", "Sync the pack registry.", writes=True)
+    add("attack export ci", "Attack", "Export a CI configuration.", writes=True)
+    add("attack benchmark export", "Attack", "Export benchmark results.", writes=True)
+    add("attack cache stats", "Attack", "Show attack cache statistics.", read=True)
+    # Service
+    add("serve", "Service", "Run the daemon, loopback HTTP and MCP server.")
+    add("release verify", "Service", "Verify a release's signatures and provenance.", read=True)
+    return reg
+
+
+REGISTRY = _registry()
+COMMANDS: tuple[Command, ...] = REGISTRY.all()
 
 
 def version_string() -> str:
@@ -17,20 +228,219 @@ def version_string() -> str:
     return f"agentgovern {__version__} (otel-genai-semconv {OTEL_GENAI_SEMCONV})"
 
 
+def common_flags(cmd: Command) -> tuple[str, ...]:
+    """The common flags a command takes, by the PRD 19 §1 scope rules."""
+    flags = ["--plain", "--no-color"]
+    if cmd.read:
+        flags.append("--json")
+    if cmd.writes:
+        flags.append("--dry-run")
+    if cmd.yes:
+        flags.append("--yes")
+    return tuple(flags)
+
+
+_FLAG_HELP = {
+    "--plain": "one fact per line",
+    "--no-color": "no colour (also NO_COLOR)",
+    "--json": "schema-versioned JSON output",
+    "--dry-run": "show the exact change, write nothing",
+    "--yes": "confirm without a prompt (never for approvals or stops)",
+}
+
+
+# --- parser ---------------------------------------------------------------------------------
+
+
+class _Node:
+    def __init__(self) -> None:
+        self.command: Command | None = None
+        self.children: dict[str, _Node] = {}
+
+
+def _tree() -> _Node:
+    root = _Node()
+    for cmd in COMMANDS:
+        node = root
+        for part in cmd.path:
+            node = node.children.setdefault(part, _Node())
+        node.command = cmd
+    return root
+
+
+def _overview() -> str:
+    lines = ["commands:"]
+    for group in GROUPS:
+        names = [c.name for c in COMMANDS if c.group == group]
+        lines.append(f"  {group}:")
+        lines.append("    " + ", ".join(names))
+    return "\n".join(lines)
+
+
+def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, ...]) -> None:
+    if node.command is not None:
+        parser.set_defaults(_command=node.command)
+        for flag in common_flags(node.command):
+            parser.add_argument(flag, action="store_true", help=_FLAG_HELP[flag])
+    else:
+        parser.set_defaults(_command=None, _group=prefix)
+    if node.children:
+        sub = parser.add_subparsers(title="subcommands", metavar="<subcommand>")
+        for name, child in node.children.items():
+            summary = child.command.summary if child.command else f"{' '.join((*prefix, name))} commands"
+            child_parser = sub.add_parser(name, help=summary, description=summary)
+            _populate(child_parser, child, (*prefix, name))
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agentgovern", description="Govern AI agents locally.")
+    parser = argparse.ArgumentParser(
+        prog="agentgovern",
+        description="Govern AI agents locally: intake, decide, approve, enforce, record.",
+        epilog=_overview(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--version", action="version", version=version_string())
+    _populate(parser, _tree(), ())
     return parser
+
+
+def _not_built(cmd: Command) -> int:
+    print(
+        f"agentgovern {cmd.name} is not built yet in agentgovern {__version__}. "
+        "Nothing was run and nothing changed. "
+        "See docs/prd/09-roadmap.md for the release that ships it.",
+        file=sys.stderr,
+    )
+    return EXIT_USAGE
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse ``argv`` and run; returns the exit code."""
     parser = build_parser()
-    parser.parse_args(argv)
-    parser.print_help()
-    return 0
+    args, extra = parser.parse_known_args(argv)
+    cmd: Command | None = getattr(args, "_command", None)
+    if cmd is None:
+        group: tuple[str, ...] = getattr(args, "_group", ())
+        if not group:
+            parser.print_help()
+            return EXIT_OK
+        # a group name without a subcommand: show that group's help, then fail as usage
+        with contextlib.suppress(SystemExit):
+            parser.parse_args([*group, "--help"])
+        return EXIT_USAGE
+    if cmd.handler is None:
+        return _not_built(cmd)
+    if extra:  # pragma: no cover - no built command takes free arguments yet
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    return cmd.handler(args)  # pragma: no cover - first handlers arrive with later tickets
 
 
 def run() -> None:
     """Console-script entry point."""
     sys.exit(main())
+
+
+# --- generated assets: completions and man page -------------------------------------------
+
+
+def _children() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+
+    def walk(node: _Node, prefix: tuple[str, ...]) -> None:
+        if node.children:
+            out[" ".join(prefix)] = list(node.children)
+        for name, child in node.children.items():
+            walk(child, (*prefix, name))
+
+    walk(_tree(), ())
+    return out
+
+
+def completion(shell: str) -> str:
+    """Shell completion script generated from the registry."""
+    kids = _children()
+    if shell == "bash":
+        cases = "\n".join(f'        "{k}") words="{" ".join(v)}" ;;' for k, v in kids.items())
+        return (
+            "# bash completion for agentgovern (generated; do not edit)\n"
+            "_agentgovern() {\n"
+            '    local cur="${COMP_WORDS[COMP_CWORD]}" path="" w words=""\n'
+            '    for w in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do\n'
+            '        case "$w" in -*) ;; *) path="${path:+$path }$w" ;; esac\n'
+            "    done\n"
+            '    case "$path" in\n'
+            f"{cases}\n"
+            "    esac\n"
+            '    COMPREPLY=($(compgen -W "$words --help" -- "$cur"))\n'
+            "}\n"
+            "complete -F _agentgovern agentgovern\n"
+        )
+    if shell == "zsh":
+        cases = "\n".join(f'    "{k}") _ag_next=({" ".join(v)}) ;;' for k, v in kids.items())
+        return (
+            "#compdef agentgovern\n"
+            "# zsh completion for agentgovern (generated; do not edit)\n"
+            "local _ag_path _ag_w\n"
+            "local -a _ag_next\n"
+            "for _ag_w in ${words[2,CURRENT-1]}; do\n"
+            '  [[ $_ag_w == -* ]] || _ag_path="${_ag_path:+$_ag_path }$_ag_w"\n'
+            "done\n"
+            "case $_ag_path in\n"
+            f"{cases}\n"
+            "esac\n"
+            "compadd -- $_ag_next --help\n"
+        )
+    if shell == "fish":
+        lines = ["# fish completion for agentgovern (generated; do not edit)", "complete -c agentgovern -f"]
+        for parent, names in kids.items():
+            if parent:
+                cond = " && ".join(f"__fish_seen_subcommand_from {p}" for p in parent.split())
+            else:
+                cond = "__fish_use_subcommand"
+            lines.append(f"complete -c agentgovern -n '{cond}' -a '{' '.join(names)}'")
+        return "\n".join(lines) + "\n"
+    raise ValueError(f"unsupported shell: {shell}")
+
+
+def manpage() -> str:
+    """The agentgovern(1) man page in roff, generated from the registry."""
+    out = [
+        f'.TH AGENTGOVERN 1 "" "agentgovern {__version__}" "agentgovern manual"',
+        ".SH NAME",
+        r"agentgovern \- govern AI agents locally",
+        ".SH SYNOPSIS",
+        r".B agentgovern",
+        r"[\-\-version] <command> [options]",
+        ".SH DESCRIPTION",
+        "One command for intake, decide, approve, enforce and record. "
+        "Every command is listed below by group.",
+        ".SH COMMANDS",
+    ]
+    for group in GROUPS:
+        out.append(f".SS {group}")
+        for cmd in COMMANDS:
+            if cmd.group != group:
+                continue
+            flags = " ".join(f"[{f}]" for f in common_flags(cmd))
+            out += [".TP", rf".B {cmd.name} {flags}".replace("-", r"\-"), cmd.summary]
+    return "\n".join(out) + "\n"
+
+
+def generated_assets() -> dict[str, str]:
+    """Files committed to the repo that are generated from the registry."""
+    return {
+        "share/completions/agentgovern.bash": completion("bash"),
+        "share/completions/_agentgovern": completion("zsh"),
+        "share/completions/agentgovern.fish": completion("fish"),
+        "share/man/man1/agentgovern.1": manpage(),
+    }
+
+
+def write_generated_assets(root: str) -> None:
+    """Write every generated asset under ``root`` (used by ``make generate``)."""
+    from pathlib import Path  # noqa: PLC0415
+
+    for rel, text in generated_assets().items():
+        path = Path(root) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)

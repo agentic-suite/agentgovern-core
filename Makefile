@@ -1,4 +1,4 @@
-.PHONY: setup lint typecheck test cov
+.PHONY: setup lint typecheck test cov generate
 
 PYTHON ?= 3.11
 
@@ -17,3 +17,6 @@ test:
 
 cov:
 	uv run pytest --cov --cov-report=term-missing
+
+generate:
+	uv run python -c "from agentgovern.cli import write_generated_assets; write_generated_assets('.')"

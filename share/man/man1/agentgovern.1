@@ -1,0 +1,452 @@
+.TH AGENTGOVERN 1 "" "agentgovern 0.1.0.dev0" "agentgovern manual"
+.SH NAME
+agentgovern \- govern AI agents locally
+.SH SYNOPSIS
+.B agentgovern
+[\-\-version] <command> [options]
+.SH DESCRIPTION
+One command for intake, decide, approve, enforce and record. Every command is listed below by group.
+.SH COMMANDS
+.SS Setup
+.TP
+.B init [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Install agentgovern for this project (consent-first).
+.TP
+.B uninstall [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Restore every file init changed.
+.TP
+.B doctor [\-\-plain] [\-\-no\-color] [\-\-json]
+Run ordered health checks.
+.TP
+.B config explain [\-\-plain] [\-\-no\-color] [\-\-json]
+Show the effective config and where each value came from.
+.TP
+.B channels [\-\-plain] [\-\-no\-color] [\-\-json]
+List approval channels and their assurance.
+.TP
+.B selftest [\-\-plain] [\-\-no\-color] [\-\-json]
+Run the redaction and integrity self-tests.
+.TP
+.B runbook [\-\-plain] [\-\-no\-color] [\-\-json]
+Print the operational runbooks.
+.TP
+.B demo [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Run a local demo in a scratch store.
+.SS Decide
+.TP
+.B evaluate [\-\-plain] [\-\-no\-color] [\-\-json]
+Decide one action.
+.TP
+.B explain [\-\-plain] [\-\-no\-color] [\-\-json]
+Explain a decision.
+.TP
+.B check [\-\-plain] [\-\-no\-color] [\-\-json]
+Check policy files.
+.TP
+.B posture diff [\-\-plain] [\-\-no\-color] [\-\-json]
+Compare policy against its posture preset.
+.TP
+.B compile [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Compile policy to a harness-native artifact.
+.TP
+.B test [\-\-plain] [\-\-no\-color] [\-\-json]
+Run policy tests.
+.TP
+.B lint [\-\-plain] [\-\-no\-color] [\-\-json]
+Lint policy.
+.TP
+.B pack validate [\-\-plain] [\-\-no\-color] [\-\-json]
+Rule packs: validate.
+.TP
+.B pack test [\-\-plain] [\-\-no\-color] [\-\-json]
+Rule packs: test.
+.TP
+.B pack list [\-\-plain] [\-\-no\-color] [\-\-json]
+Rule packs: list.
+.TP
+.B pack info [\-\-plain] [\-\-no\-color] [\-\-json]
+Rule packs: info.
+.TP
+.B freeze declare [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Declare a freeze window.
+.TP
+.B freeze list [\-\-plain] [\-\-no\-color] [\-\-json]
+List freeze windows.
+.TP
+.B freeze lift [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Lift a freeze window.
+.TP
+.B manifest submit [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Submit a task manifest.
+.TP
+.B manifest show [\-\-plain] [\-\-no\-color] [\-\-json]
+Show a task manifest.
+.TP
+.B manifest revoke [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Revoke a task manifest.
+.TP
+.B policy init [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Generate policy from declared tools.
+.TP
+.B policy sign [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Sign a policy change.
+.TP
+.B policy verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify policy signatures.
+.TP
+.B rules list [\-\-plain] [\-\-no\-color] [\-\-json]
+List rules.
+.TP
+.B rules test [\-\-plain] [\-\-no\-color] [\-\-json]
+Test rules.
+.TP
+.B backtest [\-\-plain] [\-\-no\-color] [\-\-json]
+Replay recorded actions against a policy.
+.TP
+.B suggest\-policy [\-\-plain] [\-\-no\-color] [\-\-json]
+Suggest policy from recorded activity.
+.TP
+.B draft [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Draft a policy change.
+.SS Approve
+.TP
+.B ask [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Raise an approval request.
+.TP
+.B approve [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Approve a pending request.
+.TP
+.B deny [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Deny a pending request.
+.TP
+.B pending [\-\-plain] [\-\-no\-color] [\-\-json]
+List pending requests.
+.TP
+.B checkpoint [\-\-plain] [\-\-no\-color] [\-\-json]
+Wait for an approval in CI.
+.TP
+.B grant list [\-\-plain] [\-\-no\-color] [\-\-json]
+List grants.
+.TP
+.B grant revoke [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Revoke a grant.
+.TP
+.B approvers init [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Write an approver roster.
+.TP
+.B reload [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Reload config in running services.
+.TP
+.B train [\-\-plain] [\-\-no\-color] [\-\-json]
+Practise approvals on sample requests.
+.TP
+.B conformance approvals [\-\-plain] [\-\-no\-color] [\-\-json]
+Run the approval conformance suite.
+.SS Credentials
+.TP
+.B credential ref [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Credentials: ref.
+.TP
+.B credential run [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Credentials: run.
+.TP
+.B credential revoke [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Credentials: revoke.
+.TP
+.B credential scan [\-\-plain] [\-\-no\-color] [\-\-json]
+Credentials: scan.
+.TP
+.B credential import [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Credentials: import.
+.TP
+.B credential posture [\-\-plain] [\-\-no\-color] [\-\-json]
+Report credential posture.
+.SS Supply chain
+.TP
+.B lock [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Pin the agent supply chain.
+.TP
+.B lock verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Check pins for drift.
+.TP
+.B canary plant [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Plant a canary.
+.TP
+.B canary list [\-\-plain] [\-\-no\-color] [\-\-json]
+List canaries.
+.TP
+.B canary remove [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Remove a canary.
+.SS Files
+.TP
+.B snapshots list [\-\-plain] [\-\-no\-color] [\-\-json]
+List pre-action file snapshots.
+.TP
+.B restore [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Restore files from a snapshot.
+.SS Stop
+.TP
+.B run [\-\-plain] [\-\-no\-color]
+Run an agent under a supervisor.
+.TP
+.B attach [\-\-plain] [\-\-no\-color]
+Attach a supervisor to a running agent.
+.TP
+.B stop [\-\-plain] [\-\-no\-color]
+Stop control: stop.
+.TP
+.B pause [\-\-plain] [\-\-no\-color]
+Stop control: pause.
+.TP
+.B quarantine [\-\-plain] [\-\-no\-color]
+Stop control: quarantine.
+.TP
+.B kill [\-\-plain] [\-\-no\-color]
+Stop control: kill.
+.TP
+.B escalate [\-\-plain] [\-\-no\-color]
+Stop control: escalate.
+.TP
+.B resume [\-\-plain] [\-\-no\-color]
+Stop control: resume.
+.TP
+.B lift [\-\-plain] [\-\-no\-color]
+Stop control: lift.
+.TP
+.B status [\-\-plain] [\-\-no\-color] [\-\-json]
+Show stop and run status.
+.TP
+.B rehearse [\-\-plain] [\-\-no\-color]
+Rehearse a stop.
+.TP
+.B prove [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify a stop receipt.
+.TP
+.B journal show [\-\-plain] [\-\-no\-color] [\-\-json]
+Show the stop journal.
+.TP
+.B journal verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify the stop journal.
+.SS Record
+.TP
+.B verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify the ledger chain offline.
+.TP
+.B import\-segment [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Import a ledger segment.
+.TP
+.B evidence [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Build an evidence bundle for a session.
+.TP
+.B evidence verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify an evidence bundle offline.
+.TP
+.B evidence find [\-\-plain] [\-\-no\-color] [\-\-json]
+Find evidence for a subject.
+.TP
+.B evidence collect [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Collect stop evidence again.
+.TP
+.B verify\-privacy [\-\-plain] [\-\-no\-color] [\-\-json]
+Check that no content leaked under the privacy mode.
+.TP
+.B redact [\-\-plain] [\-\-no\-color] [\-\-json]
+Redact stdin to stdout.
+.TP
+.B rejects list [\-\-plain] [\-\-no\-color] [\-\-json]
+Rejected input: list.
+.TP
+.B rejects inspect [\-\-plain] [\-\-no\-color] [\-\-json]
+Rejected input: inspect.
+.TP
+.B rejects requeue [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Requeue rejected input.
+.TP
+.B rejects clear [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Clear rejected input.
+.TP
+.B purge [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Purge records.
+.TP
+.B hold [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Manage legal holds.
+.TP
+.B retention apply [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Apply retention.
+.TP
+.B archive [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+Archive old segments.
+.TP
+.B export [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Export records (also --request for approvals).
+.TP
+.B export\-session [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Export one session.
+.TP
+.B ledger export [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Export the ledger.
+.TP
+.B bom [\-\-plain] [\-\-no\-color] [\-\-json]
+Print the agent bill of materials.
+.TP
+.B event emit [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Emit a registered event.
+.TP
+.B ingest [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Ingest foreign telemetry.
+.TP
+.B import transcripts [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Import harness transcripts.
+.SS Investigate
+.TP
+.B sessions [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: sessions.
+.TP
+.B replay [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: replay.
+.TP
+.B tail [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: tail.
+.TP
+.B search [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: search.
+.TP
+.B impact [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: impact.
+.TP
+.B oversight [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: oversight.
+.TP
+.B coverage [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: coverage.
+.TP
+.B cost [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: cost.
+.TP
+.B diff [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: diff.
+.TP
+.B tree [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: tree.
+.TP
+.B blame [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: blame.
+.TP
+.B at [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: at.
+.TP
+.B trace [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: trace.
+.TP
+.B provenance [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: provenance.
+.TP
+.B inventory [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: inventory.
+.TP
+.B digest [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: digest.
+.TP
+.B flow [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: flow.
+.TP
+.B secrets [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: secrets.
+.TP
+.B outcomes [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: outcomes.
+.TP
+.B concurrency [\-\-plain] [\-\-no\-color] [\-\-json]
+Investigate: concurrency.
+.TP
+.B annotate [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Annotate a record.
+.TP
+.B case [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Manage investigation cases.
+.TP
+.B report [\-\-plain] [\-\-no\-color] [\-\-json]
+Build reports from results files.
+.TP
+.B report manifests [\-\-plain] [\-\-no\-color] [\-\-json]
+Report task manifests.
+.TP
+.B compliance report [\-\-plain] [\-\-no\-color] [\-\-json]
+Build a compliance report.
+.TP
+.B detectors eval [\-\-plain] [\-\-no\-color] [\-\-json]
+Evaluate detectors.
+.TP
+.B index [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Manage the derived query index.
+.TP
+.B ui [\-\-plain] [\-\-no\-color] [\-\-json]
+Open the local console.
+.TP
+.B mcp\-serve [\-\-plain] [\-\-no\-color] [\-\-json]
+Serve read-only record tools over MCP.
+.SS Attack
+.TP
+.B attack run [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: run.
+.TP
+.B attack list [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: list.
+.TP
+.B attack validate [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: validate.
+.TP
+.B attack coverage [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: coverage.
+.TP
+.B attack attribute [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: attribute.
+.TP
+.B attack loop [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: loop.
+.TP
+.B attack schedule [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: schedule.
+.TP
+.B attack quickstart [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: quickstart.
+.TP
+.B attack init [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: init.
+.TP
+.B attack diff [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: diff.
+.TP
+.B attack outdated [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack testing: outdated.
+.TP
+.B attack pack lint [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack packs: lint.
+.TP
+.B attack pack publish [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack packs: publish.
+.TP
+.B attack pack verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack packs: verify.
+.TP
+.B attack pack deprecate [\-\-plain] [\-\-no\-color] [\-\-json]
+Attack packs: deprecate.
+.TP
+.B attack registry sync [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Sync the pack registry.
+.TP
+.B attack export ci [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Export a CI configuration.
+.TP
+.B attack benchmark export [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
+Export benchmark results.
+.TP
+.B attack cache stats [\-\-plain] [\-\-no\-color] [\-\-json]
+Show attack cache statistics.
+.SS Service
+.TP
+.B serve [\-\-plain] [\-\-no\-color]
+Run the daemon, loopback HTTP and MCP server.
+.TP
+.B release verify [\-\-plain] [\-\-no\-color] [\-\-json]
+Verify a release's signatures and provenance.

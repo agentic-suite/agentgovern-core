@@ -1,0 +1,42 @@
+#compdef agentgovern
+# zsh completion for agentgovern (generated; do not edit)
+local _ag_path _ag_w
+local -a _ag_next
+for _ag_w in ${words[2,CURRENT-1]}; do
+  [[ $_ag_w == -* ]] || _ag_path="${_ag_path:+$_ag_path }$_ag_w"
+done
+case $_ag_path in
+    "") _ag_next=(init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency annotate case report compliance detectors index ui mcp-serve attack serve release) ;;
+    "config") _ag_next=(explain) ;;
+    "posture") _ag_next=(diff) ;;
+    "pack") _ag_next=(validate test list info) ;;
+    "freeze") _ag_next=(declare list lift) ;;
+    "manifest") _ag_next=(submit show revoke) ;;
+    "policy") _ag_next=(init sign verify) ;;
+    "rules") _ag_next=(list test) ;;
+    "grant") _ag_next=(list revoke) ;;
+    "approvers") _ag_next=(init) ;;
+    "conformance") _ag_next=(approvals) ;;
+    "credential") _ag_next=(ref run revoke scan import posture) ;;
+    "lock") _ag_next=(verify) ;;
+    "canary") _ag_next=(plant list remove) ;;
+    "snapshots") _ag_next=(list) ;;
+    "journal") _ag_next=(show verify) ;;
+    "evidence") _ag_next=(verify find collect) ;;
+    "rejects") _ag_next=(list inspect requeue clear) ;;
+    "retention") _ag_next=(apply) ;;
+    "ledger") _ag_next=(export) ;;
+    "event") _ag_next=(emit) ;;
+    "import") _ag_next=(transcripts) ;;
+    "report") _ag_next=(manifests) ;;
+    "compliance") _ag_next=(report) ;;
+    "detectors") _ag_next=(eval) ;;
+    "attack") _ag_next=(run list validate coverage attribute loop schedule quickstart init diff outdated pack registry export benchmark cache) ;;
+    "attack pack") _ag_next=(lint publish verify deprecate) ;;
+    "attack registry") _ag_next=(sync) ;;
+    "attack export") _ag_next=(ci) ;;
+    "attack benchmark") _ag_next=(export) ;;
+    "attack cache") _ag_next=(stats) ;;
+    "release") _ag_next=(verify) ;;
+esac
+compadd -- $_ag_next --help
