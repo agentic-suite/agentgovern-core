@@ -20,6 +20,7 @@ from agentgovern import layout
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Config
 from agentgovern.errors import AgentgovernError
+from agentgovern.record.events.registry import EventValidationError, Registry
 from agentgovern.record.ledger import checkpoint, recovery
 from agentgovern.record.ledger.envelope import (
     GENESIS_PREV,
@@ -79,6 +80,7 @@ class Ledger:
         lock: WriterLock,
         guard: TimeGuard,
         is_registered: Callable[[str], bool],
+        registry: Registry | None,
         max_record_bytes: int,
         sync: bool,
         redactor: Redactor,
@@ -87,6 +89,7 @@ class Ledger:
         self._lock = lock
         self._guard = guard
         self._is_registered = is_registered
+        self._registry = registry  # None: the caller injected a hook and opted out of validation
         self._max_record_bytes = max_record_bytes
         self._sync = sync
         self._redactor = redactor
@@ -105,7 +108,8 @@ class Ledger:
         *,
         sink: Sink,
         guard: TimeGuard,
-        is_registered: Callable[[str], bool],
+        is_registered: Callable[[str], bool] | None = None,
+        registry: Registry | None = None,
         max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
         durability: str = "per-record",
         redactor: Redactor = DEFAULT,
@@ -122,7 +126,17 @@ class Ledger:
         cannot be written by a single locked writer, ``chain_broken`` when the last complete record
         cannot be read. On any failure the lock is released and nothing is changed beyond the
         torn-tail truncation (Q8).
+
+        ``registry`` makes the ledger validate every append against it (design §12, Q4): ``ctx`` null
+        only for a type that allows it, and the payload against the type's model. ``is_registered``
+        alone is the injected path for tests with ad-hoc types: only the type name is checked. With
+        both, ``is_registered`` decides what is registered and ``registry`` what is valid. At least
+        one is required.
         """
+        if is_registered is None:
+            if registry is None:
+                raise ValueError("Ledger.open needs a registry or is_registered")
+            is_registered = registry.is_registered
         check_requirements(sink_name or type(sink).__name__, sink.capabilities, Requirements())
         lock = WriterLock(ledger_dir / LOCK_NAME, guard.clock)
         lock.acquire()
@@ -131,6 +145,7 @@ class Ledger:
             lock=lock,
             guard=guard,
             is_registered=is_registered,
+            registry=registry,
             max_record_bytes=max_record_bytes,
             sync=durability == "per-record",
             redactor=redactor,
@@ -234,6 +249,7 @@ class Ledger:
             raise _stopped(self._health)
         if not records:
             return []
+        checked: list[NewRecord] = []
         for record in records:
             self._require_registered(record.type)
             if record.type == GENESIS_TYPE:
@@ -243,7 +259,8 @@ class Ledger:
                     now="Nothing was written.",
                     next_step="Append the caller's own event types; never the genesis type.",
                 )
-        return self._commit(records)
+            checked.append(self._validated(record))
+        return self._commit(checked)
 
     def _commit(self, records: Sequence[NewRecord]) -> list[Envelope]:
         """Seal ``records`` against the tip and write them as one batch (the checks are the caller's)."""
@@ -345,6 +362,28 @@ class Ledger:
                 next_step="Register the event type, or fix the name the emitter uses.",
             )
 
+    def _validated(self, record: NewRecord) -> NewRecord:
+        """Check ``ctx`` and payload against the registry; return the record as it will be stored.
+
+        Design §12 and §7.3. A decision record without ``record_phase`` or ``enforced_by`` is normalized
+        (stored with ``unknown``, RE-13a) rather than refused: a producer that did not observe the phase
+        has told the truth, and refusing would drop the record of the decision itself. A value that is
+        present but wrong is refused. Without a registry nothing is checked.
+        """
+        if self._registry is None:
+            return record
+        try:
+            self._registry.check_ctx(record.type, record.ctx)
+            payload = self._registry.normalize_payload(record.type, record.payload)
+        except EventValidationError as exc:
+            raise AgentgovernError(
+                "event_invalid",
+                what=f"The {record.type} event is not valid: {str(exc)[:300]}",
+                now="Nothing was written.",
+                next_step="Fix the event the emitter builds, or its registered schema.",
+            ) from exc
+        return NewRecord(record.type, payload, record.ctx)
+
     def _redact_ctx(self, ctx: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
         if ctx is None or "labels" not in ctx:
             return ctx
@@ -421,16 +460,18 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
         from agentgovern.record.sign.checkpoints import ledger_checkpoint_signer  # noqa: PLC0415 - lazy
 
         checkpoint_signer = ledger_checkpoint_signer(store)
+    checked = None
     if is_registered is None:
         from agentgovern.record.events import registry  # noqa: PLC0415 - lazy (design base §2.2)
 
-        is_registered = registry.is_registered
+        checked = registry.default_registry()  # the default registry validates; an injected hook does not
     chosen = sink if sink is not None else get_sink(config.ledger.sink)
     return Ledger.open(
         layout.ensure_dir(store, "ledger"),
         sink=chosen,
         guard=guard,
         is_registered=is_registered,
+        registry=checked,
         max_record_bytes=config.capture.max_record_bytes,
         durability=config.ledger.durability,
         redactor=redactor,
