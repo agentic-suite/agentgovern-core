@@ -2,8 +2,8 @@
 
 One ``Ledger`` per store holds the writer lock for its whole life. ``append`` is the only way a record
 reaches a sink: redact (I9), digest, seal against the in-memory tip, check the size ceiling, then write
-with the configured durability. Transactions live in ``transaction.py`` (1.4) and gap records in
-``recovery.py`` (1.7); this module has no knowledge of either.
+with the configured durability. Transactions live in ``transaction.py`` (1.4; ``Ledger.transaction``
+only starts one) and gap records in ``recovery.py`` (1.7).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agentgovern import layout
 from agentgovern.clock import TimeGuard
@@ -31,6 +31,9 @@ from agentgovern.record.ledger.sink import (
     get_sink,
 )
 from agentgovern.redact import DEFAULT, Redactor
+
+if TYPE_CHECKING:
+    from agentgovern.record.ledger.transaction import Key, Participant, Transaction
 
 LOCK_NAME = "writer.lock"
 DEFAULT_MAX_RECORD_BYTES = 65536
@@ -210,6 +213,14 @@ class Ledger:
         self._write(lines)
         self._tip = Tip(seq=built[-1].seq, hash=built[-1].hash)
         return built
+
+    # ------------------------------------------------------------------ transactions (1.4)
+
+    def transaction(self, participant: Participant, *, key: Key) -> Transaction:
+        """Start an atomic append with an external participant (design §6; see ``transaction.py``)."""
+        from agentgovern.record.ledger import transaction  # noqa: PLC0415 - transaction imports this module
+
+        return transaction.begin(self, participant, key)
 
     # ------------------------------------------------------------------ steps
 

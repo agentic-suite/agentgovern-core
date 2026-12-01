@@ -1,7 +1,7 @@
 """Writer start-up recovery (design/ledger.md §5.4 and §7).
 
-1.2 puts only the torn-tail handling here. Gap records (1.7) and transaction recovery (1.4) are added
-by their own items: ``start_up`` is the one place the writer calls before its first append.
+1.2 put the torn-tail handling here and 1.4 the recovery of pending transactions
+(``recover_pending``). Gap records (1.7) are added by their own item.
 
 Q8: the writer truncates an incomplete final line and nothing else, always after the sink has saved the
 fragment aside. Any other damage (a complete line that does not parse, a hash mismatch, a ``seq`` gap)
@@ -10,8 +10,16 @@ is never repaired: the writer refuses to start.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Collection
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.sink import RecoveryReport, Sink, Tip
+
+if TYPE_CHECKING:
+    from agentgovern.record.ledger.transaction import Participant
 
 
 def start_up(sink: Sink) -> tuple[Tip | None, RecoveryReport]:
@@ -30,3 +38,44 @@ def start_up(sink: Sink) -> tuple[Tip | None, RecoveryReport]:
             now="The ledger did not start and nothing was changed.",
             next_step="Run `agentgovern verify` to find the damage; the writer never repairs it.",
         ) from exc
+
+
+@dataclass(frozen=True)
+class TransactionRecovery:
+    """What :func:`recover_pending` did: ``tx_id`` of each change finalized and each aborted."""
+
+    finalized: tuple[str, ...] = ()
+    aborted: tuple[str, ...] = ()
+
+
+def recover_pending(
+    sink: Sink, participant: Participant, *, skip: Collection[str] = ()
+) -> TransactionRecovery:
+    """Resolve every change ``participant`` left pending (design §6.2 step 4), lock held.
+
+    A change whose key ``(type, domain id)`` is in the ledger is finalized, any other is aborted.
+    ``skip`` names changes that belong to a transaction still open. The ledger is read only when
+    something is pending. ``finalize`` and ``abort`` are idempotent, so running this twice, or after a
+    crash during a first run, ends in the same state.
+    """
+    pending = [(tx_id, key) for tx_id, key in participant.pending() if tx_id not in skip]
+    if not pending:
+        return TransactionRecovery()
+    wanted = {key for _tx, key in pending}
+    types = {t for t, _id in wanted}
+    found: set[tuple[str, str]] = set()
+    for line in sink.read():
+        record = json.loads(line)
+        payload = record.get("payload")
+        if record.get("type") in types and isinstance(payload, dict):
+            found.update((record["type"], v) for v in payload.values() if isinstance(v, str))
+    finalized: list[str] = []
+    aborted: list[str] = []
+    for tx_id, key in pending:
+        if key in found:
+            participant.finalize(tx_id)
+            finalized.append(tx_id)
+        else:
+            participant.abort(tx_id)
+            aborted.append(tx_id)
+    return TransactionRecovery(tuple(finalized), tuple(aborted))
