@@ -290,23 +290,30 @@ Undecodable input is kept as raw bytes outside the ledger. The ledger holds only
 
 | Item | Rule |
 |---|---|
-| `<id>` | A ULID. Oldest first is ULID order. |
+| `<id>` | A ULID, taken from the filename. Oldest first is ULID order. |
 | Modes | `0700` directory, `0600` files |
 | Metadata keys | `id`, `received_at`, `source`, `size`, `digest`, `reason`, `requeued_seq`; plus `dropped: true` or `status: "requeued"` when they apply |
 | `digest` | Canonical digest of the bytes' base64 text |
-| Bounds | 64 MiB of live bytes and 1000 live entries (defaults; no config keys yet) |
+| Bad metadata | A file that cannot be parsed, whose `id` differs from its filename, or whose `digest` is not a digest is reported, skipped and left in place. |
+| Write order | The `hook-error` record is chained first, then `<id>.bin`, then `<id>.json` atomically. A crash in between leaves a record without a whole entry, never an entry without a record. |
+| Bounds | 64 MiB of live bytes, 1000 live entries and 1000 stubs (defaults; no config keys yet) |
 | Eviction | Oldest entry loses its bytes. A `{dropped: true}` stub stays. A `store-access` record `evicted` is chained first. |
 | Too big alone | An input over the byte bound is recorded as a stub only. |
-| Export | Never. `is_exportable` is false for anything under `rejects/`. |
+| Stub pruning | Past the stub bound the oldest stubs are removed. A `store-access` record `pruned` is chained first. |
+| Orphans | A `.bin` with no metadata, or whose entry is a stub, is removed by the next stored reject. A `store-access` record `orphan-removed` is chained first. |
+| Export | Never. `is_exportable` is false for anything under `rejects/`, by resolved path and by file identity. |
 
 Chained records:
 
 | Event | Payload | When |
 |---|---|---|
 | `agentgovern.hook-error.v1` | `{reject_id, size, digest, reason}` | a reject is stored |
-| `agentgovern.store-access.v1` | `{reject_id, action}` | `evicted`, `raw-inspect`, `requeue`, or `clear: <reason>` |
+| `agentgovern.store-access.v1` | `{reject_id, action}` | `evicted`, `pruned`, `orphan-removed`, `raw-inspect` or `requeue` |
+| `agentgovern.store-access.v1` | `{action: "clear", count, digests, reason}` | `rejects clear`; over 500 entries it is split into several records in one batch |
 
 Requeue is idempotent: the entry keeps its `requeued_seq`, and a second call returns it and appends nothing.
+
+Trade-off: the `digest` in these records is a hash of the raw, unredacted bytes, so someone who can read the ledger can confirm a guess at a short or predictable input, although design §3.3 says digests of unredacted values are not stored.
 
 ## Dedup index
 
