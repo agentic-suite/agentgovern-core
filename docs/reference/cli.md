@@ -49,7 +49,7 @@ An unknown flag on a built command is an error (exit 2, argparse message).
 | `init` | Setup | `--enforce`, `--profile`, `--posture`, `--set` |
 | `uninstall` | Setup | none |
 
-There is no `--home` flag in M0. The store is chosen as described in [state-layout.md](state-layout.md).
+`--home PATH` is accepted on every command (before or after the command name). It is the first step of store resolution, described in [state-layout.md](state-layout.md). In M0 only `doctor` reads it; `init` and `uninstall` always use the project directory.
 
 ### `agentgovern redact`
 
@@ -114,7 +114,7 @@ Consent:
 |---|---|---|
 | `--dry-run` | plan printed, nothing written | 0 |
 | `--yes` | plan printed, then written | 0 |
-| terminal, no `--yes` | asks `Write these files? [y/N]`; anything but `y` or `yes` writes nothing | 0 |
+| terminal, no `--yes` | asks `Write these files? [y/N]`; anything but `y` or `yes` writes nothing, reason `confirmation_required` | 4 |
 | no terminal, no `--yes` | nothing written, reason `confirmation_required` | 4 |
 
 An existing symlink or non-file at a target path stops init with `init_conflict` (exit 2). Before it touches a file, init saves the prior state under `.agentgovern/install/`. Running `init` again never overwrites that saved state. See [state-layout.md](state-layout.md#init-backups-and-uninstall).
@@ -128,6 +128,7 @@ Restores every file `init` changed and removes what it created. Flags: `--dry-ru
 | Situation | Exit |
 |---|---|
 | restored, or `--dry-run` | 0 |
+| terminal, prompt declined | 4 (`confirmation_required`) |
 | no terminal, no `--yes` | 4 (`confirmation_required`) |
 | no install record under `.agentgovern/install/` | 2 (`uninstall_nothing_to_restore`) |
 | install record or a saved copy fails its checks | 2 (`init_conflict`) |
@@ -145,3 +146,5 @@ The full list, by group, is in `agentgovern --help` and in the man page.
 ## Errors
 
 A failure prints three sentences to stderr: what happened, what it means now, and what to do next. On a command that takes `--json`, with `--json` given, it prints the error envelope instead. The exit code is the code of the reason.
+
+Any other exception is caught: it prints three sentences (or the envelope with `--json`) with reason `internal_error` and exits 1. It never prints a traceback unless `AGENTGOVERN_DEBUG` is set to a non-empty value; the traceback is then printed after the message, passed through the redactor.

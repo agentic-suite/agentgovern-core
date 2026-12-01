@@ -39,6 +39,9 @@ GROUPS: tuple[str, ...] = (
 #: Groups where ``--yes`` may appear (PRD 19 §1: setup and destructive record operations only).
 _YES_GROUPS = frozenset({"Setup", "Record"})
 
+#: Set to any non-empty value to print the (redacted) traceback of an unexpected error.
+DEBUG_ENV = "AGENTGOVERN_DEBUG"
+
 Handler = Callable[[argparse.Namespace], int]
 
 
@@ -117,7 +120,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from agentgovern import doctor  # noqa: PLC0415
     from agentgovern.canonical import sorted_json  # noqa: PLC0415
 
-    ctx = doctor.build_context(env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
+    flag = Path(args.home) if getattr(args, "home", None) else None
+    ctx = doctor.build_context(env=dict(os.environ), cwd=Path.cwd(), home=Path.home(), flag=flag)
     results = doctor.run_checks(ctx)
     if args.json:
         print(sorted_json(doctor.document(results, explain=args.explain)))
@@ -155,6 +159,18 @@ def _parse_set(items: Sequence[str]) -> dict[str, Any]:
     return out
 
 
+def _declined_or_ok(result: Any, args: argparse.Namespace) -> int:  # noqa: ANN401 - install.Result
+    """A declined confirmation is a refusal (FAIL_CLOSED), not success: scripts must see it."""
+    if result.applied or args.dry_run:
+        return ExitCode.OK
+    raise AgentgovernError(
+        "confirmation_required",
+        what=f"The {result.action} confirmation was declined",
+        now="Nothing was written and nothing was changed",
+        next_step=f"Run agentgovern {result.action} again and answer y, or pass --yes",
+    )
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     from pathlib import Path  # noqa: PLC0415
 
@@ -167,8 +183,10 @@ def _cmd_init(args: argparse.Namespace) -> int:
         project_dir=Path.cwd(), profile=args.profile or "solo", posture=args.posture, overrides=overrides
     )
     print(install.render_plan(plan))
-    install.apply_init(plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm)
-    return ExitCode.OK
+    result = install.apply_init(
+        plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm
+    )
+    return _declined_or_ok(result, args)
 
 
 def _cmd_uninstall(args: argparse.Namespace) -> int:
@@ -178,10 +196,10 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
 
     plan = install.plan_uninstall(Path.cwd())
     print(install.render_plan(plan))
-    install.apply_uninstall(
+    result = install.apply_uninstall(
         plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm
     )
-    return ExitCode.OK
+    return _declined_or_ok(result, args)
 
 
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
@@ -420,6 +438,12 @@ def _overview() -> str:
     return "\n".join(lines)
 
 
+_HOME_HELP = (
+    "store root override, the first step of store resolution (used by doctor; "
+    "init and uninstall always use the project directory)"
+)
+
+
 def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, ...]) -> None:
     if node.command is not None:
         parser.set_defaults(_command=node.command)
@@ -427,6 +451,7 @@ def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, .
             parser.add_argument(flag, action="store_true", help=_FLAG_HELP[flag])
         for flag, text in node.command.options:
             parser.add_argument(flag, action="store_true", help=text)
+        parser.add_argument("--home", default=argparse.SUPPRESS, metavar="PATH", help=_HOME_HELP)
         for flag, text, repeatable in node.command.values:
             parser.add_argument(flag, action="append" if repeatable else "store", help=text)
     else:
@@ -447,6 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=version_string())
+    parser.add_argument("--home", default=None, metavar="PATH", help=_HOME_HELP)
     _populate(parser, _tree(), ())
     return parser
 
@@ -482,8 +508,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return cmd.handler(args)
     except AgentgovernError as err:
-        print(envelope(err) if getattr(args, "json", False) else err.message, file=sys.stderr)
-        return err.code
+        return _report(err, args)
+    except Exception as exc:  # last line of defence: no raw traceback, no secrets
+        return _report(_internal(exc), args, cause=exc)
+
+
+def _internal(exc: Exception) -> AgentgovernError:
+    return AgentgovernError(
+        "internal_error",
+        what=f"agentgovern hit an unexpected {type(exc).__name__}",
+        now="The command stopped and nothing further was run",
+        next_step=f"Retry, or set {DEBUG_ENV}=1 to see the redacted traceback",
+    )
+
+
+def _report(err: AgentgovernError, args: argparse.Namespace, cause: Exception | None = None) -> int:
+    print(envelope(err) if getattr(args, "json", False) else err.message, file=sys.stderr)
+    if cause is not None and os.environ.get(DEBUG_ENV):
+        import traceback  # noqa: PLC0415
+
+        from agentgovern.redact import redact_text  # noqa: PLC0415
+
+        text = "".join(traceback.format_exception(cause))
+        print(redact_text(text), file=sys.stderr, end="")
+    return err.code
 
 
 def run() -> None:

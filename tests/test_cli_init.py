@@ -71,7 +71,7 @@ def test_tty_confirmation_declined_writes_nothing(project: Path, monkeypatch: py
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
     before = snapshot(project)
-    assert main(["init"]) == 0
+    assert main(["init"]) == 4
     assert snapshot(project) == before
 
 
@@ -116,3 +116,83 @@ def test_set_values_parse_as_toml_scalars() -> None:
         "a.d": "x y",
         "a.e": "q",
     }
+
+
+def _explode(**_kw: object) -> object:
+    raise ValueError("boom with secret AKIAIOSFODNN7EXAMPLE inside")
+
+
+def test_unexpected_exception_is_internal_error_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("AGENTGOVERN_DEBUG", raising=False)
+    monkeypatch.setattr(doctor, "build_context", _explode)
+    assert main(["doctor"]) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "AKIAIOSFODNN7EXAMPLE" not in err
+    assert "ValueError" in err
+    assert err.count(".") >= 3
+    assert "AGENTGOVERN_DEBUG" in err
+
+
+def test_unexpected_exception_prints_the_json_envelope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(doctor, "build_context", _explode)
+    assert main(["doctor", "--json"]) == 1
+    doc = json.loads(capsys.readouterr().err)
+    assert doc["error"]["reason"] == "internal_error"
+    assert doc["error"]["name"] == "INTERNAL"
+
+
+def test_debug_env_prints_a_redacted_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AGENTGOVERN_DEBUG", "1")
+    monkeypatch.setattr(doctor, "build_context", _explode)
+    assert main(["doctor"]) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" in err
+    assert "_explode" in err
+    assert "AKIAIOSFODNN7EXAMPLE" not in err
+
+
+def test_keyboard_interrupt_and_system_exit_are_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupt(**_kw: object) -> object:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(doctor, "build_context", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        main(["doctor"])
+
+
+def test_declined_prompt_exits_fail_closed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    before = snapshot(project)
+    assert main(["init"]) == 4
+    err = capsys.readouterr().err
+    assert "nothing was written" in err.lower()
+    assert snapshot(project) == before
+    assert main(["init", "--yes"]) == 0
+    assert main(["uninstall"]) == 4
+    assert "nothing was" in capsys.readouterr().err.lower()
+    assert (project / ".agentgovern" / "config.toml").is_file()
+
+
+def test_home_flag_reaches_doctor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: dict[str, object] = {}
+
+    def spy(**kw: object) -> object:
+        seen.update(kw)
+        raise AgentgovernError("config_invalid", what="Stop", now="Nothing ran", next_step="Fix it")
+
+    monkeypatch.setattr(doctor, "build_context", spy)
+    assert main(["doctor", "--home", str(tmp_path)]) == 2
+    assert seen["flag"] == tmp_path
+    seen.clear()
+    assert main(["doctor"]) == 2
+    assert seen["flag"] is None
