@@ -61,7 +61,7 @@
 | 17.L | Lint & type gate | `ruff` zero; `mypy --strict` clean on the release commit | CI | zero violations | #588 | — | — |
 | 17.CR | Code review | Final review; findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #589 | — | — |
 | 17.D | Docs | Release notes, compatibility table, coverage matrix, limitations register, roadmap link | docs | docs updated + linked here | #590 | — | — |
-| 17.CI | Commit & push | Release commit and tag on `main` | git | pushed | — | — | — |
+| 17.CI | Commit & push | Release commit and tag on `feat-v0.1.0` | git | pushed | — | — | — |
 | 17.W | Update WBS | Final checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

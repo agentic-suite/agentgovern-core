@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.1-M8** — Operate: headless container, runbooks & upgrade. **0.1.1-M9** — Field tests.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.1-index.md): **design docs first (`.D0`)**, then implement one ticket at a time (test first), then close with **`.T` tests · `.C` coverage ≥ 95% · `.L` lint + `mypy --strict` · `.CR` review · `.D` docs · `.CI` commit + push to `main` · `.W` WBS checkpoint**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.1-index.md): **design docs first (`.D0`)**, then implement one ticket at a time (test first), then close with **`.T` tests · `.C` coverage ≥ 95% · `.L` lint + `mypy --strict` · `.CR` review · `.D` docs · `.CI` commit + push to `feat-v0.1.0` · `.W` WBS checkpoint**.
 
 ---
 
@@ -26,7 +26,7 @@
 | 8.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #636 | — | — |
 | 8.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #637 | — | — |
 | 8.D | Docs | Design and reference docs updated; traceability rows in [PRD 11](../../prd/11-traceability.md) | docs | docs updated + linked here | #638 | — | — |
-| 8.CI | Commit & push | On `main`; `git show --stat` checked before push | git | pushed | — | — | — |
+| 8.CI | Commit & push | On `feat-v0.1.0`; `git show --stat` checked before push | git | pushed | — | — | — |
 | 8.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
@@ -62,7 +62,7 @@
 | 9.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #647 | — | — |
 | 9.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #648 | — | — |
 | 9.D | Docs | Design and reference docs updated; traceability rows in [PRD 11](../../prd/11-traceability.md) | docs | docs updated + linked here | #649 | — | — |
-| 9.CI | Commit & push | On `main`; `git show --stat` checked before push | git | pushed | — | — | — |
+| 9.CI | Commit & push | On `feat-v0.1.0`; `git show --stat` checked before push | git | pushed | — | — | — |
 | 9.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
