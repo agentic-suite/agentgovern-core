@@ -561,3 +561,12 @@ def test_a_crash_while_publishing_never_leaves_an_unchained_reject(
         rs.put(ledger, b"b", source="s", reason="r")
     assert not rs.scan().orphans
     assert len(rs.entries()) == 1
+
+
+def test_a_directory_posing_as_orphan_bytes_does_not_block_a_put(store: Path, tmp_path: Path) -> None:
+    (store / "rejects").mkdir(mode=0o700)
+    (store / "rejects" / "00000000000000000000000000.bin").mkdir()
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, b"a", source="s", reason="r")
+    assert [e.id for e in rs.entries()] == [entry.id]

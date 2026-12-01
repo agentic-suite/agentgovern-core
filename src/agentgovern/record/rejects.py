@@ -257,11 +257,8 @@ class RejectsStore:
             except _BadEntryError as exc:
                 problems.append(Problem(path.name, str(exc)))
         dropped = {e.id for e in entries if e.dropped}
-        orphans = tuple(
-            path
-            for path in sorted(self.directory.glob("*.bin"))
-            if _ULID.fullmatch(path.stem) and (path.stem in dropped or not path.with_suffix(".json").exists())
-        )
+        held = (p for p in sorted(self.directory.glob("*.bin")) if _ULID.fullmatch(p.stem) and not p.is_dir())
+        orphans = tuple(p for p in held if p.stem in dropped or not p.with_suffix(".json").exists())
         return Scan(tuple(entries), tuple(problems), orphans)
 
     def entries(self) -> list[Entry]:
