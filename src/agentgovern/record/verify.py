@@ -44,6 +44,7 @@ from agentgovern.record.ledger.checkpoint import (
     Segment,
     Sidecars,
     audit,
+    is_mixed_store,
     parse_sidecars,
     read_sidecars,
 )
@@ -54,6 +55,7 @@ from agentgovern.record.ledger.state import CHANGE_KINDS, WINDOW_KINDS, type_of
 from agentgovern.record.sign.checkpoints import (
     PURPOSE,
     SignatureResult,
+    store_has_ledger_key,
     verify_checkpoint_signature,
     verify_segment_signature,
     weakest,
@@ -92,7 +94,7 @@ def _exit_of(code: str) -> ExitCode:
     return reason(code).exit or ExitCode.INTEGRITY
 
 
-def forensic_statement(*, checkpoints: int, seals: int) -> str:
+def forensic_statement(*, checkpoints: int, seals: int, anchored_to: int | None = None) -> str:
     """What the chain proves and does not (design §13.6, PRD 22 §5), and what this run checked with."""
     base = (
         "This chain proves append-order integrity relative to what the verifier holds. It does not prove "
@@ -104,10 +106,16 @@ def forensic_statement(*, checkpoints: int, seals: int) -> str:
             base + " This run found no checkpoint and no segment seal, so nothing anchors the chain: "
             "a rewrite with recomputed hashes would not be detected."
         )
+    tail = (
+        ""
+        if anchored_to is None
+        else f" Records after seq {anchored_to}, the last one a checkpoint or seal covers, can be removed "
+        "without this run detecting it."
+    )
     return (
         base + f" This run checked {checkpoints} checkpoint(s) and {seals} segment seal(s) against the "
         "chain. A self-attested signature proves the file was not changed since it was signed by whoever "
-        "held the key, nothing more. A checkpoint file that was deleted is not detected by this run."
+        "held the key, nothing more. A checkpoint file that was deleted is not detected by this run." + tail
     )
 
 
@@ -169,19 +177,24 @@ class Report:
     @property
     def signature(self) -> SignatureResult:
         """The headline: ``invalid`` when anything fails to verify, else the weakest result (§11.6)."""
-        if self.breaks:
+        if not self.breaks:
+            return weakest(self.results)
+        if any(self._break_exit(b) == ExitCode.INTEGRITY for b in self.breaks):
             return SignatureResult(
                 "bad_signature", "the chain, a checkpoint or a segment seal does not verify"
             )
-        return weakest(self.results)
+        # unreadable or unsupported (exit 4): keep a failing result, never claim a positive one
+        found = weakest(self.results)
+        return found if found.failing else SignatureResult("unsigned", "nothing could be verified")
+
+    @staticmethod
+    def _break_exit(item: Break) -> ExitCode:
+        return _exit_of(BREAK_REASONS.get(item.kind) or _SIDECAR_REASONS.get(item.kind, "chain_broken"))
 
     @property
     def exit_code(self) -> ExitCode:
         """Worst applicable exit through ``errors.resolve``: INTEGRITY > FAIL_CLOSED > INCOMPLETE > OK."""
-        codes = [
-            _exit_of(BREAK_REASONS.get(b.kind) or _SIDECAR_REASONS.get(b.kind, "chain_broken"))
-            for b in self.breaks
-        ]
+        codes = [self._break_exit(b) for b in self.breaks]
         codes += [_exit_of(_SIGNATURE_REASONS[r.label]) for r in self.results if r.failing]
         if self.incomplete:
             codes.append(_exit_of("verify_incomplete"))
@@ -202,7 +215,14 @@ class Report:
         if not self.checkpoints and not self.segments:
             return "none"
         bad = any(not item["matches_chain"] for item in (*self.checkpoints, *self.segments))
-        return "no" if bad or any(b.seq < 0 for b in self.breaks) else "yes"
+        if bad or any(b.seq < 0 for b in self.breaks):
+            return "no"
+        return "yes" if self.checkpoints else "none"
+
+    def _anchored_to(self) -> int | None:
+        """The highest seq any checkpoint or seal names."""
+        seqs = [item["seq"] for item in self.checkpoints] + [item["last_seq"] for item in self.segments]
+        return max(seqs, default=None)
 
     def to_dict(self) -> dict[str, Any]:
         res = self.chain
@@ -238,7 +258,7 @@ class Report:
             "run": self.run,
             "not_covered": [NOT_COVERED],
             "forensic_statement": forensic_statement(
-                checkpoints=len(self.checkpoints), seals=len(self.segments)
+                checkpoints=len(self.checkpoints), seals=len(self.segments), anchored_to=self._anchored_to()
             ),
             "exit": int(self.exit_code),
         }
@@ -412,6 +432,8 @@ def _load_sidecars(ledger_dir: Path) -> Sidecars:
     except OSError as exc:
         raise _unreadable("A checkpoint or segment seal could not be read", cause=type(exc).__name__) from exc
     out = Sidecars(problems=[_printable(problem) for problem in side.problems])
+    if db.is_file() and is_mixed_store(ledger_dir):  # only the database is read: the files are unchecked
+        out.problems.append(f"store_mixed: {DB_NAME} and seg-*.jsonl are both present")
     for point in side.checkpoints:
         if _encodable(point):
             out.checkpoints.append(point)
@@ -588,6 +610,34 @@ def _public_key(anchors: Anchors, key_id: str | None, known: Mapping[str, bytes]
         return b""  # a key file that cannot be read: the signature does not verify
 
 
+#: Rotation labels whose record may retire the old key: both signatures verified and, when trust is
+#: consulted, the old key accepted (M1-CR-SIGN-03).
+_HONOURED_ROTATIONS = frozenset({"self", "keyed"})
+
+
+def _rotation_trust(payload: Mapping[str, Any], anchors: Anchors) -> TrustStore | None:
+    """The trust store when this rotation is an attribution question, else ``None`` (integrity only).
+
+    It is one when any checkpoint or seal claims ``keyed``, or a trust entry names either key. A
+    self-attested store that rotated its key is not ``untrusted_key`` for having no trust file
+    (M1-CR-SIGN-04).
+    """
+    side = anchors.sidecars
+    claims = [c.attestation for c in side.checkpoints] + [seal.attestation for seal in side.seals]
+    if "keyed" in claims:
+        return anchors.trust
+    ids = {payload.get("old_key_id"), payload.get("new_key_id")}
+    return anchors.trust if any(entry.key_id in ids for entry in anchors.trust.entries) else None
+
+
+def _requires_signatures(anchors: Anchors) -> bool:
+    """A store with a ledger key, or any signed checkpoint or seal, must be signed (M1-CR-SIGN-01)."""
+    side = anchors.sidecars
+    if any(c.sig is not None for c in side.checkpoints) or any(s.sig is not None for s in side.seals):
+        return True
+    return anchors.keys_dir is not None and store_has_ledger_key(anchors.keys_dir)
+
+
 def _rotation_results(
     seen: _Seen, anchors: Anchors
 ) -> tuple[list[dict[str, Any]], list[SignatureResult], dict[str, bytes]]:
@@ -597,9 +647,8 @@ def _rotation_results(
     known: dict[str, bytes] = {}
     for seq, payload in seen.rotations:
         old, new = payload.get("old_key_id"), payload.get("new_key_id")
-        result = verify_rotation(
-            payload, _public_key(anchors, old if isinstance(old, str) else None, known), anchors.trust
-        )
+        public = _public_key(anchors, old if isinstance(old, str) else None, known)
+        result = verify_rotation(payload, public, _rotation_trust(payload, anchors))
         if result.label not in {"bad_signature", "key_unavailable"}:
             known[str(new)] = b64u_decode(str(payload["new_public_key"]))
         results.append(result)
@@ -636,10 +685,17 @@ def _signature_entry(
 def _check_sidecars(report: Report, seen: _Seen, anchors: Anchors, breaks: Sequence[Break]) -> None:
     """Signature results for every checkpoint, seal and rotation record (design §13.2 steps 8, 9; §11.6)."""
     report.rotations, report.results, known = _rotation_results(seen, anchors)
-    epoch = SupersededTrust(anchors.trust, superseded_at(p for _, p in seen.rotations))
+    honoured = [
+        payload
+        for (_, payload), entry in zip(seen.rotations, report.rotations, strict=True)
+        if entry["label"] in _HONOURED_ROTATIONS
+    ]
+    epoch = SupersededTrust(anchors.trust, superseded_at(honoured))
+    require = _requires_signatures(anchors)
     cp_bad = {b.seq for b in breaks if b.kind.startswith(_CHECKPOINT_BREAKS)}
     for point in anchors.sidecars.checkpoints:
-        result = verify_checkpoint_signature(point, _public_key(anchors, point.key_id, known), epoch)
+        public = _public_key(anchors, point.key_id, known)
+        result = verify_checkpoint_signature(point, public, epoch, require_signature=require)
         report.results.append(result)
         entry = {
             "seq": point.seq,
@@ -648,7 +704,8 @@ def _check_sidecars(report: Report, seen: _Seen, anchors: Anchors, breaks: Seque
         report.checkpoints.append(entry)
     seal_bad = {b.seq for b in breaks if b.kind.startswith(_SEAL_BREAKS)}
     for seal in anchors.sidecars.seals:
-        result = verify_segment_signature(seal, _public_key(anchors, seal.key_id, known), epoch)
+        public = _public_key(anchors, seal.key_id, known)
+        result = verify_segment_signature(seal, public, epoch, require_signature=require)
         report.results.append(result)
         matches = seal.last_seq not in seal_bad and seal.first_seq not in seal_bad
         entry = {
@@ -701,6 +758,11 @@ def _coverage(seen: _Seen, report: Report) -> None:
                 Break(seq, "coverage_window_not_open", "a window was closed that was not open")
             )
         is_open = opening
+    if is_open and not report.coverage_problems:  # the recorder may still be running, or it died
+        report.warnings = [
+            *report.warnings,
+            Break(report.chain.last_seq or 0, "coverage_window_open", "the last window is not closed"),
+        ]
 
 
 # --- the verification ----------------------------------------------------------------------------
@@ -733,11 +795,17 @@ def _verify(  # noqa: PLR0913 - the stream, the anchors and the three options of
         tail_bytes=tail,
         warnings=seen.unregistered,
     )
-    if run is not None:
-        report.run = _join_run(seen, run, children=children)
     report.windows = _rewrite_windows(audited.breaks, anchors.sidecars.checkpoints)
     _check_sidecars(report, seen, anchors, audited.breaks)
     _coverage(seen, report)
+    if run is not None:
+        try:
+            report.run = _join_run(seen, run, children=children)
+        except AgentgovernError:
+            if report.exit_code == ExitCode.OK:
+                raise
+            # a wrong --run never hides a ledger that does not verify (M1-CR-VER-11)
+            report.warnings.append(Break(0, "run_not_found", "no record carries the --run id"))
     return report
 
 

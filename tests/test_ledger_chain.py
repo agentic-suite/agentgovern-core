@@ -273,8 +273,11 @@ def test_an_unknown_top_level_field_is_a_break() -> None:
 
 
 def _tombstoned_chain() -> list[dict[str, Any]]:
-    lines, _ = vec.load_vector(vec.VECTOR_DIR / "tombstoned")
-    return [json.loads(line) for line in lines]
+    """A tombstoned record whose event states reason and hold_checked (the shipped vector omits the flag)."""
+    records = vec.build_chain()
+    vec._append_event(records, TOMBSTONED_TYPE, {"seq": 4, "reason": "retention", "hold_checked": True})
+    vec._tombstone(records[4], records[-1]["ts"])
+    return records
 
 
 FORGED_TOMBSTONES: dict[str, dict[str, Any]] = {

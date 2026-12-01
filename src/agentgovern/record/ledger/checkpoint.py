@@ -339,8 +339,16 @@ def _sqlite_ro(path: Path) -> sqlite3.Connection:
     writer is running, or died) it is opened ``mode=ro`` so the committed WAL content is read.
     """
     wal = path.with_name(path.name + "-wal")
-    mode = "mode=ro" if wal.exists() else "immutable=1"
+    orphan_wal = wal.exists() and not path.with_name(path.name + "-shm").exists()
+    if orphan_wal:  # no writer is attached: read the WAL with its index in memory, creating nothing
+        mode = "mode=ro&vfs=unix-none"
+    elif wal.exists():
+        mode = "mode=ro"
+    else:
+        mode = "immutable=1"
     con = sqlite3.connect(f"{path.absolute().as_uri()}?{mode}", uri=True, timeout=5)
+    if orphan_wal:
+        con.execute("PRAGMA locking_mode=EXCLUSIVE")
     con.text_factory = lenient_text
     return con
 

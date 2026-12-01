@@ -143,7 +143,13 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     from agentgovern.record.sign.trust import TrustStore, user_trust_dir  # noqa: PLC0415
 
     pin = Path(args.trust) if args.trust else None
-    trust = TrustStore.load(store.path, user_trust_dir(dict(os.environ), Path.home()), pin=pin)
+    trust_error: AgentgovernError | None = None
+    try:
+        trust = TrustStore.load(store.path, user_trust_dir(dict(os.environ), Path.home()), pin=pin)
+    except AgentgovernError as exc:
+        if pin is not None:
+            raise
+        trust, trust_error = TrustStore(), exc  # trust nothing, then see whether the ledger verifies
     report = verify.verify_dir(
         store.path / "ledger",
         is_registered=registry.is_registered,
@@ -152,6 +158,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         trust=trust,
         keys_dir=store.path,
     )
+    if trust_error is not None:
+        if report.exit_code == ExitCode.OK:
+            raise trust_error
+        sys.stderr.write(f"{trust_error}\n")
     sys.stdout.write(report.to_json() + "\n" if args.json else verify.render(report, plain=args.plain))
     return report.exit_code
 

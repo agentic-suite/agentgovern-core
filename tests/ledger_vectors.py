@@ -301,6 +301,11 @@ def _torn_tail() -> dict[str, bytes]:
     return _store_files(build_chain(), [], TORN_TAIL)
 
 
+def _valid_checkpointed() -> dict[str, bytes]:
+    records = build_chain(2500, types=dict.fromkeys(range(1, 2500), "agentgovern.hook-error.v1"))
+    return _store_files(records, [_cp(records, 999), _cp(records, 1999)])
+
+
 @dataclass(frozen=True)
 class StoreSpec:
     """A store vector: its files and the hand-stated verdict of ``agentgovern verify``."""
@@ -321,6 +326,14 @@ class StoreSpec:
 
 
 STORE_SPECS: dict[str, StoreSpec] = {
+    "valid-checkpointed": StoreSpec(
+        _valid_checkpointed,
+        exit=0,
+        intact=True,
+        complete="unknown",
+        signature_result="unsigned",
+        note="2500 records of a registered type with checkpoints at 999 and 1999",
+    ),
     "tampered-rewrite": StoreSpec(
         _tampered_rewrite,
         exit=6,
