@@ -130,6 +130,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return doctor.exit_code(results)
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from agentgovern import layout  # noqa: PLC0415
+    from agentgovern.record import verify  # noqa: PLC0415
+
+    flag = Path(args.home) if getattr(args, "home", None) else None
+    store = layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
+    report = verify.verify_dir(store.path / "ledger", run=args.run, children=not args.no_children)
+    sys.stdout.write(report.to_json() + "\n" if args.json else verify.render(report, plain=args.plain))
+    return report.exit_code
+
+
 def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
@@ -316,7 +329,15 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("journal show", "Stop", "Show the stop journal.", read=True)
     add("journal verify", "Stop", "Verify the stop journal.", read=True)
     # Record
-    add("verify", "Record", "Verify the ledger chain offline.", read=True)
+    add(
+        "verify",
+        "Record",
+        "Verify the ledger chain offline.",
+        read=True,
+        handler=_cmd_verify,
+        options=(("--no-children", "with --run, leave out child runs (joined through parent_run_id)"),),
+        values=(("--run", "limit the report to one run id and its child runs", False),),
+    )
     add("import-segment", "Record", "Import a ledger segment.", writes=True)
     add("evidence", "Record", "Build an evidence bundle for a session.", writes=True)
     add("evidence verify", "Record", "Verify an evidence bundle offline.", read=True)
