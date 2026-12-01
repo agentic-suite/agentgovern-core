@@ -20,20 +20,21 @@ Two things are decided here and nowhere else:
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from agentgovern.canonical import sorted_json
+from agentgovern.canonical import canonical_bytes, sorted_json
 from agentgovern.errors import AgentgovernError, ExitCode, reason, resolve
+from agentgovern.record.ledger import chain as chain_rules
 from agentgovern.record.ledger.chain import (
     BREAK_REASONS,
     Break,
     ChainResult,
+    OversizeLine,
     RawRecord,
     TypeCheck,
     parse_line,
@@ -43,6 +44,7 @@ from agentgovern.record.ledger.checkpoint import (
     Segment,
     Sidecars,
     audit,
+    parse_sidecars,
     read_sidecars,
 )
 from agentgovern.record.ledger.checkpoint import _sqlite_ro as open_sqlite_readonly
@@ -260,11 +262,12 @@ def _unreadable(what: str, *, cause: str | None = None) -> AgentgovernError:
 class SegmentLines:
     """Complete lines of ``seg-*.jsonl`` files in order. Bytes after the last ``\\n`` are the torn tail.
 
-    Read-only and lock-free. ``tail`` is only meaningful once the iterator is exhausted.
+    Read-only and lock-free, and never holds more than ``chain.MAX_LINE_BYTES`` of one line.
+    ``tail_bytes`` is only meaningful once the iterator is exhausted.
     """
 
     def __init__(self, ledger_dir: Path) -> None:
-        self.tail = b""
+        self.tail_bytes = 0
         self._files = sorted(ledger_dir.glob(SEGMENT_GLOB))  # a missing directory lists nothing
         if not self._files:
             raise _unreadable(f"No ledger segment was found in {ledger_dir}")
@@ -288,40 +291,69 @@ class SegmentLines:
 
     def __iter__(self) -> Iterator[bytes]:
         for index, path in enumerate(self._files):
-            is_last = index == len(self._files) - 1
             try:
                 with path.open("rb") as handle:
-                    for line in handle:
-                        if line.endswith(b"\n"):
-                            yield line[:-1]
-                        elif is_last:
-                            self.tail = line  # a partial final line: ignored, reported (§5.4)
-                        else:
-                            yield line  # a sealed segment must end in a newline; the chain judges it
+                    yield from self._lines(handle, is_last=index == len(self._files) - 1)
             except OSError as exc:
                 raise _unreadable(
                     f"The ledger segment {path.name} could not be read", cause=type(exc).__name__
                 ) from exc
 
+    def _lines(self, handle: BinaryIO, *, is_last: bool) -> Iterator[bytes]:
+        limit = chain_rules.MAX_LINE_BYTES
+        while line := handle.readline(limit + 2):  # the line, its newline, and one byte to see an excess
+            ended = line.endswith(b"\n")
+            size = len(line) - ended
+            if size > limit and not ended:  # skip the rest without keeping it
+                while chunk := handle.readline(1 << 16):
+                    ended = chunk.endswith(b"\n")
+                    size += len(chunk) - ended
+                    if ended:
+                        break
+            if not ended and is_last:
+                self.tail_bytes = size  # a partial final line: ignored, reported (§5.4)
+            elif size > limit:
+                yield OversizeLine()
+            else:
+                yield line[:-1] if ended else line  # unterminated in a sealed segment: the chain judges it
+
+
+def _open_db(path: Path) -> sqlite3.Connection:
+    return open_sqlite_readonly(path)
+
 
 class SqliteLines:
     """Stored lines of ``ledger.db`` in ``seq`` order, read-only and without the writer or its lock.
 
-    A SQLite ledger has no torn tail: a transaction is whole or absent (design §5.4).
+    The writer stores each line as a BLOB. A row of another type is handed on in a form the chain
+    refuses. A SQLite ledger has no torn tail: a transaction is whole or absent (design §5.4).
     """
 
-    tail = b""
+    tail_bytes = 0
     files: list[tuple[str, int]] = []  # noqa: RUF012 - segments are logical ranges, seals say where
+
+    #: Type, then the bytes only when they are within the bound (never loaded otherwise).
+    _QUERY = (
+        "SELECT typeof(line), CASE WHEN length(CAST(line AS BLOB)) <= ? THEN CAST(line AS BLOB) END "
+        "FROM records ORDER BY seq"
+    )
 
     def __init__(self, path: Path) -> None:
         self._path = path
 
     def __iter__(self) -> Iterator[bytes]:
         try:
-            con = open_sqlite_readonly(self._path)
+            con = _open_db(self._path)
             try:
-                for (line,) in con.execute("SELECT line FROM records ORDER BY seq"):
-                    yield bytes(line)
+                for kind, line in con.execute(self._QUERY, (chain_rules.MAX_LINE_BYTES,)):
+                    if kind == "null":
+                        yield b""
+                    elif line is None:
+                        yield OversizeLine()
+                    elif kind == "blob":
+                        yield line + b"\n"  # the chain drops one newline: a stored one is then seen
+                    else:
+                        yield line + b" "  # not a BLOB: never the canonical bytes
             finally:
                 con.close()
         except sqlite3.Error as exc:
@@ -330,7 +362,89 @@ class SqliteLines:
             ) from exc
 
 
+def _stored_sidecars(db: Path) -> Sidecars:
+    """Checkpoints and seals of ``ledger.db``; a body that is not a BLOB within the bound is a problem."""
+    limit = chain_rules.MAX_LINE_BYTES
+    body = f"CASE WHEN typeof(body) = 'blob' AND length(body) <= {limit} THEN body END"
+    try:
+        con = _open_db(db)
+        try:
+            points = con.execute(f"SELECT seq, {body} FROM checkpoints").fetchall()  # noqa: S608
+            seals = con.execute(f"SELECT CAST(id AS TEXT), {body} FROM segments").fetchall()  # noqa: S608
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return Sidecars(problems=[f"store_unreadable: {type(exc).__name__}"])
+    side = parse_sidecars(
+        [(seq, data) for seq, data in points if data is not None],
+        [(str(ident), data) for ident, data in seals if data is not None],
+    )
+    side.problems += [
+        f"checkpoint_invalid: seq {seq}: the stored body has the wrong type or size"
+        for seq, data in points
+        if data is None
+    ]
+    side.problems += [
+        f"segment_invalid: {ident}: the stored body has the wrong type or size"
+        for ident, data in seals
+        if data is None
+    ]
+    return side
+
+
+def _printable(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _encodable(item: Checkpoint | Segment) -> bool:
+    try:
+        canonical_bytes(item.model_dump(mode="python"))
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return True
+
+
+def _load_sidecars(ledger_dir: Path) -> Sidecars:
+    """``read_sidecars``, made total: what cannot be signed over or printed becomes a problem."""
+    db = ledger_dir / DB_NAME
+    try:
+        side = _stored_sidecars(db) if db.is_file() else read_sidecars(ledger_dir)
+    except OSError as exc:
+        raise _unreadable("A checkpoint or segment seal could not be read", cause=type(exc).__name__) from exc
+    out = Sidecars(problems=[_printable(problem) for problem in side.problems])
+    for point in side.checkpoints:
+        if _encodable(point):
+            out.checkpoints.append(point)
+        else:
+            out.problems.append(f"checkpoint_invalid: seq {point.seq}: a field has no canonical form")
+    for seal in side.seals:
+        if _encodable(seal):
+            out.seals.append(seal)
+        else:
+            out.problems.append(f"segment_invalid: {_printable(seal.id)}: a field has no canonical form")
+    return out
+
+
 # --- one pass over the lines -------------------------------------------------------------------
+
+
+def _text(value: object) -> str | None:
+    """``value`` when it is a string a report can carry (no lone surrogate), else ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
+def _signable(payload: Mapping[str, Any]) -> bool:
+    try:
+        canonical_bytes(payload)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return True
 
 
 @dataclass
@@ -346,49 +460,78 @@ class _Seen:
     rotations: list[tuple[int, Mapping[str, Any]]] = field(default_factory=list)
     states: list[tuple[int, str, str | None, str | None]] = field(default_factory=list)  # seq,kind,key,digest
     unregistered: list[Break] = field(default_factory=list)
+    reformatted: list[Break] = field(default_factory=list)
+    next_seq: int = 0
+
+    def note_form(self, data: bytes, rec: Mapping[str, Any]) -> None:
+        """A stored line must be byte for byte the canonical form of what it parses to (design §3.1).
+
+        Anything else (another encoding, whitespace, a duplicate key) was not written by the writer. One
+        with no canonical form at all is the chain's break.
+        """
+        seq = rec.get("seq")
+        where = seq if isinstance(seq, int) and 0 <= seq < 2**63 else self.next_seq
+        self.next_seq = where + 1
+        try:
+            same = data.removesuffix(b"\n") == canonical_bytes(rec)
+        except (ValueError, TypeError, RecursionError):
+            return
+        if not same:
+            self.reformatted.append(
+                Break(where, "invalid_record", "the stored line is not the canonical form of the record")
+            )
 
     def note(self, rec: Mapping[str, Any]) -> None:
         seq = rec.get("seq")
-        kind = rec.get("type")
+        kind = _text(rec.get("type"))
         payload = rec.get("payload")
-        if seq == 0 and isinstance(rec.get("hash"), str):
-            self.ledger_id = rec["hash"].removeprefix("sha256:")[:16]
+        digest_of_record = _text(rec.get("hash"))
+        if seq == 0 and digest_of_record is not None:
+            self.ledger_id = digest_of_record.removeprefix("sha256:")[:16]
             fmt = payload.get("format") if isinstance(payload, dict) else None
             self.format = fmt if isinstance(fmt, int) and not isinstance(fmt, bool) else None
-        if not isinstance(seq, int) or not isinstance(kind, str):
+        if not isinstance(seq, int) or kind is None:
             return
         if self.is_registered is not None and not self.is_registered(kind):
             self.unregistered.append(
                 Break(seq, "unregistered_type", f"event type {kind!r} is not registered")
             )
-        if kind == EVENT_TYPE and isinstance(payload, dict):
+        if kind == EVENT_TYPE and isinstance(payload, dict) and _signable(payload):
             self.rotations.append((seq, payload))
         elif kind in _STATE_KINDS:
             key = payload.get("key") if isinstance(payload, dict) else None
             digest = payload.get("config_digest") if isinstance(payload, dict) else None
-            self.states.append(
-                (
-                    seq,
-                    _STATE_KINDS[kind],
-                    key if isinstance(key, str) else None,
-                    digest if isinstance(digest, str) else None,
-                )
-            )
+            self.states.append((seq, _STATE_KINDS[kind], _text(key), _text(digest)))
         ctx = rec.get("ctx")
-        if self.want_runs and isinstance(ctx, dict) and isinstance(ctx.get("run_id"), str):
-            parent = ctx.get("parent_run_id")
-            self.runs.append((seq, kind, ctx["run_id"], parent if isinstance(parent, str) else None))
+        if self.want_runs and isinstance(ctx, dict) and _text(ctx.get("run_id")) is not None:
+            self.runs.append((seq, kind, ctx["run_id"], _text(ctx.get("parent_run_id"))))
+
+
+def _line_of(record: Mapping[str, Any]) -> bytes:
+    """A dict handed in by a caller, as a line; one with no canonical form stays one the chain refuses."""
+    try:
+        return canonical_bytes(record)
+    except (ValueError, TypeError, RecursionError):
+        pass
+    try:
+        return sorted_json(record).encode("utf-8", "surrogatepass")
+    except (ValueError, TypeError, RecursionError):
+        return b""
 
 
 def _noted(lines: Iterable[RawRecord], seen: _Seen) -> Iterator[bytes]:
     """Hand every line to ``audit`` as bytes, noting what ``_Seen`` needs on the way."""
     for raw in lines:
-        data = raw.encode() if isinstance(raw, str) else raw
-        if isinstance(data, Mapping):
-            data = json.dumps(data).encode()
+        if isinstance(raw, Mapping):
+            data = _line_of(raw)
+        else:
+            data = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else raw
         rec = parse_line(data)
         if rec is not None:  # an unparseable line is the chain's invalid_record
             seen.note(rec)
+            seen.note_form(data, rec)
+        else:
+            seen.next_seq += 1
         yield data
 
 
@@ -439,7 +582,10 @@ def _public_key(anchors: Anchors, key_id: str | None, known: Mapping[str, bytes]
         return None
     if anchors.keys_dir is None:
         return known.get(key_id)
-    return resolve_public_key(anchors.keys_dir, key_id, known)
+    try:
+        return resolve_public_key(anchors.keys_dir, key_id, known)
+    except (ValueError, RecursionError):
+        return b""  # a key file that cannot be read: the signature does not verify
 
 
 def _rotation_results(
@@ -562,7 +708,7 @@ def _coverage(seen: _Seen, report: Report) -> None:
 
 def _verify(  # noqa: PLR0913 - the stream, the anchors and the three options of a run
     lines: Iterable[RawRecord],
-    tail_of: Callable[[], bytes],
+    tail_of: Callable[[], int],
     anchors: Anchors,
     *,
     is_registered: TypeCheck | None,
@@ -575,12 +721,16 @@ def _verify(  # noqa: PLR0913 - the stream, the anchors and the three options of
     tail = tail_of()
     if result.records == 0:
         raise _unreadable("The ledger holds no complete record" + (" (only a partial line)" if tail else ""))
+    # a format this build does not know is refused as such: its encoding is not ours to judge
+    supported = not any(b.kind == "store_format_unsupported" for b in audited.breaks)
+    form = seen.reformatted if supported else []
+    breaks = sorted([*audited.breaks, *form], key=lambda b: (b.seq, b.kind))
     report = Report(
         result,
-        breaks=audited.breaks,
+        breaks=breaks,
         ledger_id=seen.ledger_id,
         format=seen.format,
-        tail_bytes=len(tail),
+        tail_bytes=tail,
         warnings=seen.unregistered,
     )
     if run is not None:
@@ -602,7 +752,12 @@ def verify_lines(  # noqa: PLR0913 - one keyword per thing a caller may bring
 ) -> Report:
     """Verify stored lines in order. ``tail`` is any partial final line that was cut off the end."""
     return _verify(
-        lines, lambda: tail, anchors or Anchors(), is_registered=is_registered, run=run, children=children
+        lines,
+        lambda: len(tail),
+        anchors or Anchors(),
+        is_registered=is_registered,
+        run=run,
+        children=children,
     )
 
 
@@ -636,18 +791,14 @@ def verify_dir(  # noqa: PLR0913 - one keyword per thing a caller may bring
     source: SegmentLines | SqliteLines = (
         SqliteLines(ledger_dir / DB_NAME) if (ledger_dir / DB_NAME).is_file() else SegmentLines(ledger_dir)
     )
-    try:
-        side = read_sidecars(ledger_dir)
-    except OSError as exc:
-        raise _unreadable("A checkpoint or segment seal could not be read", cause=type(exc).__name__) from exc
     anchors = Anchors(
-        side,
+        _load_sidecars(ledger_dir),
         trust if trust is not None else TrustStore(),
         keys_dir if keys_dir is not None else ledger_dir.parent,
         source.files,
     )
     return _verify(
-        source, lambda: source.tail, anchors, is_registered=is_registered, run=run, children=children
+        source, lambda: source.tail_bytes, anchors, is_registered=is_registered, run=run, children=children
     )
 
 

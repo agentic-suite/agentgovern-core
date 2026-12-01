@@ -5,6 +5,10 @@ lines or dicts. Checkpoint and signature steps (8, 9) belong to ``record/verify.
 
 A break never stops the scan. After a break the scan carries on from what the record itself says, so
 one edit reports one break and the report can still list gaps and tombstones further on.
+
+The scan is total: no input raises. A line that is too long, does not parse, cannot be canonically
+encoded (float, NaN, lone surrogate, deep nesting) or holds a field outside the envelope is a break.
+That the stored bytes are the canonical ones is ``record/verify.py``'s check.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from agentgovern.record.ledger.envelope import (
     GENESIS_TYPE,
     PURGED_TYPE,
     REQUIRED_FIELDS,
+    TOMBSTONE_FIELDS,
     TOMBSTONED_TYPE,
     TS_RE,
     hash_of_record,
@@ -42,6 +47,13 @@ BREAK_REASONS: dict[str, str] = {
     "genesis_invalid": "chain_broken",
     "store_format_unsupported": "store_format_unsupported",
 }
+
+#: Longest stored line a reader loads. The writer's ceiling is ``4 * max_record_bytes`` (256 KiB by
+#: default); this leaves room for a raised setting and still bounds memory.
+MAX_LINE_BYTES = 64 * 1024 * 1024
+
+#: A ``seq`` fits a signed 64-bit integer (as SQLite stores it).
+_SEQ_LIMIT = 2**63
 
 #: A raw record: a parsed dict, or a stored line to parse.
 RawRecord = Mapping[str, Any] | bytes | str
@@ -99,17 +111,40 @@ class ChainResult:
         return next((c for c in order if c in known), ExitCode.OK)
 
 
+class OversizeLine(bytes):
+    """Stands for a stored line a reader skipped because it is above ``MAX_LINE_BYTES``."""
+
+
+def _too_long(raw: bytes | str) -> bool:
+    return isinstance(raw, OversizeLine) or len(raw) > MAX_LINE_BYTES
+
+
 def parse_line(raw: bytes | str) -> Mapping[str, Any] | None:
-    """Parse one stored line to a dict; ``None`` when it is not a JSON object."""
+    """Parse one stored line to a dict; ``None`` when it is not a JSON object or is too long."""
+    if _too_long(raw):
+        return None
     try:
         value = json.loads(raw)
-    except ValueError:  # includes JSONDecodeError and UnicodeDecodeError
+    except (ValueError, RecursionError):  # includes JSONDecodeError and UnicodeDecodeError
         return None
     return value if isinstance(value, dict) else None
 
 
+def has_canonical_form(value: object) -> bool:
+    """False for what ``canonical`` refuses: a float, a lone surrogate or too deep a nesting."""
+    try:
+        canonical.canonical_bytes(value)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return True
+
+
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_seq(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _SEQ_LIMIT
 
 
 def _shape_problem(rec: Mapping[str, Any]) -> str | None:  # noqa: PLR0911 - one return per rule
@@ -117,7 +152,7 @@ def _shape_problem(rec: Mapping[str, Any]) -> str | None:  # noqa: PLR0911 - one
     missing = [name for name in REQUIRED_FIELDS if name not in rec]
     if missing:
         return f"missing field(s): {', '.join(missing)}"
-    if not _is_int(rec["seq"]) or rec["seq"] < 0:
+    if not _is_seq(rec["seq"]):
         return "seq is not a non-negative integer"
     if not isinstance(rec["ts"], str) or not TS_RE.match(rec["ts"]):
         return "ts is not YYYY-MM-DDTHH:MM:SS.ffffffZ"
@@ -131,8 +166,19 @@ def _shape_problem(rec: Mapping[str, Any]) -> str | None:  # noqa: PLR0911 - one
     if rec["payload"] is not None and not isinstance(rec["payload"], dict):
         return "payload is neither an object nor null"
     tomb = rec["tombstone"]
-    if tomb is not None and not (isinstance(tomb, dict) and {"reason", "at", "hold_checked"} <= tomb.keys()):
+    if tomb is not None and not (isinstance(tomb, dict) and set(TOMBSTONE_FIELDS) <= tomb.keys()):
         return "tombstone is neither null nor {reason, at, hold_checked}"
+    return None
+
+
+def _tombstone_problem(tomb: Mapping[str, Any]) -> str | None:
+    """Why a tombstone object holds more, or other types, than the writer puts there."""
+    if set(tomb) != set(TOMBSTONE_FIELDS):
+        return "a tombstone holds exactly reason, at and hold_checked"
+    if not (isinstance(tomb["reason"], str) and isinstance(tomb["at"], str)):
+        return "tombstone reason and at must be strings"
+    if not isinstance(tomb["hold_checked"], bool):
+        return "tombstone hold_checked must be true or false"
     return None
 
 
@@ -160,6 +206,9 @@ class _Scan:
         self.last_ts: str | None = None
         self.tombstoned: set[int] = set()
         self.named: dict[int, int] = {}  # tombstoned seq -> latest event seq naming it
+        self.tombstones: dict[int, Mapping[str, Any]] = {}  # well-formed tombstone objects by seq
+        # target seq -> (event seq, the tombstone that ledger.tombstoned event calls for)
+        self.expected_tombstones: dict[int, list[tuple[int, dict[str, Any]]]] = {}
 
     def break_(self, seq: int, kind: str, detail: str) -> None:
         self.result.breaks.append(Break(seq, kind, detail))
@@ -169,18 +218,43 @@ class _Scan:
         rec = item if isinstance(item, Mapping) else parse_line(item)
         position = self.expected_seq
         if rec is None:
-            self.break_(position, "invalid_record", "line is not a JSON object")
+            long_line = not isinstance(item, Mapping) and _too_long(item)
+            too_long = f"line is longer than {MAX_LINE_BYTES} bytes"
+            detail = too_long if long_line else "line is not a JSON object"
+            self.break_(position, "invalid_record", detail)
             self.expected_seq += 1
             res.records += 1
             return
         problem = _shape_problem(rec)
         if problem is not None:
-            seq = rec["seq"] if _is_int(rec.get("seq")) else position
+            seq = rec["seq"] if _is_seq(rec.get("seq")) else position
             self.break_(seq, "invalid_record", problem)
             self.expected_seq = seq + 1
             res.records += 1
             return
+        if not has_canonical_form(rec):
+            self._skip_unencodable(rec)
+            return
+        if set(rec) - set(REQUIRED_FIELDS):  # smuggled data: no hash covers it
+            self.break_(rec["seq"], "invalid_record", "the record holds a field the envelope does not have")
         self._check(rec)
+
+    def _skip_unencodable(self, rec: Mapping[str, Any]) -> None:
+        """Nothing in it can be recomputed: one break, then carry on from its ``seq`` and ``hash``."""
+        res = self.result
+        seq: int = rec["seq"]
+        self.break_(
+            seq,
+            "invalid_record",
+            "the record has no canonical form (a float, a lone surrogate or too deeply nested)",
+        )
+        res.records += 1
+        if res.first_seq is None:
+            res.first_seq = seq
+        self.expected_seq = seq + 1
+        self.prev_hash = rec["hash"]
+        res.last_seq = seq
+        res.head_hash = rec["hash"]
 
     def _check(self, rec: Mapping[str, Any]) -> None:
         res = self.result
@@ -214,8 +288,13 @@ class _Scan:
         else:
             self.tombstoned.add(seq)
             self.result.tombstones.append(seq)
+            problem = _tombstone_problem(tomb)
             if payload is not None:
                 self.break_(seq, "tombstone_invalid", "a tombstoned record must have payload null")
+            elif problem is not None:
+                self.break_(seq, "tombstone_invalid", problem)
+            else:
+                self.tombstones[seq] = tomb
 
     def _check_genesis(self, rec: Mapping[str, Any], seq: int) -> None:
         if rec["type"] != GENESIS_TYPE:
@@ -241,17 +320,39 @@ class _Scan:
                 res.purges.append(seq)
             for target in _named_seqs(rec["payload"]):
                 self.named[target] = max(seq, self.named.get(target, seq))
+            if kind == TOMBSTONED_TYPE:
+                self._expect_tombstone(rec, seq)
         if self.is_registered is not None and not self.is_registered(kind):
             res.warnings.append(Break(seq, "unregistered_type", f"event type {kind!r} is not registered"))
         if self.last_ts is not None and rec["ts"] < self.last_ts:
             res.warnings.append(Break(seq, "ts_regression", "ts is earlier than the previous record's"))
         self.last_ts = rec["ts"]
 
+    def _expect_tombstone(self, rec: Mapping[str, Any], seq: int) -> None:
+        """What ``recovery.null_target`` writes for this event: its reason, its flag, ``at`` its ``ts``.
+
+        Only what the (hashed) event states is compared.
+        """
+        payload = rec["payload"]
+        if not isinstance(payload, dict):
+            return
+        wanted = {name: payload[name] for name in ("reason", "hold_checked") if name in payload}
+        wanted["at"] = rec["ts"]
+        for target in _named_seqs(payload):
+            self.expected_tombstones.setdefault(target, []).append((seq, wanted))
+
     def finish(self) -> ChainResult:
         for seq in sorted(self.tombstoned):
             if self.named.get(seq, -1) <= seq:
                 self.break_(
                     seq, "tombstone_without_event", "no later tombstoned or purged event names this seq"
+                )
+                continue
+            tomb = self.tombstones.get(seq)
+            events = [want for at, want in self.expected_tombstones.get(seq, []) if at > seq]
+            if tomb is not None and events and not any(want.items() <= tomb.items() for want in events):
+                self.break_(
+                    seq, "tombstone_invalid", "reason, at or hold_checked differ from the event naming it"
                 )
         self.result.breaks.sort(key=lambda b: b.seq)
         return self.result

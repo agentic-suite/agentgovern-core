@@ -13,6 +13,7 @@ import pytest
 from agentgovern.cli import main
 from agentgovern.clock import FakeClock
 from agentgovern.errors import ExitCode
+from agentgovern.record.ledger import chain, checkpoint
 from agentgovern.record.sign.checkpoints import LedgerCheckpointSigner
 from agentgovern.record.sign.signer import create_signer
 from agentgovern.record.sign.trust import publish_key
@@ -328,3 +329,156 @@ def test_an_unreadable_database_is_fail_closed(tmp_path: Path, capsys: pytest.Ca
     (ledger / "ledger.db").write_bytes(b"this is not a database" * 50)
     assert main(["verify", "--home", str(tmp_path / "store")]) == ExitCode.FAIL_CLOSED
     assert capsys.readouterr().err
+
+
+# --- M1 review: tampered stores end in a report and exit 6, never a raw error ------------------
+
+
+def _rewrite_line(store: Path, kind: Kind, seq: int, change: Any) -> None:
+    """Replace stored line ``seq`` with ``change(line)``; a SQLite row may then hold any type."""
+    if kind == "jsonl":
+        path = next(iter(sorted((store / "ledger").glob("seg-*.jsonl"))))
+        lines = path.read_bytes().split(b"\n")
+        lines[seq] = change(lines[seq])
+        path.write_bytes(b"\n".join(lines))
+        return
+    con = sqlite3.connect(store / "ledger" / "ledger.db")
+    (line,) = con.execute("SELECT line FROM records WHERE seq = ?", (seq,)).fetchone()
+    con.execute("UPDATE records SET line = ? WHERE seq = ?", (change(bytes(line)), seq))
+    con.commit()
+    con.close()
+
+
+TAMPERS: dict[str, Any] = {
+    "float": lambda b: b.replace(b'"n":5', b'"n":5.5'),
+    "surrogate": lambda b: b.replace(b'"event 5"', b'"\\ud800"'),
+    "deep": lambda b: b.replace(b'"event 5"', b"[" * 100_000 + b"]" * 100_000),
+    "extra-field": lambda b: b[:-1] + b',"zz":"data"}',
+    "duplicate-key": lambda b: b'{"payload":{},' + b[1:],
+    "trailing-space": lambda b: b + b" ",
+}
+
+
+@pytest.mark.parametrize("kind", SINKS)
+@pytest.mark.parametrize("change", TAMPERS.values(), ids=TAMPERS.keys())
+def test_a_tampered_line_is_a_break_and_exit_6(
+    change: Any,
+    kind: Kind,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = build_store(tmp_path, vec.VECTOR_DIR / "valid", kind)
+    _rewrite_line(store, kind, 5, change)
+    code, doc = _run(["verify", "--home", str(store)], capsys)
+    assert code == doc["exit"] == ExitCode.INTEGRITY
+    assert doc["first_bad_seq"] == 5
+    assert doc["signature_result"] == "invalid"
+
+
+SQLITE_VALUES: dict[str, str] = {
+    "text": "CAST(line AS TEXT)",
+    "text-bad-utf8": "CAST(x'ff' AS TEXT)",
+    "integer": "1099511627776",
+    "real": "1.5",
+}
+
+
+@pytest.mark.parametrize("value", SQLITE_VALUES.values(), ids=SQLITE_VALUES.keys())
+def test_a_sqlite_row_of_the_wrong_type_is_a_break(
+    value: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = build_store(tmp_path, vec.VECTOR_DIR / "valid", "sqlite")
+    con = sqlite3.connect(store / "ledger" / "ledger.db")
+    con.execute(f"UPDATE records SET line = {value} WHERE seq = 5")  # noqa: S608 - fixed test values
+    con.commit()
+    con.close()
+    code, doc = _run(["verify", "--home", str(store)], capsys)
+    assert code == ExitCode.INTEGRITY
+    assert doc["first_bad_seq"] == 5
+
+
+@pytest.mark.parametrize("value", [7, "{}"], ids=["integer", "text"])
+def test_a_sqlite_checkpoint_row_of_the_wrong_type_is_a_break(
+    value: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _written_store(tmp_path, "sqlite")
+    con = sqlite3.connect(store / "ledger" / "ledger.db")
+    con.execute("UPDATE checkpoints SET body = ? WHERE seq = 4", (value,))
+    con.commit()
+    con.close()
+    code, doc = _run(["verify", "--home", str(store)], capsys)
+    assert code == ExitCode.INTEGRITY
+    assert any(b["kind"] == "checkpoint_invalid" for b in doc["breaks"])
+
+
+@pytest.mark.parametrize("body", [b"[" * 100_000, b'{"seq":4,"\\ud800":1}'], ids=["deep", "surrogate"])
+def test_a_hostile_checkpoint_file_is_a_break(
+    body: bytes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _written_store(tmp_path, "jsonl")
+    (store / "ledger" / "checkpoints" / "cp-000000000004.json").write_bytes(body)
+    assert main(["verify", "--home", str(store)]) == ExitCode.INTEGRITY
+    out = capsys.readouterr().out
+    assert "checkpoint_invalid" in out
+    out.encode("utf-8")
+
+
+def test_a_surrogate_in_a_signed_field_of_a_checkpoint_is_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _written_store(tmp_path, "jsonl")
+    path = store / "ledger" / "checkpoints" / "cp-000000000004.json"
+    doc = json.loads(path.read_bytes())
+    doc["key_id"] = "\ud800"
+    path.write_bytes(json.dumps(doc).encode())
+    assert main(["verify", "--home", str(store), "--json"]) == ExitCode.INTEGRITY
+    capsys.readouterr().out.encode("utf-8")  # printable
+
+
+def test_a_deeply_nested_published_key_is_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _written_store(tmp_path, "jsonl")
+    pub = next(iter((store / "keys" / "published").glob("*.pub")))
+    pub.chmod(0o600)
+    pub.write_bytes(b"[" * 100_000)
+    assert main(["verify", "--home", str(store)]) == ExitCode.INTEGRITY
+
+
+@pytest.mark.parametrize("kind", SINKS)
+def test_a_tampered_float_stops_the_writer_with_a_reason_and_doctor_sees_it(
+    kind: Kind, tmp_path: Path
+) -> None:
+    store = _written_store(tmp_path, kind)
+    _rewrite_line(store, kind, 2, lambda b: b.replace(b'"n":2', b'"n":2.5'))
+    found = checkpoint.check_directory(store / "ledger")
+    assert any(b.seq == 2 and b.kind == "invalid_record" for b in found.breaks)
+    ledger = cs.open_ledger(store / "ledger", kind)
+    assert ledger.health.state == "stopped"
+    ledger.close()
+
+
+@pytest.mark.parametrize("kind", SINKS)
+def test_an_oversize_line_is_a_break(
+    kind: Kind, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = build_store(tmp_path, vec.VECTOR_DIR / "valid", kind)
+    monkeypatch.setattr(chain, "MAX_LINE_BYTES", 2_000)
+    _rewrite_line(store, kind, 5, lambda _b: b"x" * 200_000)
+    code, doc = _run(["verify", "--home", str(store)], capsys)
+    assert code == ExitCode.INTEGRITY
+    assert doc["first_bad_seq"] == 5
+    assert any("longer than" in b["detail"] for b in doc["breaks"])
+    assert doc["records"] == 12
+
+
+def test_an_oversize_torn_tail_is_counted_not_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store(tmp_path, "valid")
+    monkeypatch.setattr(chain, "MAX_LINE_BYTES", 2_000)
+    with (store / "ledger" / "seg-00000001.jsonl").open("ab") as handle:
+        handle.write(b"x" * 200_000)
+    code, doc = _run(["verify", "--home", str(store)], capsys)
+    assert code == ExitCode.INCOMPLETE
+    assert doc["truncated_tail"]["bytes"] == 200_000

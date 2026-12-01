@@ -34,6 +34,8 @@ SUPPORTED_FORMATS: frozenset[int] = frozenset({1})
 #: Hash coverage, defined in this one place.
 HASHED_FIELDS: tuple[str, ...] = ("seq", "ts", "type", "ctx", "payload_digest", "prev_hash")
 REQUIRED_FIELDS: tuple[str, ...] = (*HASHED_FIELDS, "payload", "hash", "tombstone")
+#: A tombstone is exactly these (design §3.6).
+TOMBSTONE_FIELDS: tuple[str, ...] = ("reason", "at", "hold_checked")
 
 #: The ledger refuses a canonical record above this multiple of ``max_record_bytes`` (Q17).
 RECORD_CEILING_FACTOR = 4
