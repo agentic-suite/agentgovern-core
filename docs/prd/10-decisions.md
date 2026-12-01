@@ -75,6 +75,22 @@
 | D-67 | The 0.2.0 framework adapters are CrewAI, Microsoft Agent Framework, Google ADK, LlamaIndex, smolagents and Strands Agents (IN-33); Microsoft Agent Framework replaces AutoGen/AG2 | Owner decision, 2026-11-30 |
 | D-68 | Browser and computer-use agents (IN-95) move from 0.3.0 to Later, with Windows | Owner decision, 2026-11-30 |
 | D-69 | The 0.2.0, 0.3.0 and later features from the feature notes that had no requirement in PRD 09 are added as `new` roadmap rows: taint from untrusted input, end-user principal, memory and retrieval rules, delegation across services, your app as the approver, sidecar mode (0.2.0); durable workflows, cloud agent identity, hosted-runtime stops, data residency and tenant retention (0.3.0); 1.0 contract stability and LTS, commercial readiness, payment mandates, real-time agents, earned autonomy (Later). They get requirement ids when their release is planned | Owner decision, 2026-11-30 |
+| D-70 | The † releases in PRD 05 stand. The 0.1.0 † rows were reviewed on 2026-11-30: eight also have 0.1.1 parts and now name both releases (IN-9, IN-9a, RE-4, RE-32, AT-4, X-3, X-6, X-7); the 0.2.0 † rows (attack runs against a deployed stack) are accepted as they are | Owner decision, 2026-11-30 (was O-1) |
+| D-71 | Cut order if 0.1.1 cannot ship all of its musts, easiest to defer first: operational metrics (BX-14); PydanticAI and OpenAI Agents SDK adapters (IN-32); task manifests (DE-80–DE-84); MCP proxy and lockfile (IN-40–IN-43, IN-90–IN-92). Each cut is still recorded as its own decision ([PRD 26](26-ownership.md)) | Owner decision, 2026-11-30 (was O-2) |
+| D-72 | G14 (leak-free) and G22 (signed release) gate 0.1.0: G14 over the ledger, receipts and evidence bundles that 0.1.0 writes; G22 through PyPI trusted publishing with signatures, SBOM and provenance | Owner decision, 2026-11-30 (was O-3) |
+| D-73 | The lead user is the builder (U6). Claude Code is the harness the team uses itself (dogfood); U1 follows | Owner decision, 2026-11-30 (was O-4) |
+| D-74 | Production postures keep two signers (DE-85). A solo builder may use a `single-signer` posture; it is labelled in every record and evidence bundle and is never a production posture | Owner decision, 2026-11-30 (was O-5) |
+| D-75 | Credential leases are consistent with the non-goal: the credential service makes its own outbound call and never intercepts or terminates the agent's TLS. The non-goal in [PRD 13](13-non-goals.md) now says exactly that | Owner decision, 2026-11-30 (was O-6) |
+| D-76 | In a headless container the approver roster is a signed roster file mounted into the container; each approver is identified by the identity their channel verifies (for example the sender of a signed webhook callback), never by an OS user ([PRD 23](23-approver-identity-and-authority.md)) | Owner decision, 2026-11-30 (was O-7) |
+| D-77 | The environment-source backend (BX-10) ships, labelled a lower assurance tier in `doctor`, in every issuance record and in the evidence | Owner decision, 2026-11-30 (was O-8) |
+| D-78 | Library weight caps for BX-11 and GB6: import under 200 ms and fewer than 15 base dependencies, measured on the first build and adjusted once, by decision | Owner decision, 2026-11-30 (was O-9) |
+| D-79 | Database credentials for in-process drivers are not leased in 0.1.1. The gap is stated in the 0.1.1 limitations register and closes in 0.2.0 | Owner decision, 2026-11-30 (was O-10) |
+| D-80 | Recruit the GB8 design partner now. If none has run an agent for a week by release, 0.1.1 ships with GB8 open, published as a miss | Owner decision, 2026-11-30 (was O-11) |
+| D-81 | The 0.1.1 date is set at the 0.1.0 release | Owner decision, 2026-11-30 (was O-12) |
+| D-82 | Framework adapters ship as extras inside agentgovern-core (one Action model, one release); revisit at 0.3.0 if framework churn forces too many core patch releases | Owner decision, 2026-11-30 (was O-14) |
+| D-83 | Reference examples are documentation and test fixtures, never maintained as agents for users to run; this keeps the charter rule "libraries, not agents" | Owner decision, 2026-11-30 (was O-15) |
+| D-84 | A tool declaration that lowers risk (for example marking a delete tool `read`) needs a signed policy change, as lowering the human-gate default does (DE-14). Affects BX-1 | Owner decision, 2026-11-30 (was O-16) |
+| D-85 | Hook names are checked against each framework's current release before its work starts. Checked on 2026-11-30 for 0.1.0: Claude Code hooks (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `PermissionDenied`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `Notification`, `Stop`) are in the current hooks reference; LangGraph 1.2.24 with `langgraph-prebuilt` 1.1.3 has `interrupt()`, `Command(resume=…)` and `ToolNode(wrap_tool_call=…, awrap_tool_call=…)`. LangChain middleware, PydanticAI deferred tools and the OpenAI Agents SDK tool-approval hook are checked before 0.1.1 work | Owner decision, 2026-11-30 (was O-17) |
 
 ## 2. Open
 
@@ -82,20 +98,20 @@ New questions are added here and settled by the owner before the work that depen
 
 | ID | Question | Options and notes |
 |---|---|---|
-| O-1 | Are the PRD 05 releases marked † right? They were inferred from what each row is needed for, not taken from a feature note | Review per row; 0.1.0 † rows are the foundation the 0.1.0 features need; 0.2.0 † rows are attack runs against a deployed stack |
-| O-2 | Cut order if 0.1.1 cannot ship all of its musts ([PRD 26](26-ownership.md)) | Proposed, easiest to defer first: operational metrics (BX-14); PydanticAI and OpenAI Agents SDK adapters (IN-32); task manifests (DE-80–DE-84); MCP proxy and lockfile (IN-40–IN-43, IN-90–IN-92) |
-| O-3 | The 0.1.0 gate list in [PRD 07](07-success-metrics.md) | G30, G31 and G34 are marked 0.1.0 because their requirements are 0.1.0. G14 (leak-free) and G22 (signed release) gate only from 0.1.1; add them to 0.1.0? |
-| O-4 | Lead persona | Builder (U6) first with Claude Code as the dogfood harness, or keep U1 first. PRD 04 §1 is unchanged until this is settled |
-| O-5 | Production postures need two signers (DE-85); a solo builder has one | Keep; or allow a single-signer posture labelled as such in every record |
-| O-6 | Credential leases (BX-9) forward through the credential service, which opens its own TLS upstream | Confirm this is consistent with the non-goal "never a TLS-terminating proxy" ([PRD 13](13-non-goals.md)) and egress by host only (EN-90) |
-| O-7 | Who is on the approver roster in a headless container, where there is no OS user (BX-12, AP-24, [PRD 23](23-approver-identity-and-authority.md)) | Must be settled before BX-12 work starts |
-| O-8 | Is the environment-source backend (BX-10) safe enough, given the container runtime still holds the value? | Ship as is; or label it a lower assurance tier |
-| O-9 | The import-time and dependency caps for BX-11 and GB6 | Proposed: import under 200 ms, under 15 base dependencies; measured on the first build |
-| O-10 | Database credentials for in-process drivers | A lease shape in 0.1.1; or a stated 0.2.0 gap |
-| O-11 | GB8 needs a design partner | Recruit now; if none by release, 0.1.1 waits or ships with GB8 open |
-| O-12 | The 0.1.1 date | Set at the 0.1.0 release, as for 0.2.0? |
+| O-1 | ~~Are the PRD 05 releases marked † right? They were inferred from what each row is needed for, not taken from a feature note~~ | Settled by D-70 |
+| O-2 | ~~Cut order if 0.1.1 cannot ship all of its musts ([PRD 26](26-ownership.md))~~ | Settled by D-71 |
+| O-3 | ~~The 0.1.0 gate list in [PRD 07](07-success-metrics.md)~~ | Settled by D-72 |
+| O-4 | ~~Lead persona~~ | Settled by D-73 |
+| O-5 | ~~Production postures need two signers (DE-85); a solo builder has one~~ | Settled by D-74 |
+| O-6 | ~~Credential leases (BX-9) forward through the credential service, which opens its own TLS upstream~~ | Settled by D-75 |
+| O-7 | ~~Who is on the approver roster in a headless container, where there is no OS user (BX-12, AP-24, [PRD 23](23-approver-identity-and-authority.md))~~ | Settled by D-76 |
+| O-8 | ~~Is the environment-source backend (BX-10) safe enough, given the container runtime still holds the value?~~ | Settled by D-77 |
+| O-9 | ~~The import-time and dependency caps for BX-11 and GB6~~ | Settled by D-78 |
+| O-10 | ~~Database credentials for in-process drivers~~ | Settled by D-79 |
+| O-11 | ~~GB8 needs a design partner~~ | Settled by D-80 |
+| O-12 | ~~The 0.1.1 date~~ | Settled by D-81 |
 | O-13 | ~~The 0.2.0, 0.3.0 and later feature notes~~ | Settled by D-66 to D-69 |
-| O-14 | Framework adapters ship as extras inside agentgovern-core, or as separate repos | Recommended: core extras (one Action model, one release); revisit at 0.3.0 if framework churn forces too many core patch releases |
-| O-15 | Reference examples (`examples/`, agentgovern-examples) under the charter rule "libraries, not agents" | Recommended: allowed as documentation and test fixtures, never maintained as agents for users to run |
-| O-16 | Should a tool declaration that lowers risk (for example marking a delete tool `read`) need a signed policy change, as lowering the human-gate default does (DE-14)? | Affects BX-1 in 0.1.0 |
-| O-17 | Framework hook names and hosted-runtime capabilities in the feature notes reflect mid-2026 | Check each against its current release before its work item starts: LangGraph and Claude Code before 0.1.0 work; LangChain middleware, PydanticAI deferred tools and the OpenAI Agents SDK tool-approval hook before 0.1.1 work |
+| O-14 | ~~Framework adapters ship as extras inside agentgovern-core, or as separate repos~~ | Settled by D-82 |
+| O-15 | ~~Reference examples (`examples/`, agentgovern-examples) under the charter rule "libraries, not agents"~~ | Settled by D-83 |
+| O-16 | ~~Should a tool declaration that lowers risk (for example marking a delete tool `read`) need a signed policy change, as lowering the human-gate default does (DE-14)?~~ | Settled by D-84 |
+| O-17 | ~~Framework hook names and hosted-runtime capabilities in the feature notes reflect mid-2026~~ | Settled by D-85 |

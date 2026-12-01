@@ -1,6 +1,6 @@
 # WBS — agentgovern 0.1.1 (Index)
 
-**BLUF:** agentgovern 0.1.1 is the builder MVP: a Python agent on LangGraph, LangChain, PydanticAI or the OpenAI Agents SDK is governed from its first line, tested, and shipped as one container for one tenant. This WBS delivers every requirement in [PRD 05](../../prd/05-features.md) whose Release column names 0.1.1 (134 rows, including the builder path BX rows) and the [PRD 07](../../prd/07-success-metrics.md) gate rows marked 0.1.1, with GB1–GB8. **Eleven milestones (0.1.1-M0–0.1.1-M10)**, ordered by the flow (intake → decide → approve → enforce → record → investigate → attack testing), then operate, field tests and release readiness, in six detail files. **126 work items** plus 88 standing gate items. **0.1.1-M10 tags `v0.1.1`**; the date is set at the 0.1.0 release ([PRD 10](../../prd/10-decisions.md) O-12).
+**BLUF:** agentgovern 0.1.1 is the builder MVP: a Python agent on LangGraph, LangChain, PydanticAI or the OpenAI Agents SDK is governed from its first line, tested, and shipped as one container for one tenant. This WBS delivers every requirement in [PRD 05](../../prd/05-features.md) whose Release column names 0.1.1 (134 rows, including the builder path BX rows) and the [PRD 07](../../prd/07-success-metrics.md) gate rows marked 0.1.1, with GB1–GB8. **Eleven milestones (0.1.1-M0–0.1.1-M10)**, ordered by the flow (intake → decide → approve → enforce → record → investigate → attack testing), then operate, field tests and release readiness, in six detail files. **126 work items** plus 88 standing gate items. **0.1.1-M10 tags `v0.1.1`**; the date is set at the 0.1.0 release ([PRD 10](../../prd/10-decisions.md) D-81).
 
 > This WBS is the operational source of truth for 0.1.1; the PRDs remain the requirement source of truth. A change to a requirement marked 0.1.1 updates the work item that names it in the same commit.
 
@@ -40,17 +40,17 @@ A milestone is **closed** only when all of these hold:
 
 - After `v0.1.0` is tagged. Nothing in 0.1.1 starts while a 0.1.0 must is open ([PRD 09 §6](../../prd/09-roadmap.md)).
 - Milestones run in order 0.1.1-M0 → 0.1.1-M10. 0.1.1-M3 (credentials) closes before 0.1.1-M4 (stop), because kill revokes; 0.1.1-M4 closes before 0.1.1-M8, because headless mode supervises the run.
-- These open questions in [PRD 10](../../prd/10-decisions.md) are settled before the milestone that needs them starts:
+- These decisions in [PRD 10](../../prd/10-decisions.md) settle what the milestones need:
 
-| Open question | Needed before |
+| Decision | Applies to |
 |---|---|
-| O-6 Credential leases and the "never a TLS-terminating proxy" non-goal | 0.1.1-M3 |
-| O-8 Environment-source backend assurance | 0.1.1-M3 |
-| O-10 Database credentials | 0.1.1-M3 |
-| O-7 Approver roster in a headless container | 0.1.1-M2 (roster), 0.1.1-M8 |
-| O-11 Design partner for GB8 | 0.1.1-M9 |
-| O-2 Cut order if 0.1.1 cannot ship all of its musts | 0.1.1-M0 |
-| O-12 The 0.1.1 date | 0.1.1-M0 |
+| D-75 Credential leases are not TLS interception; the non-goal says so | 0.1.1-M3 |
+| D-77 Environment-source backend ships as a lower assurance tier | 0.1.1-M3 |
+| D-79 Database credentials for in-process drivers are a stated gap until 0.2.0 | 0.1.1-M3 |
+| D-76 Headless roster is a signed roster file; approvers identified by their channel | 0.1.1-M2, 0.1.1-M8 |
+| D-80 Recruit the design partner now; without one, GB8 ships open as a miss | 0.1.1-M9 |
+| D-71 Cut order if 0.1.1 cannot ship all of its musts | 0.1.1-M0 |
+| D-81 The 0.1.1 date is set at the 0.1.0 release | 0.1.1-M0 |
 
 ## Milestones
 
@@ -94,6 +94,7 @@ No milestone started.
 
 ### Checkpoints
 
+- **2026-11-30 — Owner decisions D-70 to D-85 applied.** No open questions remain for 0.1.1. Eight 0.1.0 rows also have 0.1.1 parts (IN-9, IN-9a, RE-4, RE-32, AT-4, X-3, X-6, X-7) and are attached to 0.6, 3.1, 3.2, 3.8, 3.9, 3.17, 4.5, 4.17, 4.23 and 7.1. Verified by script: all 142 rows marked 0.1.1 are covered.
 - **2026-11-30 — WBS written.** Index + six part files (0.1.1-M0–0.1.1-M10, 126 work items + 88 standing gate items). Verified by script: every requirement in PRD 05 whose Release column names 0.1.1 (134 rows) maps to at least one work item. Not yet committed.
 
 ## PRD coverage matrix
@@ -110,7 +111,7 @@ No milestone started.
 | [PRD 10](../../prd/10-decisions.md) | Decisions and open questions | see the decision table below |
 | [PRD 11](../../prd/11-traceability.md) | Traceability | every milestone (`.D`) |
 | [PRD 12](../../prd/12-non-functional-requirements.md) | Non-functional requirements | 0.1.1-M3, 0.1.1-M4, 0.1.1-M8 |
-| [PRD 13](../../prd/13-non-goals.md) | Non-goals | 0.1.1-M3 (TLS non-goal, O-6), 0.1.1-M4 |
+| [PRD 13](../../prd/13-non-goals.md) | Non-goals | 0.1.1-M3 (TLS non-goal, D-75), 0.1.1-M4 |
 | [PRD 14](../../prd/14-data-model.md) | Data model | 0.1.1-M1, 0.1.1-M3, 0.1.1-M4 |
 | [PRD 15](../../prd/15-interface-contracts.md) | Interface contracts | 0.1.1-M0, 0.1.1-M2, 0.1.1-M3, 0.1.1-M4 |
 | [PRD 16](../../prd/16-versioning-and-compatibility.md) | Versioning (0.1.x patch exception) | 0.1.1-M8 (upgrade), 0.1.1-M10 |
@@ -120,12 +121,12 @@ No milestone started.
 | [PRD 20](../../prd/20-keys-and-trust.md) | Keys & trust | 0.1.1-M3, 0.1.1-M4 |
 | [PRD 21](../../prd/21-retention-holds-erasure.md) | Retention, holds & erasure | 0.1.1-M5 |
 | [PRD 22](../../prd/22-evidence-completeness.md) | Evidence completeness | 0.1.1-M4, 0.1.1-M5 |
-| [PRD 23](../../prd/23-approver-identity-and-authority.md) | Approver identity & authority | 0.1.1-M2, 0.1.1-M8 (O-7) |
+| [PRD 23](../../prd/23-approver-identity-and-authority.md) | Approver identity & authority | 0.1.1-M2, 0.1.1-M8 (D-76) |
 | [PRD 24](../../prd/24-schemas-release-supply-chain.md) | Schemas, release & supply chain | 0.1.1-M10 |
 | [PRD 25](../../prd/25-threat-model.md) | Threat model | 0.1.1-M4, 0.1.1-M7, 0.1.1-M10 |
-| [PRD 26](../../prd/26-ownership.md) | Ownership (cut order, O-2) | 0.1.1-M10 |
+| [PRD 26](../../prd/26-ownership.md) | Ownership (cut order, D-71) | 0.1.1-M10 |
 
-## Requirements → work items (all 134 rows marked 0.1.1 in PRD 05)
+## Requirements → work items (all 142 rows marked 0.1.1 in PRD 05)
 
 The Release cell is copied from PRD 05; a row that ships in parts is delivered here only for its 0.1.1 part. BX-4 and IN-80 are marked 0.1.0 in PRD 05; their 0.1.1 parts (refusals for the 0.1.1 adapters, the 0.1.1 rows of the compatibility table) are listed too.
 
@@ -144,6 +145,7 @@ The Release cell is copied from PRD 05; a row that ships in parts is delivered h
 | AP-78 | must | Local alert hook on the product itself (`on-event`, not telemetry): flood, chain verification failure, config… | 0.1.1 | 2.11 |
 | AP-82 | must | `agentgovern approvers init` walks through setup: action classes with their deadlines, rosters per class, chan… | 0.1.1 | 2.12 |
 | AP-96 | must | Outbound side effects (writeback to GitHub checks, tickets, hooks, attestation export) happen after the decisi… | 0.1.1 | 2.13 |
+| AT-4 | must | Targets are the real enforcement path: decision, approval, credential, MCP proxy, stop. Each target is labelle… | 0.1.0 (decision, approval) · 0.1.1 (credential, MCP proxy, stop) | 7.1 |
 | AT-8 | must | The product's own self-attack pack (policy tamper, normalization bypass, approval replay, budget splitting, le… | 0.1.0 (policy tamper, normalization bypass, approval replay, ledger truncation, event forgery) · 0.1.1 (budget splitting, stop suppression, receipt forgery) | 7.1, 9.6, 10.3 |
 | AT-23 | must | Rehearsal: `agentgovern rehearse [--case] [--platform] [--target] [--all]` runs raise → resolve → fan out → co… | 0.1.1 (reduced: the three examples) · 0.2.0 (full method, G25) | 7.3, 9.6 |
 | AT-31 | must | Sanctioned exceptions: a waiver is signed, hash-chained, scoped, names approvers, has a tested compensating co… | 0.1.1 | 7.2 |
@@ -224,6 +226,8 @@ The Release cell is copied from PRD 05; a row that ships in parts is delivered h
 | EN-90 | must | A local forward proxy enforces each run's allowed network destinations by host (HTTP `CONNECT` and plain HTTP)… | 0.1.1 | 4.25 |
 | EN-91 | must | A denied destination returns a clear refusal and a `denied` event naming the host and the rule; no request bod… | 0.1.1 | 4.25 |
 | EN-92 | must | The proxy is also the network cut for `quarantine` when no sandbox layer exists, so the receipt can report a c… | 0.1.1 | 4.25 |
+| IN-9 | must | **One agent registry.** Every agent gets one `agent_id` the first time any path sees it (hook, SDK, `agentgove… | 0.1.0 (hook, SDK) · 0.1.1 (`agentgovern run`, MCP proxy, credential sessions) | 0.6, 3.1 |
+| IN-9a | must | **One session model.** A harness session, an approval's session, a credential session and a stop's scope all u… | 0.1.0 (harness and approval sessions) · 0.1.1 (credential sessions, stop scope) | 3.8, 4.5 |
 | IN-30 | must | Python library: `agentgovern.evaluate(...)`, `agentgovern.ask(...)`, `agentgovern.stop(...)`, a `trace_agent`… | 0.1.0 (`evaluate`, `ask`, `trace_agent`, span helpers) · 0.1.1 (`stop`) | 4.27 |
 | IN-32 | must | Adapters for the OpenAI Agents SDK and PydanticAI. | 0.1.1 | 0.2, 0.3 |
 | IN-40 | must | `agentgovern init --mcp-proxy` points the harness's MCP servers at a local proxy that evaluates every `tools/c… | 0.1.1 | 0.6 |
@@ -250,7 +254,9 @@ The Release cell is copied from PRD 05; a row that ships in parts is delivered h
 | IV-7 | must | `agentgovern cost [--by session\|project\|model\|tool\|day]`: a deterministic rollup from stored usage and a v… | 0.1.1 | 6.4 |
 | IV-8 | must | `agentgovern status [--stop <id>]` and the stop readout (EN-53), built only from observed data; a field with n… | 0.1.1 | 6.5 |
 | IV-20 | must | Claims lint: every public capability sentence maps to a claim id with a green artifact; forbidden phrases fail… | 0.1.1 | 6.6, 10.4 |
+| RE-4 | must | Atomic writes where the flow needs them: credential resolution + issuance + ledger append in one transaction; … | 0.1.0 (approval answer) · 0.1.1 (credential issuance) | 3.2 |
 | RE-23 | must | Enforcement confirmations (stop executors, credential revocation) are signed by the layer that made the cut; c… | 0.1.1 | 4.24 |
+| RE-32 | must | Flow events: `decision.evaluated`; `approval.requested`, `approval.delivered`, `approval.delivery-failed`, `ap… | 0.1.0 (decision, approval, hold and ledger events) · 0.1.1 (`credential.*`, `stop.*`, `trigger.*`) | 3.2, 4.23 |
 | RE-42 | must | Redaction receipts per record: fields kept, fields dropped and the rule id, as paths, never values. | 0.1.1 | 5.1 |
 | RE-43 | must | `agentgovern verify-privacy` runs the secret corpus through the current config and scans the store and spool f… | 0.1.1 | 5.2 |
 | RE-45 | must | Canary test: canary secrets planted in argv, tool arguments, connection strings and transcripts appear zero ti… | 0.1.1 | 5.3 |
@@ -264,6 +270,9 @@ The Release cell is copied from PRD 05; a row that ships in parts is delivered h
 | RE-75 | must | `agentgovern prove --receipt r.json --evidence e.tar.gz` re-derives the receipt offline and returns exactly on… | 0.1.1 | 4.23 |
 | RE-77 | must | `agentgovern ledger export --session <id> \| --reference <id>`: deterministic, ordered credential and approval… | 0.1.1 | 5.9 |
 | RE-79 | must | Recorder attestation at session start: effective hook sources, a digest of hook and permission config (no valu… | 0.1.1 | 5.10 |
+| X-3 | must | `agentgovern doctor` runs ordered checks `{id, status: ok\|warn\|fail, detail, fix}` with `--json`: config, ho… | 0.1.0 · 0.1.1 (keychain, stop store, enrolled runs) | 3.9, 4.5 |
+| X-6 | must | Performance budgets: decision p99 < 100 ms; hook overhead per tool call published per OS and harness with a CI… | 0.1.0 (decision, hook overhead) · 0.1.1 (credential injection, stop, revoke) | 3.17, 4.17 |
+| X-7 | must | Every untrusted-input parser is fuzzed (hook JSON, socket frames, ledger lines, transcripts, MCP and A2A messa… | 0.1.0 · 0.1.1 (MCP messages) · 0.2.0 (A2A, OTLP) | 0.6 |
 | X-10 | must | Runbooks ship with the product (`agentgovern runbook --print [--section]`), each as symptom → immediate action… | 0.1.1 | 8.2 |
 | X-11 | must | Manual fallback per layer, tested as rehearsal legs: suspend then kill the process group with the platform's o… | 0.1.1 | 8.3 |
 | X-12 | must | Upgrade procedure: stop services → back up → install → `doctor` → `verify` → start. | 0.1.1 | 8.4 |
@@ -337,12 +346,24 @@ Every decision in [PRD 10](../../prd/10-decisions.md) applies. These shape 0.1.1
 | D-63 | Builder path BX-1 to BX-19, J34 and GB1–GB8 | 0.1.1-M0–0.1.1-M10 |
 | D-64 | Answerable webhook; container credential backends; desktop and IDE channels in 0.2.0 | 0.1.1-M2, 0.1.1-M3 |
 | D-65 | `sessions` and `replay` ship in 0.1.1 | 0.1.1-M6 |
+| D-70 | Eight 0.1.0 rows also have 0.1.1 parts (IN-9, IN-9a, RE-4, RE-32, AT-4, X-3, X-6, X-7) | 0.1.1-M0, 0.1.1-M3, 0.1.1-M4, 0.1.1-M7 |
+| D-71 | Cut order: metrics, then PydanticAI and OpenAI adapters, then task manifests, then the MCP proxy | all, 0.1.1-M10 |
+| D-74 | Labelled `single-signer` posture for a solo builder | 0.1.1-M8 |
+| D-75 | Credential leases are not TLS interception | 0.1.1-M3 |
+| D-76 | Headless roster is a signed roster file; approvers identified by their channel | 0.1.1-M2, 0.1.1-M8 |
+| D-77 | Environment-source backend is a lower assurance tier | 0.1.1-M3 |
+| D-79 | Database credentials for in-process drivers are a stated gap | 0.1.1-M3, 0.1.1-M10 |
+| D-80 | Design partner recruited now; without one GB8 ships open as a miss | 0.1.1-M9 |
+| D-81 | The 0.1.1 date is set at the 0.1.0 release | 0.1.1-M0 |
+| D-82 | Framework adapters ship as core extras | 0.1.1-M0 |
+| D-83 | Examples are documentation and test fixtures, never agents users run | 0.1.1-M7 |
+| D-85 | LangChain middleware, PydanticAI deferred tools and the OpenAI Agents SDK tool-approval hook checked before their work | 0.1.1-M0 |
 
 ## Risks → milestone
 
 | Risk | Milestone(s) |
 |---|---|
-| K1 Scope is too large for one release | all (cut order, PRD 10 O-2) |
+| K1 Scope is too large for one release | all (cut order, PRD 10 D-71) |
 | K4 Approval fatigue | 0.1.1-M1, 0.1.1-M2 |
 | K6 Harness and framework churn | 0.1.1-M0, 0.1.1-M9 |
 | K7 A stop leaves survivors | 0.1.1-M4, 0.1.1-M7 |

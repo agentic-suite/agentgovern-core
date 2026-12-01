@@ -38,6 +38,7 @@
 
 - [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
 - [ ] No egress happens without a passing self-test; secrets are masked in every privacy mode
+- [ ] 0 canary secrets in the ledger, receipts and evidence bundles (G14, 0.1.0 part)
 - [ ] Bundles verify offline with the standalone verifier; three verdicts never collapse (G13)
 
 **Docs (11.D, planned):** `docs/design/record.md` · `docs/guides/privacy.md` · `docs/reference/export.md` · `docs/reference/evidence-bundle.md` · `docs/guides/verify-offline.md`

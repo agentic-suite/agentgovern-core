@@ -52,11 +52,11 @@ Adapters ship inside agentgovern-core as extras (`agentgovern-core[langgraph]`, 
 6. **Returns refusals the model can read**, in the framework's own tool-error shape, with a reason code and a rescope hint (BX-4).
 7. **Never executes twice.** A process that dies while an ask is pending resumes by request id and never re-runs the tool (IN-31).
 
-Third-party adapters live in their owners' repos, built from the plugin template, and are listed by name once they pass conformance. Framework hook names and hosted-runtime capabilities are checked against the current release before each adapter's work starts ([PRD 10](10-decisions.md) O-17).
+Third-party adapters live in their owners' repos, built from the plugin template, and are listed by name once they pass conformance. Framework hook names and hosted-runtime capabilities are checked against the current release before each adapter's work starts ([PRD 10](10-decisions.md) D-85; LangGraph and Claude Code checked on 2026-11-30).
 
 ### Frameworks by release
 
-The integration point named for each framework is the one to verify first (O-17). The framework owns orchestration, state, models and memory; agentgovern adds decisions, approvals, credential leases, stops, budgets and evidence.
+The integration point named for each framework is the one to verify first (D-85). The framework owns orchestration, state, models and memory; agentgovern adds decisions, approvals, credential leases, stops, budgets and evidence.
 
 | Framework | Language | Integration point | Ask maps to | Release |
 |---|---|---|---|---|

@@ -17,6 +17,8 @@
 | U9 | **Attack tester** (red team, defence maintainer, researcher) | Attack packs that run against the deployed stack and report what was blocked, missed or degraded, with evidence | Point-in-time red-team results that go stale after the next config change |
 | U10 | **Verifier** (auditor, regulator, counsel, insurer, journalist) | Evidence that verifies offline on another machine without installing agentgovern, and that states its own limits | A log line that says "approved" with no approver, action or binding |
 
+**Lead user ([PRD 10](10-decisions.md) D-73):** U6, the builder who writes an agent and governs it from its first line. Claude Code is the harness the team uses itself. U1 follows.
+
 **Not for:** teams that want an injection classifier or a "we solve prompt injection" claim; a general IAM or identity provider; a SIEM or data lake; a model leaderboard.
 
 ## 2. Critical user journeys

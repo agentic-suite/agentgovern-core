@@ -14,7 +14,7 @@
 | An identity provider | agentgovern consumes identity (OS user, OAuth 2.1, SPIFFE, an enterprise IdP); it never issues it |
 | A vault or the store of record for any secret | Backends store; agentgovern brokers at egress |
 | Minting or rotating long-lived secrets | The organization's secret manager is the source of truth |
-| A transparent TLS-terminating proxy or a general egress firewall | Three narrow, contract-tested injection drivers, and a host-level forward proxy that never terminates TLS |
+| A transparent TLS-terminating proxy or a general egress firewall: agentgovern never intercepts or terminates the agent's own TLS | Three narrow, contract-tested injection drivers, and a host-level forward proxy that never terminates TLS. A credential lease (BX-9) is not interception: the credential service makes its own outbound call (D-75) |
 | Undo or rollback of an agent's remote side effects | A stop lists committed side effects; recovery is rescope and restart. The one exception is local files snapshotted before a marked destructive operation (EN-95) |
 | "Approve all", force flags, or any path from timeout to allow | Each would make the approval decorative |
 | A SIEM, data lake or long-term analytics store | agentgovern emits standard events and exports; storage beyond its own ledger lives in the user's stack |

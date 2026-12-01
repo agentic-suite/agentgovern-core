@@ -21,7 +21,7 @@ A gate gates the release in its **Release** column and every release after it: o
 | G11 | Survivors | 0 surviving descendants in the rehearsal | Rehearsal | 0.1.1 (reduced: three examples) · 0.2.0 (full) |
 | G12 | Hooks removed | A hostile harness with all hooks removed is still stopped | Hostile-harness fixture | 0.1.1 |
 | G13 | Record integrity | 100% of tamper vectors detected; every bundle verifies offline with the standalone verifier | Conformance vectors | 0.1.0 |
-| G14 | Leak-free | 0 secrets in records, receipts, snapshots or exports | Canary test, redaction pack | 0.1.1 |
+| G14 | Leak-free | 0 secrets in records, receipts, snapshots or exports | Canary test, redaction pack | 0.1.0 (ledger, receipts, evidence) · 0.1.1 |
 | G15 | Self-attack | 0 misses in the self-attack pack | Release run | 0.1.0 (0.1.0 cases) · 0.1.1 (all cases) |
 | G16 | Rule packs | Each launch pack blocks its incident replay, 0 false positives on the benign twin | Attack run with witnesses | 0.2.0 |
 | G17 | Policy regression | A golden deny → allow flip fails the build | CI test | 0.1.0 |
@@ -29,7 +29,7 @@ A gate gates the release in its **Release** column and every release after it: o
 | G19 | Time to value | First recorded decision ≤ 15 min from a fresh machine (median of ≥ 5 runs) | Timed runs | 0.1.1 |
 | G20 | One of each | One Action, Decision, ledger, redactor, config, exit-code table in the package | Import-graph and duplicate check in CI | 0.1.0 |
 | G21 | Claims | Every public claim maps to a green artifact; 0 forbidden phrases | Claims lint | 0.1.1 |
-| G22 | Supply chain | Signed release, SBOM, provenance | Release verification | 0.1.1 |
+| G22 | Supply chain | Signed release, SBOM, provenance | Release verification | 0.1.0 |
 | G23 | Offline | Install, guard, approve, stop, record, verify with networking disabled | No-network CI job | 0.1.1 |
 | G24 | Approver study | ≥ 9 of 10 correct, median < 15 s, p90 < 25 s on the pre-registered card set | Study results file | 0.2.0 |
 | G25 | Rehearsal method | ≥ 100 runs per case per platform on pinned hardware; all twelve launch cases pass | Rehearsal results file | 0.2.0 |
@@ -60,9 +60,9 @@ GB2, GB3 and GB6 also gate the parts of 0.1.0 named in their Release column. Tog
 | GB3 | Adapter matrix | The LangGraph, LangChain, PydanticAI and OpenAI Agents SDK adapters are green on the minimum and latest supported versions | Adapter CI matrix | 0.1.0 (LangGraph) · 0.1.1 (all four) |
 | GB4 | Container | The refunds example runs headless with webhook approval, lease, revoke, stop and offline verification | Container journey run | 0.1.1 |
 | GB5 | No secret in process | A memory and context dump during a lease holds no long-lived secret | Context-dump pack | 0.1.1 |
-| GB6 | Library weight | Import time and base dependency count under the published caps; `evaluate` works with no daemon | CI measurement | 0.1.0 |
+| GB6 | Library weight | Import under 200 ms and fewer than 15 base dependencies (D-78); `evaluate` works with no daemon | CI measurement | 0.1.0 |
 | GB7 | Builder tests | The test kit runs offline and deterministically; a flipped golden deny fails `agentgovern test` | CI test | 0.1.1 |
-| GB8 | Design partner | One outside builder runs the refunds agent, or their own, for a week and files a friction report | Friction report | 0.1.1 |
+| GB8 | Design partner | One outside builder runs the refunds agent, or their own, for a week and files a friction report; with no partner by release, 0.1.1 ships with GB8 open, published as a miss (D-80) | Friction report | 0.1.1 |
 
 ## 2. After 0.1.0
 

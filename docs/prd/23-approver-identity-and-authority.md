@@ -12,6 +12,7 @@
 | CI | Never decides; a pipeline approving its own action is self-review |
 | Stops | Any authorized operator may raise a stop; `--all` needs the local OS principal that owns the store; remote triggers are capped at `agent` |
 | Revocation | Never gated; any operator may revoke; the record is the governance |
+| Headless container (0.1.1) | No OS user: the roster is a signed roster file on the mount, and each approver is identified by the identity their channel verifies, such as the sender of a signed webhook callback ([PRD 10](10-decisions.md) D-76) |
 
 ## 2. How they are authenticated
 

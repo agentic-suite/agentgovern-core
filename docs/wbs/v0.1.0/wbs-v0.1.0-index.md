@@ -84,6 +84,7 @@ No milestone started.
 
 ### Checkpoints
 
+- **2026-11-30 — Owner decisions D-70 to D-85 applied.** G14 (ledger, receipts, evidence) and G22 gate 0.1.0; tool declarations that lower risk need a signed policy change (2.22); library weight caps set (2.25); Claude Code and LangGraph hook names checked (2.D0). Verified by script: all 145 rows marked 0.1.0 are covered.
 - **2026-11-30 — WBS cut to 0.1.0.** Every work item whose requirements PRD 05 marks 0.1.1 or 0.2.0 removed; items split across releases keep their 0.1.0 part; 0.1.0-M5, 0.1.0-M8, 0.1.0-M9 and 0.1.0-M10 removed (10.12 "never paywalled" folded into 17.1); seven builder items added (2.22–2.25, 3.22–3.24). Verified by script: every one of the 145 PRD 05 rows marked 0.1.0 maps to at least one work item. Milestones renamed `0.1.0-M<n>`. Not yet committed.
 - **2026-11-29 — WBS written.** Index + nine part files (0.1.0-M0–0.1.0-M17, 448 work items). Verified by script: every must requirement in PRD 05 maps to at least one work item; every PRD 00–26 is linked from this index; all 40 gates appear in a milestone; journeys J23, J25 and J28 rely only on should items and are marked after 0.1.0. PRDs at `f35c1132`; this WBS not yet committed.
 
@@ -297,10 +298,12 @@ The journeys that pass in 0.1.0 ([PRD 04 §2](../../prd/04-users-and-cujs.md#jou
 | G6 | Approval binding | 0.1.0-M6; checked at 0.1.0-M17 |
 | G7 | Approval timeout | 0.1.0-M6; checked at 0.1.0-M17 |
 | G13 | Record integrity | 0.1.0-M1, 0.1.0-M11; checked at 0.1.0-M17 |
+| G14 | Leak-free (ledger, receipts, evidence) | 0.1.0-M11; checked at 0.1.0-M17 |
 | G15 | Self-attack (0.1.0 cases) | 0.1.0-M14, 0.1.0-M16; checked at 0.1.0-M17 |
 | G17 | Policy regression | 0.1.0-M3; checked at 0.1.0-M17 |
 | G18 | Compatibility (Claude Code guard and approve) | 0.1.0-M2, 0.1.0-M6, 0.1.0-M16; checked at 0.1.0-M17 |
 | G20 | One of each | 0.1.0-M0, 0.1.0-M15; checked at 0.1.0-M17 |
+| G22 | Supply chain | 0.1.0-M17; checked at 0.1.0-M17 |
 | G28 | Meta-verification | 0.1.0-M14; checked at 0.1.0-M17 |
 | G30 | Approval scenarios | 0.1.0-M7; checked at 0.1.0-M17 |
 | G31 | Not-enforced honesty | 0.1.0-M2; checked at 0.1.0-M17 |
@@ -310,7 +313,7 @@ The journeys that pass in 0.1.0 ([PRD 04 §2](../../prd/04-users-and-cujs.md#jou
 | GB3 | Adapter matrix (LangGraph) | 0.1.0-M2; checked at 0.1.0-M17 |
 | GB6 | Library weight | 0.1.0-M2; checked at 0.1.0-M17 |
 
-## Decisions → milestone (D-1..D-69)
+## Decisions → milestone (D-1..D-85)
 
 | Decision | Summary | Milestone(s) |
 |---|---|---|
@@ -380,13 +383,21 @@ The journeys that pass in 0.1.0 ([PRD 04 §2](../../prd/04-users-and-cujs.md#jou
 | D-64 | Webhook and container backends in 0.1.1; desktop and IDE in 0.2.0 | 0.1.0-M6 (terminal only) |
 | D-65 | Session mapping checked from the ledger in 0.1.0; LangGraph and library weight gated in 0.1.0 | 0.1.0-M2 |
 | D-66 to D-69 | Roadmap decisions for 0.2.0 and later | — (after 0.1.0) |
+| D-70 | † releases confirmed; eight 0.1.0 rows also have 0.1.1 parts | all |
+| D-72 | G14 (ledger, receipts, evidence) and G22 (signed release) gate 0.1.0 | 0.1.0-M11, 0.1.0-M17 |
+| D-73 | Lead user is the builder (U6); Claude Code is the harness used in-house | 0.1.0-M16 |
+| D-74 | Two signers for production postures; a labelled `single-signer` posture for a solo builder | 0.1.0-M4 |
+| D-78 | Library weight caps: import under 200 ms, fewer than 15 base dependencies | 0.1.0-M2 |
+| D-84 | Lowering a tool's declared risk needs a signed policy change | 0.1.0-M2, 0.1.0-M4 |
+| D-85 | Claude Code and LangGraph hook names checked against current releases (2026-11-30) | 0.1.0-M2 |
+| D-71, D-75 to D-83 | Decisions for 0.1.1 and later | — (after 0.1.0) |
 
 
 ## Risks → milestone (K1–K34)
 
 | Risk | Milestone(s) | Risk | Milestone(s) |
 |---|---|---|---|
-| K1 Scope is too large for one release. | all (0.1.0 scope; cut order PRD 10 O-2) | K18 Rubber-stamping approvals | 0.1.0-M6, 0.1.0-M7 |
+| K1 Scope is too large for one release. | all (0.1.0 scope; cut order PRD 10 D-71) | K18 Rubber-stamping approvals | 0.1.0-M6, 0.1.0-M7 |
 | K2 A fail-open path | 0.1.0-M3, 0.1.0-M15 | K19 Prompt injection through request text | 0.1.0-M6 |
 | K3 Over-strict defaults cause bypass | 0.1.0-M3, 0.1.0-M4 | K20 Noise leads people to mute channels | 0.1.0-M6 |
 | K4 Approval fatigue | 0.1.0-M4, 0.1.0-M6, 0.1.0-M7 | K21 Escalation exists on paper only | 0.1.0-M6, 0.1.0-M7 |
@@ -414,10 +425,12 @@ The journeys that pass in 0.1.0 ([PRD 04 §2](../../prd/04-users-and-cujs.md#jou
 - [ ] G6 Approval binding
 - [ ] G7 Approval timeout
 - [ ] G13 Record integrity
+- [ ] G14 Leak-free (ledger, receipts, evidence)
 - [ ] G15 Self-attack (0.1.0 cases)
 - [ ] G17 Policy regression
 - [ ] G18 Compatibility (Claude Code guard and approve)
 - [ ] G20 One of each
+- [ ] G22 Supply chain
 - [ ] G28 Meta-verification
 - [ ] G30 Approval scenarios
 - [ ] G31 Not-enforced honesty

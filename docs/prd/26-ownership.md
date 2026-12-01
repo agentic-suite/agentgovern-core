@@ -16,6 +16,6 @@
 ## 2. Rules
 
 - 0.1.0 and 0.1.1 each ship their musts and pass their gate rows; a gate green in 0.1.0 stays green in 0.1.1.
-- If a release cannot ship all of its musts, it cuts in a named order recorded in [PRD 10](10-decisions.md) (O-2), and each cut is recorded as a decision before work on the cut item stops. Nothing is cut silently.
+- If a release cannot ship all of its musts, it cuts in a named order recorded in [PRD 10](10-decisions.md) (D-71), and each cut is recorded as a decision before work on the cut item stops. Nothing is cut silently.
 - Should and could items move to later releases in the order of [PRD 09](09-roadmap.md); they never displace a must.
 - Open questions in [PRD 10](10-decisions.md) are settled by the owner and recorded there as decisions before the work that depends on them starts.

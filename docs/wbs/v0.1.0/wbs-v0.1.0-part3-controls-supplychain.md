@@ -16,7 +16,7 @@
 
 | # | Task | Description | Deliverable | Acceptance | Issue | Journey | Req |
 |---|---|---|---|---|---|---|---|
-| 4.D0 | **Design docs first** | Explanation templates and factor model, shadow semantics and the would-have-blocked report, policy signing format and verification order (single-signer posture: PRD 10 O-5), permitted alternatives | `docs/design/decision-controls.md` | reviewed before code | #281 | — | DE-50 |
+| 4.D0 | **Design docs first** | Explanation templates and factor model, shadow semantics and the would-have-blocked report, policy signing format and verification order (labelled `single-signer` posture for a solo builder: PRD 10 D-74), permitted alternatives | `docs/design/decision-controls.md` | reviewed before code | #281 | — | DE-50 |
 | 4.1 | `agentgovern explain` | Full breakdown: outcome, reason code, criticality, one templated sentence, factors, matched rule, `suggested_change`, policy version and hash | CLI | every deny names a rule; a deny with no matched rule is a test failure | #282 | J2 | DE-50 |
 | 4.2 | Actionability test | CI test: given only the explanation and the action, a reader (fixture oracle) names the one change that flips the outcome | test | 100% of deny fixtures pass (G5) | #283 | J2 | DE-50 |
 | 4.3 | Shadow mode | Decision recorded, caller sees `allow`; `agentgovern audit query --shadow`; calibration report of false-block and miss rates | `decide/shadow` | shadow-to-enforce delta is one filter; no agent code change to flip | #284 | J13 | DE-52 |
