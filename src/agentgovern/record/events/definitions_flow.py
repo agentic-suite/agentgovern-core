@@ -1,8 +1,10 @@
 """Flow events (RE-32): decision, approval, credential, stop, trigger, hold, grant and misc.
 
 Minimal in 0.1.0-M1 (design/ledger.md §12.1): every type is registered with its release in ``since``
-and an object payload that later milestones fill additively (PRD 16 §2). ``decision.evaluated`` and
-``denied`` already carry ``record_phase`` and ``enforced_by``, each defaulting to ``unknown`` (RE-13a).
+and an object payload that later milestones fill additively (PRD 16 §2).
+Decision events (``decision.evaluated``, ``decision-rejected``, ``standing-rule-applied``,
+``approval.decided``, ``approval.expired``; ``denied`` is in security) derive from ``DecisionRecord``
+and carry ``record_phase`` and ``enforced_by``, each defaulting to ``unknown`` (RE-13a).
 ``credential.*``, ``stop.*`` and ``trigger.*`` are ``since 0.1.1``. ``ctx`` is required unless the
 event is not about a run (holds, incident mode, self-test, attestation, systemic failure): a type may
 later loosen to nullable, but never tighten, so the default is required.
@@ -10,17 +12,14 @@ later loosen to nullable, but never tighten, so the default is required.
 
 from __future__ import annotations
 
-from agentgovern.decision import EnforcedBy, RecordPhase
+from agentgovern.record.events.phase import DecisionRecord
 from agentgovern.record.events.registry import EventPayload
 
 
-class DecisionEvaluated(EventPayload):
+class DecisionEvaluated(DecisionRecord):
     """A Decision was reached for an action. Carries phase and enforcer (RE-13a)."""
 
     SCHEMA_ID = "agentgovern.decision.evaluated.v1"
-
-    record_phase: RecordPhase = RecordPhase.UNKNOWN
-    enforced_by: EnforcedBy = EnforcedBy.UNKNOWN
 
 
 class ApprovalRequested(EventPayload):
@@ -53,13 +52,13 @@ class ApprovalEscalated(EventPayload):
     SCHEMA_ID = "agentgovern.approval.escalated.v1"
 
 
-class ApprovalDecided(EventPayload):
+class ApprovalDecided(DecisionRecord):
     """An approver decided; bound to the exact action (I6)."""
 
     SCHEMA_ID = "agentgovern.approval.decided.v1"
 
 
-class ApprovalExpired(EventPayload):
+class ApprovalExpired(DecisionRecord):
     """An approval timed out; timeout means deny (I6)."""
 
     SCHEMA_ID = "agentgovern.approval.expired.v1"
@@ -101,13 +100,10 @@ class ApprovalNeedsChanges(EventPayload):
     SCHEMA_ID = "agentgovern.approval.needs-changes.v1"
 
 
-class DecisionRejected(EventPayload):
+class DecisionRejected(DecisionRecord):
     """A decision was rejected before it took effect."""
 
     SCHEMA_ID = "agentgovern.decision-rejected.v1"
-
-    record_phase: RecordPhase = RecordPhase.UNKNOWN
-    enforced_by: EnforcedBy = EnforcedBy.UNKNOWN
 
 
 class IllegalTransitionRejected(EventPayload):
@@ -147,7 +143,7 @@ class GrantExpired(EventPayload):
     SCHEMA_ID = "agentgovern.grant.expired.v1"
 
 
-class StandingRuleApplied(EventPayload):
+class StandingRuleApplied(DecisionRecord):
     """A standing rule decided an action."""
 
     SCHEMA_ID = "agentgovern.standing-rule-applied.v1"
