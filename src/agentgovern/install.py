@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentgovern.canonical import sorted_json
+from agentgovern.clock import SystemClock
 from agentgovern.config import load_config
 from agentgovern.errors import AgentgovernError
 from agentgovern.layout import (
@@ -60,6 +61,7 @@ from agentgovern.layout import (
     safe_identifier,
     write_file_atomic,
 )
+from agentgovern.record.sign.keys import generate_key, list_keys
 from agentgovern.redact import redact_text
 
 SCHEMA = "agentgovern.install.v1"
@@ -96,6 +98,8 @@ class Plan:
     writes: tuple[PlannedWrite, ...]
     #: Directories init will create (the store and M0 dirs that do not exist yet).
     new_dirs: tuple[Path, ...]
+    #: True when init will create the installation's ``ledger`` signing key (design ledger §11.2, Q22).
+    creates_ledger_key: bool = False
 
 
 @dataclass(frozen=True)
@@ -380,8 +384,13 @@ def plan_init(
     profile: str,
     posture: str | None = None,
     overrides: Mapping[str, Any],
+    ledger_key: bool = False,
 ) -> Plan:
-    """Build the plan. Reads the project, writes nothing. Config is validated before it is planned."""
+    """Build the plan. Reads the project, writes nothing. Config is validated before it is planned.
+
+    ``ledger_key`` (the ``init`` command sets it, Q22) adds the creation of the ``ledger`` signing key
+    when the store has none; uninstall never removes a key.
+    """
     if profile not in PROFILES:
         raise _fail(
             "config_invalid",
@@ -415,6 +424,7 @@ def plan_init(
         profile,
         tuple(writes),
         tuple(d for d in wanted if not d.exists() and not d.is_symlink()),
+        creates_ledger_key=ledger_key and not list_keys(store, "ledger"),
     )
 
 
@@ -427,6 +437,10 @@ def render_plan(plan: Plan | UninstallPlan) -> str:
         for w in plan.writes:
             lines.append(f"  {w.action} {w.path}")
         lines.append(f"  save prior state under {plan.store / 'install'}")
+        if plan.creates_ledger_key:
+            lines.append(
+                f"  create the ledger signing key under {plan.store / 'secrets'} (0600, never printed)"
+            )
         for w in plan.writes:
             lines += ["", w.diff.rstrip("\n") if w.diff else f"(no changes to {w.path})"]
     else:
@@ -542,6 +556,8 @@ def apply_init(
     write_file_atomic(install_dir / "manifest.json", (sorted_json(manifest, indent=2) + "\n").encode())
     for w in plan.writes:
         write_file_atomic(w.path, w.new_bytes)
+    if plan.creates_ledger_key and not list_keys(plan.store, "ledger"):
+        generate_key(plan.store, "ledger", SystemClock())  # self-attested; uninstall never removes it
     return Result("init", False, True, tuple(w.path for w in plan.writes))
 
 
