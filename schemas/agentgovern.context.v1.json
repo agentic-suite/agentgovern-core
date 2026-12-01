@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "Harness": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/HarnessName"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Harness",
+      "type": "object"
+    },
+    "HarnessName": {
+      "enum": [
+        "claude_code",
+        "codex_cli",
+        "langgraph",
+        "openai_agents",
+        "mcp",
+        "raw"
+      ],
+      "title": "HarnessName",
+      "type": "string"
+    }
+  },
+  "$id": "agentgovern.context.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "agent_id": {
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "harness": {
+      "$ref": "#/$defs/Harness"
+    },
+    "labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Labels",
+      "type": "object"
+    },
+    "parent_run_id": {
+      "anyOf": [
+        {
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Run Id"
+    },
+    "project": {
+      "pattern": "^/",
+      "title": "Project",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "traceparent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Traceparent"
+    }
+  },
+  "required": [
+    "run_id",
+    "session_id",
+    "agent_id",
+    "harness",
+    "project"
+  ],
+  "title": "RunContext",
+  "type": "object"
+}

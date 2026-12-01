@@ -1,0 +1,337 @@
+{
+  "$defs": {
+    "ContextIds": {
+      "additionalProperties": true,
+      "properties": {
+        "break_glass_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Break Glass Id"
+        },
+        "freeze_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Freeze Id"
+        },
+        "stop_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop Id"
+        }
+      },
+      "title": "ContextIds",
+      "type": "object"
+    },
+    "Criticality": {
+      "enum": [
+        "none",
+        "low",
+        "med",
+        "high",
+        "critical"
+      ],
+      "title": "Criticality",
+      "type": "string"
+    },
+    "EnforcedBy": {
+      "enum": [
+        "hook",
+        "proxy",
+        "credentials",
+        "stop",
+        "none",
+        "unknown"
+      ],
+      "title": "EnforcedBy",
+      "type": "string"
+    },
+    "Factor": {
+      "additionalProperties": true,
+      "properties": {
+        "contribution": {
+          "title": "Contribution",
+          "type": "string"
+        },
+        "dimension": {
+          "title": "Dimension",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value"
+        }
+      },
+      "required": [
+        "dimension",
+        "value",
+        "contribution"
+      ],
+      "title": "Factor",
+      "type": "object"
+    },
+    "LedgerRef": {
+      "additionalProperties": true,
+      "properties": {
+        "ledger_id": {
+          "title": "Ledger Id",
+          "type": "string"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ledger_id",
+        "seq"
+      ],
+      "title": "LedgerRef",
+      "type": "object"
+    },
+    "Outcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "ask",
+        "rate_limit",
+        "redact",
+        "stop"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "PolicyRef": {
+      "additionalProperties": true,
+      "properties": {
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "packs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Packs",
+          "type": "array"
+        },
+        "posture": {
+          "title": "Posture",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "hash",
+        "posture"
+      ],
+      "title": "PolicyRef",
+      "type": "object"
+    },
+    "RecordPhase": {
+      "enum": [
+        "pre",
+        "post",
+        "unknown"
+      ],
+      "title": "RecordPhase",
+      "type": "string"
+    },
+    "Redaction": {
+      "additionalProperties": true,
+      "properties": {
+        "class": {
+          "title": "Class",
+          "type": "string"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "location": {
+          "title": "Location",
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "count",
+        "location"
+      ],
+      "title": "Redaction",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.decision.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "ask_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ask Id"
+    },
+    "budget_state": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Budget State",
+      "type": "object"
+    },
+    "context_ids": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContextIds"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "criticality": {
+      "$ref": "#/$defs/Criticality"
+    },
+    "enforced_by": {
+      "$ref": "#/$defs/EnforcedBy",
+      "default": "unknown"
+    },
+    "explanation": {
+      "title": "Explanation",
+      "type": "string"
+    },
+    "factors": {
+      "items": {
+        "$ref": "#/$defs/Factor"
+      },
+      "title": "Factors",
+      "type": "array"
+    },
+    "ledger_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LedgerRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "matched_rule": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Matched Rule"
+    },
+    "outcome": {
+      "$ref": "#/$defs/Outcome"
+    },
+    "permitted_alternatives": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Permitted Alternatives",
+      "type": "array"
+    },
+    "policy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reason_code": {
+      "title": "Reason Code",
+      "type": "string"
+    },
+    "record_phase": {
+      "$ref": "#/$defs/RecordPhase",
+      "default": "unknown"
+    },
+    "redactions": {
+      "items": {
+        "$ref": "#/$defs/Redaction"
+      },
+      "title": "Redactions",
+      "type": "array"
+    },
+    "retry_after": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry After"
+    },
+    "shadow": {
+      "default": false,
+      "title": "Shadow",
+      "type": "boolean"
+    },
+    "suggested_change": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Suggested Change"
+    }
+  },
+  "required": [
+    "outcome",
+    "reason_code",
+    "criticality",
+    "explanation"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

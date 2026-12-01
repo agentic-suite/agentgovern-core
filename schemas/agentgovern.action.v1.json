@@ -1,0 +1,350 @@
+{
+  "$defs": {
+    "ActionName": {
+      "additionalProperties": true,
+      "properties": {
+        "domain": {
+          "pattern": "^[a-z_]+$",
+          "title": "Domain",
+          "type": "string"
+        },
+        "verb": {
+          "pattern": "^[a-z_]+$",
+          "title": "Verb",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "verb"
+      ],
+      "title": "ActionName",
+      "type": "object"
+    },
+    "Harness": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/HarnessName"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Harness",
+      "type": "object"
+    },
+    "HarnessName": {
+      "enum": [
+        "claude_code",
+        "codex_cli",
+        "langgraph",
+        "openai_agents",
+        "mcp",
+        "raw"
+      ],
+      "title": "HarnessName",
+      "type": "string"
+    },
+    "Principal": {
+      "additionalProperties": true,
+      "properties": {
+        "agent_class": {
+          "default": "unknown",
+          "title": "Agent Class",
+          "type": "string"
+        },
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "delegation_chain": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Delegation Chain",
+          "type": "array"
+        },
+        "on_behalf_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Behalf Of"
+        }
+      },
+      "required": [
+        "agent_id"
+      ],
+      "title": "Principal",
+      "type": "object"
+    },
+    "Producer": {
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProducerKind"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "version"
+      ],
+      "title": "Producer",
+      "type": "object"
+    },
+    "ProducerKind": {
+      "enum": [
+        "hook",
+        "sdk",
+        "proxy",
+        "ingest",
+        "import",
+        "event",
+        "runner",
+        "demo"
+      ],
+      "title": "ProducerKind",
+      "type": "string"
+    },
+    "Resource": {
+      "additionalProperties": true,
+      "properties": {
+        "attributes": {
+          "additionalProperties": true,
+          "title": "Attributes",
+          "type": "object"
+        },
+        "data_class": {
+          "default": "unknown",
+          "title": "Data Class",
+          "type": "string"
+        },
+        "environment": {
+          "default": "unknown",
+          "title": "Environment",
+          "type": "string"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Server"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "target"
+      ],
+      "title": "Resource",
+      "type": "object"
+    },
+    "Result": {
+      "additionalProperties": true,
+      "properties": {
+        "content": {
+          "default": null,
+          "title": "Content"
+        },
+        "content_digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Digest"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "Result",
+      "type": "object"
+    },
+    "RunContext": {
+      "additionalProperties": true,
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "object"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Run Id"
+        },
+        "project": {
+          "pattern": "^/",
+          "title": "Project",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "traceparent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceparent"
+        }
+      },
+      "required": [
+        "run_id",
+        "session_id",
+        "agent_id",
+        "harness",
+        "project"
+      ],
+      "title": "RunContext",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.action.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/ActionName"
+    },
+    "args_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Args Digest",
+      "type": "string"
+    },
+    "arguments": {
+      "additionalProperties": true,
+      "title": "Arguments",
+      "type": "object"
+    },
+    "ctx": {
+      "$ref": "#/$defs/RunContext"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "principal": {
+      "$ref": "#/$defs/Principal"
+    },
+    "producer": {
+      "$ref": "#/$defs/Producer"
+    },
+    "resource": {
+      "$ref": "#/$defs/Resource"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Result"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "id",
+    "principal",
+    "action",
+    "resource",
+    "arguments",
+    "args_digest",
+    "ctx",
+    "producer"
+  ],
+  "title": "Action",
+  "type": "object"
+}
