@@ -7,8 +7,11 @@ Exit codes are tier 0 (PRD 16 §3): additive only, never renumbered. The docs ta
 from __future__ import annotations
 
 import enum
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+from agentgovern.redact import redact_text
 
 
 class ExitCode(enum.IntEnum):
@@ -187,4 +190,234 @@ def exit_code_doc() -> str:
     lines += ["", "## Outcome to exit code, per capability", ""]
     lines += ["| Capability | Outcome | Exit |", "|---|---|---|"]
     lines += [f"| {r.capability} | {r.outcome} | {r.code.value} `{r.code.name}` |" for r in CAPABILITY_TABLE]
+    return "\n".join(lines) + "\n"
+
+
+class Stage(enum.Enum):
+    """The stage that owns a reason code (PRD 19 §4)."""
+
+    DECIDE = "decide"
+    APPROVE = "approve"
+    CREDENTIALS = "credentials"
+    STOP = "stop"
+    RECORD = "record"
+    SETUP = "setup"
+    CLI = "cli"
+
+
+@dataclass(frozen=True)
+class ReasonCode:
+    """One registered reason code. ``exit`` is None when the outcome decides the exit code."""
+
+    code: str
+    stage: Stage
+    exit: ExitCode | None
+    summary: str
+
+
+def _register(stage: Stage, rows: str) -> list[ReasonCode]:
+    """Rows are ``code | EXIT or - | summary``, one per line."""
+    out: list[ReasonCode] = []
+    for line in rows.strip().splitlines():
+        code, exit_name, summary = (part.strip() for part in line.split("|", 2))
+        out.append(ReasonCode(code, stage, None if exit_name == "-" else ExitCode[exit_name], summary))
+    return out
+
+
+_DECIDE = """
+policy_match | - | A policy rule matched; the rule decides the outcome
+default_deny | DENIED | No rule allowed the action, so the default deny applied
+unknown_action | DENIED | The action is not in the canonical vocabulary
+irreversible_action | - | The action cannot be undone; the policy class decides the outcome
+human_gate_required | - | A human must confirm before the action may run
+budget_exhausted | DENIED | The spend or call budget is used up
+rate_limited | RATE_LIMITED | The action was rate limited
+secret_detected | - | A secret was found in the action; it is redacted or denied by policy
+agent_probation | - | The agent is on probation; stricter rules apply
+freeze_active | DENIED | A freeze is active for this scope
+engine_unavailable | FAIL_CLOSED | The decision engine could not be reached
+policy_unavailable | FAIL_CLOSED | No valid policy could be loaded
+evaluation_timeout | FAIL_CLOSED | Policy evaluation took too long
+session_store_unavailable | FAIL_CLOSED | The session store could not be read or written
+rego_backend_unavailable | FAIL_CLOSED | The Rego backend is not available (reserved, D-36)
+manifest_scope_exceeded | DENIED | The action is outside the scope the manifest declares
+lock_drift | DENIED | The supply-chain lock no longer matches what is installed
+egress_denied | DENIED | Outbound traffic to this destination is not allowed
+policy_unsigned | FAIL_CLOSED | The policy is not signed and signing is required
+canary_touched | DENIED | The action touched a canary
+fleet_budget_exhausted | DENIED | The fleet-wide budget is used up
+safe_variant_applied | - | A safer variant of the action was applied
+"""
+
+_APPROVE = """
+human_approval_required | PENDING | A human must approve before the action may run
+human_approval_timeout | DENIED | No approval arrived in time; timeout is deny
+allow_approved | OK | A human approved the exact action
+deny_denied | DENIED | A human denied the request
+deny_request_unknown | DENIED | The approval request does not exist
+deny_request_pending | DENIED | The approval request is still pending
+deny_action_identity_mismatch | DENIED | The approved action differs from the action attempted
+flood_throttled | DENIED | Too many approval requests; the flood was throttled
+request_not_decisionable | DENIED | The request is in a state that cannot be decided
+stale_reconfirm_required | PENDING | The request is stale and needs confirming again
+insufficient_provenance | DENIED | The approval lacks the provenance the policy requires
+self_review | DENIED | An approver may not approve their own request
+off_roster | DENIED | The approver is not on the roster
+bad_signature | INTEGRITY | The approval signature did not verify
+used_claim | DENIED | The approval claim was already used
+revoked_claim | DENIED | The approval claim was revoked
+late | DENIED | The approval arrived after the request expired
+"""
+
+_CREDENTIALS = """
+unknown_principal | DENIED | The principal is not known
+session_revoked | DENIED | The session was revoked
+reference_invalid | USAGE | The credential reference is malformed
+binding_not_allowed | DENIED | The credential may not be bound to this action
+step_up_denied | DENIED | The step-up confirmation was denied
+backend_unavailable | FAIL_CLOSED | The credential backend is locked or absent
+backend_ambiguous | FAIL_CLOSED | More than one credential backend matched
+audience_mismatch | DENIED | The credential audience does not match the target
+replay | DENIED | The credential request was replayed
+"""
+
+_STOP = """
+stop_store_unavailable | FAIL_CLOSED | The stop store could not be read or written
+adapter_failed | FAIL_CLOSED | A stop adapter failed
+lineage_gap | INCOMPLETE | The process lineage has a gap
+lineage_conflict | INTEGRITY | The process lineage is contradictory
+head_mismatch | INTEGRITY | The recorded chain head does not match
+pause_expired | - | A pause ran out
+tamper_store | INTEGRITY | The stop store was tampered with
+tamper_hooks | INTEGRITY | The installed hooks were tampered with
+tamper_lineage | INTEGRITY | The lineage record was tampered with
+tamper_policy | INTEGRITY | The policy was tampered with
+kernel_kill | - | The stop escalated to a kernel kill
+stuck_loop | - | The agent was stopped for a stuck loop
+"""
+
+_RECORD = """
+audit_sink_error | FAIL_CLOSED | An audit sink rejected a write
+chain_broken | INTEGRITY | The hash chain does not verify
+store_full | FAIL_CLOSED | The record store is full
+redaction_self_test_failed | FAIL_CLOSED | The redaction self-test failed, so egress is blocked
+"""
+
+_SETUP = """
+config_invalid | USAGE | The config could not be parsed or has a wrong type
+config_unknown_key | USAGE | The config has a key agentgovern does not know
+config_ambiguous | USAGE | Two config sources disagree
+config_secret_literal | USAGE | A config value looks like a secret; use a reference
+store_mode_loose | FAIL_CLOSED | A store file or directory has loose permissions
+store_unwritable | FAIL_CLOSED | The store cannot be written
+store_ambiguous | FAIL_CLOSED | More than one store location matched
+socket_peer_rejected | FAIL_CLOSED | The socket peer is not the owning user
+socket_frame_too_large | FAIL_CLOSED | A socket frame exceeded the size limit
+socket_protocol_error | FAIL_CLOSED | A socket frame was malformed or had an unknown version
+clock_skew | FAIL_CLOSED | The clock moved backwards or jumped
+extra_missing | USAGE | An optional extra is not installed
+unknown_harness | USAGE | The harness name is not known
+identifier_invalid | USAGE | An identifier is malformed
+init_conflict | USAGE | init found existing files it will not overwrite
+uninstall_nothing_to_restore | USAGE | uninstall found nothing to restore
+"""
+
+_CLI = """
+command_not_available | USAGE | The command is registered but not built in this release
+confirmation_required | FAIL_CLOSED | A required confirmation could not be given (no TTY or no --yes)
+internal_error | INTERNAL | An unexpected error in agentgovern itself
+"""
+
+#: The one registry of reason codes (PRD 19 §4); docs are generated from it.
+REASON_CODES: dict[str, ReasonCode] = {
+    rc.code: rc
+    for stage, rows in (
+        (Stage.DECIDE, _DECIDE),
+        (Stage.APPROVE, _APPROVE),
+        (Stage.CREDENTIALS, _CREDENTIALS),
+        (Stage.STOP, _STOP),
+        (Stage.RECORD, _RECORD),
+        (Stage.SETUP, _SETUP),
+        (Stage.CLI, _CLI),
+    )
+    for rc in _register(stage, rows)
+}
+
+
+def reason(code: str) -> ReasonCode:
+    """Look up a registered reason code; an unregistered one is a bug."""
+    try:
+        return REASON_CODES[code]
+    except KeyError:
+        raise KeyError(f"unregistered reason code {code!r}") from None
+
+
+def _sentence(part: str) -> str:
+    text = redact_text(part).strip()
+    if not text:
+        raise ValueError(
+            "an error message needs three sentences: what happened, what is true now, what to do"
+        )
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+class AgentgovernError(Exception):
+    """An error with a registered reason and a three-sentence message (X-9).
+
+    Every user-visible string passes through the redactor, so no secret reaches output.
+    """
+
+    def __init__(  # noqa: PLR0913 - the constructor enforces the three-sentence rule (X-9)
+        self,
+        reason_code: str,
+        *,
+        what: str,
+        now: str,
+        next_step: str,
+        hint: str | None = None,
+        code: ExitCode | None = None,
+    ) -> None:
+        info = reason(reason_code)
+        resolved = code if code is not None else info.exit
+        if resolved is None:
+            raise ValueError(f"reason {reason_code!r} needs an explicit exit code")
+        self.reason = reason_code
+        self.code = resolved
+        self.message = " ".join(_sentence(p) for p in (what, now, next_step))
+        self.hint = redact_text(hint) if hint else None
+        super().__init__(self.message)
+
+
+def envelope(err: AgentgovernError) -> str:
+    """The JSON error envelope printed on stderr with ``--json`` (design/base.md §6.3)."""
+    return json.dumps(
+        {
+            "error": {
+                "code": int(err.code),
+                "name": err.code.name,
+                "reason": err.reason,
+                "message": err.message,
+                "hint": err.hint,
+                "docs": f"docs/reference/reason-codes.md#{err.reason}",
+            }
+        }
+    )
+
+
+def reason_code_doc() -> str:
+    """``docs/reference/reason-codes.md``, generated from the registry."""
+    lines = [
+        "# Reason codes",
+        "",
+        "> Generated from `agentgovern.errors` by `make generate`. Do not edit by hand.",
+        "",
+        "Codes are stable snake_case names, safe to alert on (PRD 19 §4). Codes are added, never renamed.",
+        'An exit of "by outcome" means the decision decides the exit code.',
+    ]
+    for stage in Stage:
+        lines += ["", f"## {stage.value.capitalize()}", "", "| Code | Exit | Meaning |", "|---|---|---|"]
+        for rc in REASON_CODES.values():
+            if rc.stage is stage:
+                exit_text = "by outcome" if rc.exit is None else f"{rc.exit.value} `{rc.exit.name}`"
+                lines.append(f'| <a id="{rc.code}"></a>`{rc.code}` | {exit_text} | {rc.summary} |')
     return "\n".join(lines) + "\n"

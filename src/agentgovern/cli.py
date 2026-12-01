@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from agentgovern._version import OTEL_GENAI_SEMCONV, __version__
-from agentgovern.errors import ExitCode, exit_code_doc
+from agentgovern.errors import ExitCode, exit_code_doc, reason, reason_code_doc
 
 #: Command groups, in the order of PRD 19 §1.
 GROUPS: tuple[str, ...] = (
@@ -350,7 +350,7 @@ def _not_built(cmd: Command) -> int:
         "See docs/prd/09-roadmap.md for the release that ships it.",
         file=sys.stderr,
     )
-    return ExitCode.USAGE
+    return reason("command_not_available").exit or ExitCode.USAGE
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -473,6 +473,7 @@ def generated_assets() -> dict[str, str]:
         "share/completions/agentgovern.fish": completion("fish"),
         "share/man/man1/agentgovern.1": manpage(),
         "docs/reference/exit-codes.md": exit_code_doc(),
+        "docs/reference/reason-codes.md": reason_code_doc(),
     }
 
 
