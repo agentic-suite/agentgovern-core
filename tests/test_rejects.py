@@ -18,6 +18,7 @@ from agentgovern.record.events import registry
 from agentgovern.record.ledger.chain import verify_chain
 from agentgovern.record.ledger.sink import MemorySink
 from agentgovern.record.ledger.writer import Ledger
+from agentgovern.redact import DEFAULT
 from tests.canary import CANARIES
 
 pytestmark = pytest.mark.req("RE-9")
@@ -297,3 +298,38 @@ def test_only_the_rejects_module_names_the_rejects_directory() -> None:
         if p.name not in allowed and re.search(r"""["']rejects["']""", p.read_text())
     ]
     assert offenders == []
+
+
+# ---------------------------------------------------------------- M1-CR-VER-03
+
+STRADDLE_CLASSES = (
+    "aws-access-key",
+    "aws-secret-key",
+    "github-token",
+    "openai-key",
+    "jwt",
+    "private-key",
+    "bearer-token",
+    "connection-string",
+    "credential",
+    "email",
+    "credit-card",
+)
+
+
+@pytest.mark.parametrize("cls", STRADDLE_CLASSES)
+def test_a_secret_straddling_the_cut_never_shows(store: Path, tmp_path: Path, cls: str) -> None:
+    canary = next(c for c in CANARIES if c.cls == cls)
+    rs = rejects.RejectsStore(store, _guard())
+    whole = r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]"
+    with _ledger(tmp_path) as ledger:
+        for inside in range(1, len(canary.text)):  # every position of the cut inside the secret's text
+            pad = "." * (rejects.PREVIEW_CHARS - inside - 1) + " "
+            entry = rs.put(ledger, (pad + canary.text + " tail" * 50).encode(), source="s", reason="r")
+            shown = rs.preview(entry.id).split("\n[")[0]
+            for start in range(len(canary.marker) - 5):
+                assert canary.marker[start : start + 6] not in shown, inside
+            # a placeholder is shown whole or not at all
+            full = DEFAULT.text(pad + canary.text + " tail" * 50).value
+            assert full.startswith(shown), inside
+            assert not any(m.start() < len(shown) < m.end() for m in re.finditer(whole, full)), inside

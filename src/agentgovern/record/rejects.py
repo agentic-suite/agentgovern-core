@@ -47,6 +47,21 @@ DEFAULT_MAX_ENTRIES = 1000
 PREVIEW_CHARS = 2048
 
 _ULID = re.compile(ULID_PATTERN)
+#: The redactor's placeholder shape (``agentgovern.redact``), so a preview never ends inside one.
+_PLACEHOLDER = re.compile(r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]")
+
+
+def _clip(redacted: str) -> str:
+    """Clip already-redacted text to ``PREVIEW_CHARS``; the cut moves back to before a placeholder."""
+    if len(redacted) <= PREVIEW_CHARS:
+        return redacted
+    cut = PREVIEW_CHARS
+    for found in _PLACEHOLDER.finditer(redacted):
+        if found.start() >= cut:
+            break
+        if found.end() > cut:
+            cut = found.start()
+    return f"{redacted[:cut]}\n[{len(redacted) - cut} more characters not shown]"
 
 
 @dataclass(frozen=True)
@@ -189,14 +204,12 @@ class RejectsStore:
             raise _unreadable(self.directory / f"{entry.id}.bin", type(exc).__name__) from exc
 
     def preview(self, reject_id: str) -> str:
-        """The first ``PREVIEW_CHARS`` characters, decoded leniently and redacted. Never unredacted."""
+        """The first ``PREVIEW_CHARS`` characters, decoded leniently and redacted. Never unredacted.
+
+        The whole text is redacted before it is clipped, so a secret across the cut is matched whole.
+        """
         data = self._bytes(self.get(reject_id))
-        text = data.decode("utf-8", errors="replace")
-        clipped = text[:PREVIEW_CHARS]
-        shown = DEFAULT.text(clipped).value
-        return shown + (
-            f"\n[{len(text) - PREVIEW_CHARS} more characters not shown]" if len(text) > PREVIEW_CHARS else ""
-        )
+        return _clip(DEFAULT.text(data.decode("utf-8", errors="replace")).value)
 
     # ------------------------------------------------------------------ writing
 
