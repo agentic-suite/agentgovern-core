@@ -94,10 +94,10 @@ def _snapshot(root: Path) -> dict[Path, object]:
     """
     out: dict[Path, object] = {}
     for p in sorted(root.rglob("*")):
-        if not p.is_file():
+        if not p.is_file() or p.name.endswith(("-wal", "-shm")):
             continue
         if p.suffix == ".db":
-            con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+            con = sqlite3.connect(f"file:{p}?mode=ro&immutable=1", uri=True)  # writes no -wal/-shm
             try:
                 tables = [
                     r[0]
