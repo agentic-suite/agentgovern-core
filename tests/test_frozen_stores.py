@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -85,17 +86,39 @@ def test_both_sinks_hold_the_same_records(version: str, tmp_path: Path) -> None:
     assert verify_chain(seen[0]).intact
 
 
+def _snapshot(root: Path) -> dict[Path, object]:
+    """File bytes, except a SQLite database, which is compared by content.
+
+    The SQLite file format leaves room for library-version differences (page layout, header
+    fields), so two builds of the same rows can differ in bytes. JSON Lines must be byte-identical.
+    """
+    out: dict[Path, object] = {}
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        if p.suffix == ".db":
+            con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+            try:
+                tables = [
+                    r[0]
+                    for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+                ]
+                out[p.relative_to(root)] = {
+                    t: con.execute(f'SELECT * FROM "{t}" ORDER BY 1').fetchall()  # noqa: S608 - names from sqlite_master
+                    for t in tables
+                }
+            finally:
+                con.close()
+        else:
+            out[p.relative_to(root)] = p.read_bytes()
+    return out
+
+
 @pytest.mark.parametrize("version", VERSIONS)
 def test_regenerating_a_frozen_store_is_byte_identical(version: str, tmp_path: Path) -> None:
     generate.write_store(version, tmp_path / version)
-    fresh = {
-        p.relative_to(tmp_path / version): p.read_bytes()
-        for p in (tmp_path / version).rglob("*")
-        if p.is_file()
-    }
-    frozen_root = generate.FROZEN_DIR / version
-    committed = {p.relative_to(frozen_root): p.read_bytes() for p in frozen_root.rglob("*") if p.is_file()}
-    assert fresh == committed
+    fresh = _snapshot(tmp_path / version)
+    assert fresh == _snapshot(generate.FROZEN_DIR / version)
     assert fresh  # something was compared
 
 

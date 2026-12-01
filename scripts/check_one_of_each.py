@@ -227,7 +227,11 @@ def _imports_ed25519(node: ast.AST) -> bool:
 def _check_crypto(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
     """``ed25519`` only under record/sign/."""
     for node in ast.walk(tree):
-        if not rel.startswith(SIGN_DIR) and _imports_ed25519(node):
+        if (
+            isinstance(node, (ast.Import, ast.ImportFrom))
+            and not rel.startswith(SIGN_DIR)
+            and _imports_ed25519(node)
+        ):
             yield node.lineno, f"ed25519 imported outside {SIGN_DIR}"
 
 
