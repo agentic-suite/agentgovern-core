@@ -12,7 +12,7 @@ from agentgovern import cli
 from agentgovern.cli import main
 from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.config import Config
-from agentgovern.errors import ExitCode
+from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.record import rejects
 from agentgovern.record.ledger.chain import verify_chain
 from agentgovern.record.ledger.writer import open_ledger
@@ -195,8 +195,9 @@ def test_clear_with_yes_removes_entries_and_chains_them(
     assert main(argv) == ExitCode.OK
     assert json.loads(capsys.readouterr().out)["cleared"] == 2
     assert list((home / "rejects").iterdir()) == []
-    tail = [json.loads(line)["payload"] for line in _lines(home)[-2:]]
-    assert {t["reject_id"] for t in tail} == {a, b}
+    tail = json.loads(_lines(home)[-1])["payload"]
+    assert (tail["action"], tail["count"], tail["reason"], len(tail["digests"])) == ("clear", 2, "tidy", 2)
+    assert a != b
     assert verify_chain(_lines(home)).intact
 
 
@@ -221,3 +222,96 @@ def test_clear_of_an_empty_store_is_a_no_op(home: Path, capsys: pytest.CaptureFi
     assert main(["rejects", "clear", "--reason", "x", "--yes", "--home", str(home)]) == ExitCode.OK
     assert "nothing" in capsys.readouterr().out
     assert _lines(home) == before
+
+
+# ---------------------------------------------------------------- M1-CR-VER-14 / 08
+
+
+def test_requeue_dry_run_honours_json(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rid = _put(home)
+    argv = ["rejects", "requeue", rid, "--dry-run", "--json", "--home", str(home)]
+    before = _lines(home)
+    assert main(argv) == ExitCode.OK
+    out = json.loads(capsys.readouterr().out)
+    assert (out["id"], out["dry_run"], out["would_requeue"], out["seq"]) == (rid, True, True, None)
+    assert _lines(home) == before
+    assert main(["rejects", "requeue", rid, "--home", str(home)]) == ExitCode.OK
+    capsys.readouterr()
+    assert main(argv) == ExitCode.OK
+    out = json.loads(capsys.readouterr().out)
+    assert out["would_requeue"] is False
+    assert isinstance(out["seq"], int)
+
+
+@pytest.mark.parametrize("dry", [["--dry-run"], []], ids=["dry-run", "real"])
+def test_requeue_of_a_dropped_entry_is_refused(
+    home: Path, capsys: pytest.CaptureFixture[str], dry: list[str]
+) -> None:
+    with open_ledger(home, Config(), guard=_guard()) as ledger:
+        rs = rejects.RejectsStore(home, _guard(), max_bytes=1)
+        rid = rs.put(ledger, b"too big", source="hook", reason="r").id
+    argv = ["rejects", "requeue", rid, *dry, "--json", "--home", str(home)]
+    assert main(argv) == ExitCode.USAGE
+    got = capsys.readouterr()
+    assert got.out == ""
+    assert json.loads(got.err)["error"]["reason"] == "reject_not_found"
+
+
+@pytest.mark.parametrize(
+    "reason", [[], ["--reason", ""], ["--reason", "  \t\n "]], ids=["none", "empty", "blank"]
+)
+def test_clear_refuses_a_missing_or_blank_reason_with_the_envelope(
+    home: Path, capsys: pytest.CaptureFixture[str], reason: list[str]
+) -> None:
+    _put(home)
+    before = _lines(home)
+    assert main(["rejects", "clear", *reason, "--yes", "--json", "--home", str(home)]) == ExitCode.USAGE
+    assert json.loads(capsys.readouterr().err)["error"]["reason"] == "reason_required"
+    assert _lines(home) == before
+
+
+def test_clear_dry_run_honours_json(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(home)
+    argv = ["rejects", "clear", "--reason", "x", "--dry-run", "--json", "--home", str(home)]
+    assert main(argv) == ExitCode.OK
+    out = json.loads(capsys.readouterr().out)
+    assert (out["dry_run"], out["would_clear"]) == (True, 1)
+
+
+def test_clear_counts_only_while_holding_the_lock(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(home)
+    asked: list[str] = []
+    refused: list[str] = []
+
+    def confirm(question: str) -> bool:
+        asked.append(question)
+        try:
+            _put(home)  # nobody can add a reject while the question is open
+        except AgentgovernError as err:
+            refused.append(err.reason)
+        return True
+
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli, "_confirm", confirm)
+    assert main(["rejects", "clear", "--reason", "x", "--home", str(home)]) == ExitCode.OK
+    assert asked == ["Delete 1 rejected input(s) for good?"]
+    assert refused == ["ledger_locked"]
+
+
+def test_a_bad_entry_is_reported_and_the_rest_still_work(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad, good = _put(home), _put(home)
+    (home / "rejects" / f"{bad}.json").write_text('{"size": 1e999}')
+    assert main(["rejects", "list", "--home", str(home), "--json"]) == ExitCode.OK
+    out = json.loads(capsys.readouterr().out)
+    assert [e["id"] for e in out["entries"]] == [good]
+    assert [p["file"] for p in out["problems"]] == [f"{bad}.json"]
+    assert main(["rejects", "list", "--home", str(home), "--plain"]) == ExitCode.OK
+    got = capsys.readouterr()
+    assert got.out.split() == [good]
+    assert f"{bad}.json" in got.err
+    assert main(["rejects", "clear", "--reason", "x", "--yes", "--home", str(home)]) == ExitCode.OK
+    got = capsys.readouterr()
+    assert "cleared 1 " in got.out
+    assert f"{bad}.json" in got.err

@@ -44,9 +44,28 @@ STORE_ACCESS = "agentgovern.store-access.v1"
 #: Defaults (design §9, Proposed). Config keys are not added in M1; callers may pass their own.
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 1000
+DEFAULT_MAX_STUBS = 1000
 PREVIEW_CHARS = 2048
+#: A clear of more entries is split, so one record stays well under the ledger's record size.
+CLEAR_DIGESTS_PER_RECORD = 500
 
 _ULID = re.compile(ULID_PATTERN)
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+#: The redactor's placeholder shape (``agentgovern.redact``), so a preview never ends inside one.
+_PLACEHOLDER = re.compile(r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]")
+
+
+def _clip(redacted: str) -> str:
+    """Clip already-redacted text to ``PREVIEW_CHARS``; the cut moves back to before a placeholder."""
+    if len(redacted) <= PREVIEW_CHARS:
+        return redacted
+    cut = PREVIEW_CHARS
+    for found in _PLACEHOLDER.finditer(redacted):
+        if found.start() >= cut:
+            break
+        if found.end() > cut:
+            cut = found.start()
+    return f"{redacted[:cut]}\n[{len(redacted) - cut} more characters not shown]"
 
 
 @dataclass(frozen=True)
@@ -88,10 +107,22 @@ class Requeued:
 
 
 def is_exportable(store: Path, path: Path) -> bool:
-    """False for anything under ``rejects/``. Every export and evidence path asks this first (RE-9)."""
-    root = Path(os.path.normpath(store / REJECTS_DIR))
-    target = Path(os.path.normpath(path))
-    return target != root and root not in target.parents
+    """False for anything under ``rejects/``. Every export and evidence path asks this first (RE-9).
+
+    Both sides are resolved (symbolic links, ``..``, relative paths). Names alone do not settle it: on a
+    case-insensitive disk two spellings are one directory, and a hard link has another name altogether,
+    so what exists is also compared by identity.
+    """
+    root = Path(os.path.realpath(store / REJECTS_DIR))
+    target = Path(os.path.realpath(path))
+    chain = (target, *target.parents)
+    if root in chain:
+        return False
+    if not root.is_dir():
+        return True
+    if any(p.exists() and os.path.samefile(p, root) for p in chain):
+        return False
+    return not (target.is_file() and any(os.path.samefile(target, held) for held in root.iterdir()))
 
 
 def _bytes_digest(data: bytes) -> str:
@@ -117,33 +148,78 @@ def _unreadable(path: Path, why: str) -> AgentgovernError:
     )
 
 
-def _entry_from(path: Path) -> Entry:
+class _BadEntryError(Exception):
+    """Why one metadata file cannot be used."""
+
+
+def _count(value: object) -> int:
+    """A non-negative integer, and nothing that merely converts to one (``1e999``, ``true``, ``"3"``)."""
+    if type(value) is not int or value < 0:
+        raise _BadEntryError("a number is out of range or not an integer")
+    return value
+
+
+def _load(path: Path) -> Entry:
+    """The entry in ``path``. The id is the filename's; the body must say the same or it is refused.
+
+    No path is ever built from what the body says.
+    """
     try:
+        if path.is_symlink() or not path.is_file():
+            raise _BadEntryError("not a regular file")
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw["id"] != path.stem:
+            raise _BadEntryError("its id does not match its filename")
+        if not _DIGEST.fullmatch(str(raw["digest"])):  # it is copied into the ledger by clear
+            raise _BadEntryError("its digest is not a digest")
         return Entry(
-            id=str(raw["id"]),
+            id=path.stem,
             received_at=str(raw["received_at"]),
             source=str(raw["source"]),
-            size=int(raw["size"]),
+            size=_count(raw["size"]),
             digest=str(raw["digest"]),
             reason=str(raw["reason"]),
             dropped=bool(raw.get("dropped", False)),
-            requeued_seq=None if raw.get("requeued_seq") is None else int(raw["requeued_seq"]),
+            requeued_seq=None if raw.get("requeued_seq") is None else _count(raw["requeued_seq"]),
         )
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise _unreadable(path, type(exc).__name__) from exc
+    except _BadEntryError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, RecursionError) as exc:
+        raise _BadEntryError(type(exc).__name__) from exc
 
 
 def _metadata(entry: Entry) -> bytes:
     return sorted_json(entry.as_dict() | {"requeued_seq": entry.requeued_seq}).encode("utf-8")
 
 
-class RejectsStore:
-    """The rejects directory of one store. The bounds count entries that still hold bytes.
+@dataclass(frozen=True)
+class Problem:
+    """A metadata file that cannot be used. It is reported and left where it is."""
 
-    Eviction, not refusal: when a new input would exceed a bound, the oldest entries lose their bytes (a
-    ``{dropped: true}`` stub stays, and a ``store-access`` record ``evicted`` is chained first). An input
-    larger than ``max_bytes`` by itself is recorded as a stub only.
+    name: str
+    why: str
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What one pass over the directory found: usable entries (oldest first), problems and orphans.
+
+    An orphan is a ``.bin`` that no entry holds: no metadata beside it, or metadata that says dropped.
+    """
+
+    entries: tuple[Entry, ...] = ()
+    problems: tuple[Problem, ...] = ()
+    orphans: tuple[Path, ...] = ()
+
+
+class RejectsStore:
+    """The rejects directory of one store, bounded in live bytes, live entries and stubs.
+
+    Eviction, not refusal: when a new input would exceed a live bound, the oldest entries lose their bytes
+    (a ``{dropped: true}`` stub stays). An input larger than ``max_bytes`` by itself is recorded as a stub
+    only. Past ``max_stubs`` the oldest stubs are removed, so the directory never holds more than
+    ``max_entries + max_stubs`` entries. Evictions, prunings and orphan removals are ``store-access``
+    records, chained before anything on disk changes.
     """
 
     def __init__(
@@ -153,11 +229,13 @@ class RejectsStore:
         *,
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_entries: int = DEFAULT_MAX_ENTRIES,
+        max_stubs: int = DEFAULT_MAX_STUBS,
     ) -> None:
         self._store = store
         self._guard = guard
         self._max_bytes = max_bytes
         self._max_entries = max_entries
+        self._max_stubs = max_stubs
 
     @property
     def directory(self) -> Path:
@@ -165,20 +243,38 @@ class RejectsStore:
 
     # ------------------------------------------------------------------ reading
 
-    def entries(self) -> list[Entry]:
-        """Every entry, oldest first (ULID order). A corrupt metadata file is ``store_unreadable``."""
+    def scan(self) -> Scan:
+        """Read every entry. One bad file is a :class:`Problem`, never a failure of the whole store."""
         if not self.directory.is_dir():
-            return []
-        paths = sorted(p for p in self.directory.glob("*.json") if _ULID.fullmatch(p.stem))
-        return [_entry_from(p) for p in paths]
+            return Scan()
+        entries: list[Entry] = []
+        problems: list[Problem] = []
+        for path in sorted(self.directory.glob("*.json")):
+            if not _ULID.fullmatch(path.stem):
+                continue
+            try:
+                entries.append(_load(path))
+            except _BadEntryError as exc:
+                problems.append(Problem(path.name, str(exc)))
+        dropped = {e.id for e in entries if e.dropped}
+        held = (p for p in sorted(self.directory.glob("*.bin")) if _ULID.fullmatch(p.stem) and not p.is_dir())
+        orphans = tuple(p for p in held if p.stem in dropped or not p.with_suffix(".json").exists())
+        return Scan(tuple(entries), tuple(problems), orphans)
+
+    def entries(self) -> list[Entry]:
+        """Every usable entry, oldest first (ULID order)."""
+        return list(self.scan().entries)
 
     def get(self, reject_id: str) -> Entry:
         if not _ULID.fullmatch(reject_id):
             raise _not_found(f"{reject_id!r} is not a rejects id.")
         path = self.directory / f"{reject_id}.json"
-        if not path.is_file():
+        if not path.exists():
             raise _not_found(f"There is no rejects entry {reject_id}.")
-        return _entry_from(path)
+        try:
+            return _load(path)
+        except _BadEntryError as exc:
+            raise _unreadable(path, str(exc)) from exc
 
     def _bytes(self, entry: Entry) -> bytes:
         if entry.dropped:
@@ -189,24 +285,26 @@ class RejectsStore:
             raise _unreadable(self.directory / f"{entry.id}.bin", type(exc).__name__) from exc
 
     def preview(self, reject_id: str) -> str:
-        """The first ``PREVIEW_CHARS`` characters, decoded leniently and redacted. Never unredacted."""
+        """The first ``PREVIEW_CHARS`` characters, decoded leniently and redacted. Never unredacted.
+
+        The whole text is redacted before it is clipped, so a secret across the cut is matched whole.
+        """
         data = self._bytes(self.get(reject_id))
-        text = data.decode("utf-8", errors="replace")
-        clipped = text[:PREVIEW_CHARS]
-        shown = DEFAULT.text(clipped).value
-        return shown + (
-            f"\n[{len(text) - PREVIEW_CHARS} more characters not shown]" if len(text) > PREVIEW_CHARS else ""
-        )
+        return _clip(DEFAULT.text(data.decode("utf-8", errors="replace")).value)
 
     # ------------------------------------------------------------------ writing
 
     def put(self, ledger: Ledger, data: bytes, *, source: str, reason: str) -> Entry:
-        """Store ``data`` and chain a ``hook-error`` record; the files are removed if the append fails."""
+        """Chain a ``hook-error`` record, then publish the files.
+
+        The record comes first so that no crash can leave a reject the ledger does not know of. A crash or
+        a write failure after it leaves a record whose files are missing or partial, which is the safe
+        side: the evidence stands, and an orphan ``.bin`` is removed by the next put.
+        """
         layout.ensure_dir(self._store, REJECTS_DIR)
         size = len(data)
         keep = size <= self._max_bytes
-        if keep:
-            self._make_room(ledger, size)
+        self._make_room(ledger, size=size, keep=keep)
         now = self._guard.now()
         entry = Entry(
             id=new_ulid(int(now.timestamp() * 1000)),
@@ -217,34 +315,58 @@ class RejectsStore:
             reason=DEFAULT.text(reason).value,
             dropped=not keep,
         )
+        ledger.append(
+            HOOK_ERROR,
+            {"reject_id": entry.id, "size": size, "digest": entry.digest, "reason": entry.reason},
+        )
         bin_path = self.directory / f"{entry.id}.bin"
         meta_path = self.directory / f"{entry.id}.json"
         try:
             if keep:
                 layout.create_file(bin_path, data)
-            layout.create_file(meta_path, _metadata(entry))
-            ledger.append(
-                HOOK_ERROR,
-                {"reject_id": entry.id, "size": size, "digest": entry.digest, "reason": entry.reason},
-            )
+            # the metadata is published last and atomically: an entry is listed only when it is whole
+            layout.write_file_atomic(meta_path, _metadata(entry))
         except BaseException:
             bin_path.unlink(missing_ok=True)
             meta_path.unlink(missing_ok=True)
             raise
         return entry
 
-    def _make_room(self, ledger: Ledger, incoming: int) -> None:
-        live = [e for e in self.entries() if not e.dropped]
+    def _make_room(self, ledger: Ledger, *, size: int, keep: bool) -> None:
+        """Evict, prune and sweep orphans so that the incoming entry fits every bound."""
+        from agentgovern.record.ledger.writer import NewRecord  # noqa: PLC0415
+
+        found = self.scan()
+        live = [e for e in found.entries if not e.dropped]
         held = sum(e.size for e in live)
-        while live and (len(live) + 1 > self._max_entries or held + incoming > self._max_bytes):
+        evicted: list[Entry] = []
+        while keep and live and (len(live) + 1 > self._max_entries or held + size > self._max_bytes):
             oldest = live.pop(0)
             held -= oldest.size
-            # chain the eviction first: a crash after it leaves bytes the next put evicts, never a silent drop
-            ledger.append(STORE_ACCESS, {"reject_id": oldest.id, "action": "evicted"})
-            layout.write_file_atomic(
-                self.directory / f"{oldest.id}.json", _metadata(replace(oldest, dropped=True))
-            )
-            (self.directory / f"{oldest.id}.bin").unlink(missing_ok=True)
+            evicted.append(oldest)
+        stubs = sorted([e for e in found.entries if e.dropped] + evicted, key=lambda e: e.id)
+        pruned = stubs[: max(len(stubs) + (not keep) - self._max_stubs, 0)]
+        actions = (
+            [(e.id, "evicted") for e in evicted]
+            + [(e.id, "pruned") for e in pruned]
+            + [(path.stem, "orphan-removed") for path in found.orphans]
+        )
+        if not actions:
+            return
+        # chained first: a crash after this leaves work the next put redoes, never a silent removal
+        ledger.append_batch(
+            [NewRecord(STORE_ACCESS, {"reject_id": rid, "action": action}) for rid, action in actions]
+        )
+        gone = {e.id for e in pruned}
+        for e in evicted:
+            if e.id not in gone:
+                layout.write_file_atomic(self.directory / f"{e.id}.json", _metadata(replace(e, dropped=True)))
+                (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
+        for e in pruned:
+            (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
+            (self.directory / f"{e.id}.json").unlink(missing_ok=True)
+        for path in found.orphans:
+            path.unlink(missing_ok=True)
 
     def read_raw(self, ledger: Ledger, reject_id: str) -> bytes:
         """The unredacted bytes. The ``store-access`` record is chained before the bytes are returned."""
@@ -276,14 +398,29 @@ class RejectsStore:
         return Requeued(seq, already=False)
 
     def clear(self, ledger: Ledger, *, reason: str) -> list[Entry]:
-        """Remove every entry; one chained record each (id and reason, never bytes), as one batch."""
+        """Remove every usable entry, chaining one ``store-access`` record first.
+
+        The record is ``{action: "clear", count, digests, reason}``, never bytes. More than
+        ``CLEAR_DIGESTS_PER_RECORD`` entries are split over several records, appended as one batch.
+        Problem entries are left for a human.
+        """
         from agentgovern.record.ledger.writer import NewRecord  # noqa: PLC0415
 
         found = self.entries()
         if not found:
             return []
-        action = DEFAULT.text(f"clear: {reason}").value
-        ledger.append_batch([NewRecord(STORE_ACCESS, {"reject_id": e.id, "action": action}) for e in found])
+        why = DEFAULT.text(reason).value
+        step = CLEAR_DIGESTS_PER_RECORD
+        chunks = [found[i : i + step] for i in range(0, len(found), step)]
+        ledger.append_batch(
+            [
+                NewRecord(
+                    STORE_ACCESS,
+                    {"action": "clear", "count": len(c), "digests": [e.digest for e in c], "reason": why},
+                )
+                for c in chunks
+            ]
+        )
         for e in found:
             (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
             (self.directory / f"{e.id}.json").unlink(missing_ok=True)
@@ -335,12 +472,26 @@ def _view(entry: Entry) -> dict[str, Any]:
     return entry.as_dict()
 
 
+def _warn(problems: tuple[Problem, ...]) -> None:
+    for problem in problems:
+        print(
+            f"warning: skipped {problem.name} ({problem.why}); it was left where it is. Inspect it by hand.",
+            file=sys.stderr,
+        )
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     store, _ = _resolve(args)
-    entries = RejectsStore(store, _guard_readonly()).entries()
+    found = RejectsStore(store, _guard_readonly()).scan()
+    entries = found.entries
     if args.json:
-        print(sorted_json({"schema": SCHEMA, "entries": [_view(e) for e in entries]}))
-    elif not entries:
+        doc: dict[str, Any] = {"schema": SCHEMA, "entries": [_view(e) for e in entries]}
+        if found.problems:
+            doc["problems"] = [{"file": p.name, "why": p.why} for p in found.problems]
+        print(sorted_json(doc))
+        return ExitCode.OK
+    _warn(found.problems)
+    if not entries:
         print("no rejected input")
     elif args.plain:
         for e in entries:
@@ -390,16 +541,16 @@ def cmd_requeue(args: argparse.Namespace) -> int:
     rs = RejectsStore(store, _guard_readonly())
     entry = rs.get(args.id)
     if args.dry_run:
-        done = (
-            f"already requeued at seq {entry.requeued_seq}"
-            if entry.requeued_seq is not None
-            else "requeue it"
-        )
-        print(
-            f"would {done}: {entry.id}"
-            if entry.requeued_seq is None
-            else f"would not change anything, {done}"
-        )
+        would = entry.requeued_seq is None
+        if would:
+            rs._bytes(entry)  # refuses a dropped entry exactly as the real run would
+        if args.json:
+            doc = {"schema": SCHEMA, "id": entry.id, "dry_run": True, "would_requeue": would}
+            print(sorted_json(doc | {"seq": entry.requeued_seq}))
+        elif would:
+            print(f"would requeue it: {entry.id}")
+        else:
+            print(f"would not change anything, already requeued at seq {entry.requeued_seq}: {entry.id}")
         return ExitCode.OK
     guard = _guard(store)
     with _open_ledger(store, config, guard) as ledger:
@@ -415,23 +566,39 @@ def cmd_requeue(args: argparse.Namespace) -> int:
 
 
 def cmd_clear(args: argparse.Namespace) -> int:
-    if not args.reason:
-        print("agentgovern rejects clear needs --reason TEXT. Nothing was changed.", file=sys.stderr)
-        return ExitCode.USAGE
+    reason = (args.reason or "").strip()
+    if not reason:
+        raise AgentgovernError(
+            "reason_required",
+            what="`rejects clear` needs a reason, and none was given.",
+            now="Nothing was changed.",
+            next_step="Pass --reason TEXT saying why the rejects are cleared.",
+        )
     store, config = _resolve(args)
-    count = len(RejectsStore(store, _guard_readonly()).entries())
     if args.dry_run:
-        print(f"would clear {count} rejected input(s)")
+        found = RejectsStore(store, _guard_readonly()).scan()
+        count = len(found.entries)
+        if args.json:
+            print(sorted_json({"schema": SCHEMA, "dry_run": True, "would_clear": count}))
+        else:
+            print(f"would clear {count} rejected input(s)")
+        _warn(found.problems)
         return ExitCode.OK
-    if count == 0:
-        print("nothing to clear")
-        return ExitCode.OK
-    _confirm_or_refuse(f"Delete {count} rejected input(s) for good?", yes=args.yes, allow_yes=True)
     guard = _guard(store)
+    # the lock is taken before counting, so what was confirmed is what is cleared
     with _open_ledger(store, config, guard) as ledger:
-        cleared = RejectsStore(store, guard).clear(ledger, reason=args.reason)
+        rs = RejectsStore(store, guard)
+        found = rs.scan()
+        _warn(found.problems)
+        cleared: list[Entry] = []
+        if found.entries:
+            question = f"Delete {len(found.entries)} rejected input(s) for good?"
+            _confirm_or_refuse(question, yes=args.yes, allow_yes=True)
+            cleared = rs.clear(ledger, reason=reason)
     if args.json:
         print(sorted_json({"schema": SCHEMA, "cleared": len(cleared), "ids": [e.id for e in cleared]}))
-    else:
+    elif cleared:
         print(f"cleared {len(cleared)} rejected input(s)")
+    else:
+        print("nothing to clear")
     return ExitCode.OK
