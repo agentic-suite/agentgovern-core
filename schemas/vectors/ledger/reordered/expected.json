@@ -1,0 +1,42 @@
+{
+  "breaks": [
+    [
+      3,
+      "prev_hash_mismatch"
+    ],
+    [
+      3,
+      "seq_duplicate"
+    ],
+    [
+      4,
+      "prev_hash_mismatch"
+    ],
+    [
+      4,
+      "seq_gap"
+    ],
+    [
+      5,
+      "prev_hash_mismatch"
+    ],
+    [
+      5,
+      "seq_gap"
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 3,
+  "gaps": [],
+  "intact": false,
+  "note": "records 3 and 4 swapped",
+  "purges": [],
+  "tombstones": [],
+  "warnings": [
+    [
+      3,
+      "ts_regression"
+    ]
+  ]
+}

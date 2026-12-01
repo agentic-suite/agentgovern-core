@@ -148,7 +148,7 @@ def test_no_key_fails_closed(store: Path) -> None:
     with pytest.raises(AgentgovernError) as err:
         open_signer(store, "ledger")
     assert err.value.code == ExitCode.FAIL_CLOSED
-    assert err.value.reason in {"signing_key_missing", "backend_unavailable"}  # TODO(1.1): first only
+    assert err.value.reason == "signing_key_missing"
 
 
 def test_loose_private_file_is_refused(store: Path) -> None:

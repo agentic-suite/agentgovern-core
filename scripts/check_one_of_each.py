@@ -35,8 +35,6 @@ CANONICAL_HOME = "canonical.py"
 EXIT_HOME = "cli.py"
 LAYOUT_HOME = "layout.py"  # identifier regex and private-directory creation live here
 SIGN_DIR = "record/sign/"  # the one signing facility: Ed25519 lives only here (design ledger 2.2)
-RECORD_DIR = "record/"
-KEY_ID_HOME = "record/sign/keys.py"  # under record/, hashlib.sha256 only here (key_id derivation)
 
 # Calls that read the wall or monotonic clock: only clock.py may make them. Matched on the last two
 # parts of the call name AFTER import aliases are resolved (``import time as t`` -> ``time.time``).
@@ -62,6 +60,14 @@ IDENT_CLASSES: tuple[str, ...] = ("a-zA-Z0-9_-", "A-Za-z0-9_-")
 RE_FUNCS: frozenset[str] = frozenset(
     {"compile", "match", "fullmatch", "search", "sub", "findall", "finditer", "split"}
 )
+
+# Ledger rules (design/ledger.md 2.2). ``hashlib.sha256`` lives in canonical.py and the signing key
+# module; ledger lines are encoded by ``canonical`` through ``record/ledger/envelope.py``, never by
+# ``json.dumps`` inside ``record/ledger/``.
+SHA256_HOMES: frozenset[str] = frozenset({"canonical.py", "record/sign/keys.py"})
+# Tolerated until they move to ``canonical.digest``: a registry id and an install file digest (M0).
+SHA256_TOLERATED: frozenset[str] = frozenset({"registry.py", "install.py"})
+LEDGER_DIR = "record/ledger/"
 
 # Existing json.dumps(sort_keys=...) uses outside canonical.py that are tolerated for now.
 # Modules allowed to call json.dumps(sort_keys=...) besides canonical.py. Empty: use
@@ -219,18 +225,41 @@ def _imports_ed25519(node: ast.AST) -> bool:
 
 
 def _check_crypto(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
-    """``ed25519`` only under record/sign/; ``hashlib.sha256`` under record/ only in sign/keys.py."""
-    aliases = _aliases(tree)
+    """``ed25519`` only under record/sign/."""
     for node in ast.walk(tree):
         if not rel.startswith(SIGN_DIR) and _imports_ed25519(node):
             yield node.lineno, f"ed25519 imported outside {SIGN_DIR}"
-        if rel.startswith(RECORD_DIR) and rel != KEY_ID_HOME and isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            if name is not None and _resolve(name, aliases) == "hashlib.sha256":
-                yield (
-                    node.lineno,
-                    f"hashlib.sha256 called under {RECORD_DIR} outside {KEY_ID_HOME}; use canonical.digest",
-                )
+
+
+def _check_ledger(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
+    """``hashlib.sha256`` outside its homes; ``json.dumps`` inside ``record/ledger/``."""
+    aliases = _aliases(tree)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "hashlib"
+            and node.level == 0
+            and any(a.name == "sha256" for a in node.names)
+            and not _sha256_allowed(rel)
+        ):
+            yield node.lineno, "hashlib.sha256 imported outside canonical.py and record/sign/keys.py"
+        if not isinstance(node, ast.Call):
+            continue
+        name = _dotted(node.func)
+        if name is None:
+            continue
+        resolved = _resolve(name, aliases)
+        if resolved == "hashlib.sha256" and not _sha256_allowed(rel):
+            yield node.lineno, "hashlib.sha256 called outside canonical.py and record/sign/keys.py"
+        if rel.startswith(LEDGER_DIR) and _tail2(resolved) == "json.dumps":
+            yield (
+                node.lineno,
+                "json.dumps in record/ledger/; encode ledger lines with canonical via envelope.py",
+            )
+
+
+def _sha256_allowed(rel: str) -> bool:
+    return rel in SHA256_HOMES or rel in SHA256_TOLERATED
 
 
 def _check_file(path: Path, rel: str) -> Iterator[tuple[int, str]]:
@@ -239,6 +268,7 @@ def _check_file(path: Path, rel: str) -> Iterator[tuple[int, str]]:
     yield from _check_calls(tree, rel)
     yield from _check_duplicates(tree, rel)
     yield from _check_crypto(tree, rel)
+    yield from _check_ledger(tree, rel)
 
 
 def scan(root: Path) -> list[str]:

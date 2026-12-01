@@ -1,0 +1,19 @@
+{
+  "breaks": [
+    [
+      4,
+      "tombstone_without_event"
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 4,
+  "gaps": [],
+  "intact": false,
+  "note": "tombstone set on 4 with no event naming it (Q9)",
+  "purges": [],
+  "tombstones": [
+    4
+  ],
+  "warnings": []
+}

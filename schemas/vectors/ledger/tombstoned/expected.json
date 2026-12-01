@@ -1,0 +1,14 @@
+{
+  "breaks": [],
+  "complete": "unknown",
+  "exit": 0,
+  "first_bad_seq": null,
+  "gaps": [],
+  "intact": true,
+  "note": "payload of 4 nulled, named by a later ledger.tombstoned event; still verifies",
+  "purges": [],
+  "tombstones": [
+    4
+  ],
+  "warnings": []
+}

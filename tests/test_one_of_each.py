@@ -252,22 +252,34 @@ def test_ed25519_under_record_sign_is_fine(tmp_path: Path) -> None:
     assert _bad(tmp_path / "b", body, name="record/sign/keys.py") == []
 
 
+# --- 1.1: sha256 and json.dumps rules (design ledger §2.2) ----------------------------------
+
+
 @pytest.mark.parametrize(
     "body",
     [
-        "import hashlib\n\n\ndef f(b: bytes) -> str:\n    return hashlib.sha256(b).hexdigest()\n",
-        "import hashlib as h\n\n\ndef f(b: bytes) -> str:\n    return h.sha256(b).hexdigest()\n",
-        "from hashlib import sha256\n\n\ndef f(b: bytes) -> str:\n    return sha256(b).hexdigest()\n",
+        "import hashlib\nh = hashlib.sha256(b'x')\n",
+        "from hashlib import sha256\n",
+        "import hashlib as hl\nh = hl.sha256(b'x')\n",
     ],
 )
-def test_sha256_under_record_outside_sign_keys_fails(tmp_path: Path, body: str) -> None:
-    out = _bad(tmp_path, body, name="record/ledger/envelope.py")
-    assert len(out) == 1
-    assert "hashlib.sha256 called under record/" in out[0]
-    assert _bad(tmp_path / "b", body, name="record/sign/signer.py") != []
+def test_sha256_outside_its_homes_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert out, out
+    assert all("hashlib.sha256" in line for line in out)
 
 
-def test_sha256_in_sign_keys_and_flat_files_is_fine(tmp_path: Path) -> None:
-    body = "import hashlib\n\n\ndef f(b: bytes) -> str:\n    return hashlib.sha256(b).hexdigest()\n"
-    assert _bad(tmp_path, body, name="record/sign/keys.py") == []
-    assert _bad(tmp_path / "b", body, name="canonical.py") == []
+def test_sha256_homes_and_tolerated_files_pass(tmp_path: Path) -> None:
+    body = "import hashlib\nh = hashlib.sha256(b'x')\n"
+    assert _bad(tmp_path, body, name="canonical.py") == []
+    assert _bad(tmp_path / "b", body, name="record/sign/keys.py") == []
+    assert _bad(tmp_path / "c", body, name="registry.py") == []
+    assert _bad(tmp_path / "d", "import hashlib\nh = hashlib.sha512(b'x')\n") == []
+
+
+def test_json_dumps_inside_ledger_fails_outside_passes(tmp_path: Path) -> None:
+    body = "import json\nx = json.dumps({})\n"
+    out = _bad(tmp_path, body, name="record/ledger/writer.py")
+    assert len(out) == 1, out
+    assert "record/ledger/" in out[0]
+    assert _bad(tmp_path / "b", body, name="other.py") == []

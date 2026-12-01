@@ -1,0 +1,17 @@
+{
+  "breaks": [
+    [
+      0,
+      "store_format_unsupported"
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 4,
+  "first_bad_seq": 0,
+  "gaps": [],
+  "intact": false,
+  "note": "genesis format 2 is refused, naming it",
+  "purges": [],
+  "tombstones": [],
+  "warnings": []
+}

@@ -1,0 +1,12 @@
+{
+  "breaks": [],
+  "complete": "unknown",
+  "exit": 0,
+  "first_bad_seq": null,
+  "gaps": [],
+  "intact": true,
+  "note": "genesis plus 11 events; intact",
+  "purges": [],
+  "tombstones": [],
+  "warnings": []
+}

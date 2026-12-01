@@ -119,7 +119,9 @@ One registry, plain snake_case, stable and SIEM-alertable. Examples by stage:
 | Approve | `human_approval_required`, `human_approval_timeout`, `allow_approved`, `deny_denied`, `deny_request_unknown`, `deny_request_pending`, `deny_action_identity_mismatch`, `flood_throttled`, `request_not_decisionable`, `stale_reconfirm_required`, `insufficient_provenance`, `self_review`, `off_roster`, `bad_signature`, `used_claim`, `revoked_claim`, `late` |
 | Credentials | `unknown_principal`, `session_revoked`, `reference_invalid`, `binding_not_allowed`, `step_up_denied`, `backend_unavailable`, `backend_ambiguous`, `audience_mismatch`, `replay` |
 | Stop | `stop_store_unavailable`, `adapter_failed`, `lineage_gap`, `lineage_conflict`, `head_mismatch`, `pause_expired`, `tamper_store`, `tamper_hooks`, `tamper_lineage`, `tamper_policy`, `kernel_kill`, `stuck_loop` |
-| Record | `audit_sink_error`, `chain_broken`, `store_full`, `redaction_self_test_failed` |
+| Record | `audit_sink_error`, `chain_broken`, `store_full`, `redaction_self_test_failed`, `ledger_locked`, `ledger_unsupported`, `store_format_unsupported`, `store_unreadable`, `event_type_unregistered`, `record_too_large`, `signing_key_missing`, `verify_incomplete`, `trust_untrusted_key`, `reject_not_found` |
+
+The ten Record codes after `redaction_self_test_failed` are the ledger codes of 0.1.0-M1 ([design](../design/ledger.md) §13.5, decision Q11). Exits: `ledger_locked`, `ledger_unsupported`, `store_format_unsupported`, `store_unreadable`, `record_too_large`, `signing_key_missing` are `FAIL_CLOSED` (4); `event_type_unregistered`, `reject_not_found` are `USAGE` (2); `verify_incomplete` is `INCOMPLETE` (7); `trust_untrusted_key` is `INTEGRITY` (6). All are registered in `errors.py`; the generated table is `docs/reference/reason-codes.md`.
 
 ## 5. Config
 

@@ -44,7 +44,11 @@ PRD19_REASON_CODES = {
         "stop_store_unavailable adapter_failed lineage_gap lineage_conflict head_mismatch pause_expired "
         "tamper_store tamper_hooks tamper_lineage tamper_policy kernel_kill stuck_loop"
     ),
-    Stage.RECORD: "audit_sink_error chain_broken store_full redaction_self_test_failed",
+    Stage.RECORD: (
+        "audit_sink_error chain_broken store_full redaction_self_test_failed ledger_locked "
+        "ledger_unsupported store_format_unsupported store_unreadable event_type_unregistered "
+        "record_too_large signing_key_missing verify_incomplete trust_untrusted_key reject_not_found"
+    ),
 }
 
 

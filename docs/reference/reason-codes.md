@@ -93,6 +93,16 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="chain_broken"></a>`chain_broken` | 6 `INTEGRITY` | The hash chain does not verify |
 | <a id="store_full"></a>`store_full` | 4 `FAIL_CLOSED` | The record store is full |
 | <a id="redaction_self_test_failed"></a>`redaction_self_test_failed` | 4 `FAIL_CLOSED` | The redaction self-test failed, so egress is blocked |
+| <a id="ledger_locked"></a>`ledger_locked` | 4 `FAIL_CLOSED` | Another writer holds the ledger lock |
+| <a id="ledger_unsupported"></a>`ledger_unsupported` | 4 `FAIL_CLOSED` | The configured sink cannot guarantee a required capability |
+| <a id="store_format_unsupported"></a>`store_format_unsupported` | 4 `FAIL_CLOSED` | The ledger format version is unknown to this build |
+| <a id="store_unreadable"></a>`store_unreadable` | 4 `FAIL_CLOSED` | The ledger could not be read |
+| <a id="event_type_unregistered"></a>`event_type_unregistered` | 2 `USAGE` | The event type is not in the registry |
+| <a id="record_too_large"></a>`record_too_large` | 4 `FAIL_CLOSED` | A record exceeds the hard size ceiling |
+| <a id="signing_key_missing"></a>`signing_key_missing` | 4 `FAIL_CLOSED` | A key needed to sign is not present |
+| <a id="verify_incomplete"></a>`verify_incomplete` | 7 `INCOMPLETE` | Verification ran but is partial: gaps, a truncated tail or an unavailable key |
+| <a id="trust_untrusted_key"></a>`trust_untrusted_key` | 6 `INTEGRITY` | A signature is from a key no trust store accepts |
+| <a id="reject_not_found"></a>`reject_not_found` | 2 `USAGE` | The rejects entry does not exist |
 
 ## Setup
 

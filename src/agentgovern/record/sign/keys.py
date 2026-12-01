@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from agentgovern.canonical import sorted_json
 from agentgovern.clock import Clock
-from agentgovern.errors import AgentgovernError, reason
+from agentgovern.errors import AgentgovernError
 from agentgovern.layout import FILE_MODE, create_file, ensure_dir, is_safe_identifier, safe_identifier
 
 Purpose = Literal["ledger", "executor", "layer", "webhook", "pack", "attestation", "release"]
@@ -96,17 +96,8 @@ class KeyRecord:
 
 
 def key_missing(what: str, *, now: str, next_step: str) -> AgentgovernError:
-    """The ``signing_key_missing`` error (design §13.5, registered by 1.1).
-
-    TODO(1.1): drop the fallback once ``signing_key_missing`` is registered in ``errors.py``; until
-    then the existing FAIL_CLOSED ``backend_unavailable`` carries the same exit code.
-    """
-    code = "signing_key_missing"
-    try:
-        reason(code)
-    except KeyError:
-        code = "backend_unavailable"
-    return AgentgovernError(code, what=what, now=now, next_step=next_step)
+    """The ``signing_key_missing`` error (design §13.5)."""
+    return AgentgovernError("signing_key_missing", what=what, now=now, next_step=next_step)
 
 
 def _paths(store: Path, key_id: str) -> tuple[Path, Path]:

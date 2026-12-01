@@ -301,6 +301,16 @@ audit_sink_error | FAIL_CLOSED | An audit sink rejected a write
 chain_broken | INTEGRITY | The hash chain does not verify
 store_full | FAIL_CLOSED | The record store is full
 redaction_self_test_failed | FAIL_CLOSED | The redaction self-test failed, so egress is blocked
+ledger_locked | FAIL_CLOSED | Another writer holds the ledger lock
+ledger_unsupported | FAIL_CLOSED | The configured sink cannot guarantee a required capability
+store_format_unsupported | FAIL_CLOSED | The ledger format version is unknown to this build
+store_unreadable | FAIL_CLOSED | The ledger could not be read
+event_type_unregistered | USAGE | The event type is not in the registry
+record_too_large | FAIL_CLOSED | A record exceeds the hard size ceiling
+signing_key_missing | FAIL_CLOSED | A key needed to sign is not present
+verify_incomplete | INCOMPLETE | Verification ran but is partial: gaps, a truncated tail or an unavailable key
+trust_untrusted_key | INTEGRITY | A signature is from a key no trust store accepts
+reject_not_found | USAGE | The rejects entry does not exist
 """
 
 _SETUP = """
