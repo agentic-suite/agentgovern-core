@@ -1,0 +1,490 @@
+"""Consent-first ``init`` and byte-for-byte ``uninstall`` (0.14, X-2, design base §12.3 and §8.3).
+
+Flow: ``plan_init`` (pure, reads only) -> ``render_plan`` (what will be written, where, with diffs) ->
+``apply_init`` (consent gate, then write). ``plan_uninstall`` / ``apply_uninstall`` mirror it.
+
+Consent (PRD 19 §1): ``--dry-run`` writes nothing and wins over everything; with no TTY and no ``--yes``
+nothing is written and ``confirmation_required`` (exit 4) is raised; with a TTY and no ``--yes`` the
+``confirm`` callback decides; ``--yes`` skips the question. The caller prints ``render_plan`` first.
+
+Backup (§8.3): before any target is touched the prior state of every path is saved to
+``<store>/install/manifest.json`` (path, prior digest, prior mode, ``existed``) and the prior bytes to
+``<store>/install/files/<n>`` (0600). A later ``init`` never rewrites an existing entry, so ``uninstall``
+always restores the pre-agentgovern bytes. Writes are atomic and owner-only (0600; directories 0700).
+
+Uninstall end state: every touched file is restored byte for byte with its prior mode, every file init
+created is removed, the backups are removed, then the manifest (last of the install files), then every
+directory init created, deepest first, but only if empty. A non-empty directory (for example ``logs/``
+after the log file was written) is kept and reported in ``Result.kept``. A store directory that existed
+before ``init`` is never removed.
+
+Profiles (PRD 05 X-2 names them; no PRD defines their settings, so M0 keeps the differences minimal and
+they are config presets only, design §12.3). Order of precedence: profile < ``--posture`` < ``--set``.
+
+=========== ================================================================
+solo        ``policy.posture = balanced``
+team        ``policy.posture = balanced``, ``retention.activity_days = 90``
+compliance  ``policy.posture = strict``, ``retention.activity_days = 365``,
+            ``retention.evidence_days = 365``
+ci          ``policy.posture = strict``, ``log.level = WARNING``,
+            ``retention.activity_days = 7``
+=========== ================================================================
+
+Extension point: harness hook installation is M2. Register a planner in ``HARNESS_PLANNERS``; it gets
+``(project_dir, profile)`` and returns more ``PlannedWrite`` items, which then go through the same
+plan, consent, backup and uninstall path with no other change.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import os
+import re
+import stat
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from agentgovern.canonical import sorted_json
+from agentgovern.config import load_config
+from agentgovern.errors import AgentgovernError
+from agentgovern.layout import (
+    DIR_MODE,
+    M0_DIRS,
+    create_file,
+    ensure_store,
+    write_file_atomic,
+)
+from agentgovern.redact import redact_text
+
+SCHEMA = "agentgovern.install.v1"
+STORE_NAME = ".agentgovern"
+
+Profile = Literal["solo", "team", "compliance", "ci"]
+
+PROFILES: dict[str, dict[str, Any]] = {
+    "solo": {"policy.posture": "balanced"},
+    "team": {"policy.posture": "balanced", "retention.activity_days": 90},
+    "compliance": {
+        "policy.posture": "strict",
+        "retention.activity_days": 365,
+        "retention.evidence_days": 365,
+    },
+    "ci": {"policy.posture": "strict", "log.level": "WARNING", "retention.activity_days": 7},
+}
+
+_KEY_PART = re.compile(r"[A-Za-z0-9_-]+", re.ASCII)
+_UMASK = 0o077
+
+
+@dataclass(frozen=True)
+class PlannedWrite:
+    path: Path
+    action: Literal["create", "modify"]
+    new_bytes: bytes
+    old_bytes: bytes | None
+    diff: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    project_dir: Path
+    store: Path
+    profile: str
+    writes: tuple[PlannedWrite, ...]
+    #: Directories init will create (the store and M0 dirs that do not exist yet).
+    new_dirs: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class PlannedUndo:
+    path: Path
+    action: Literal["restore", "remove"]
+    #: Bytes to restore (``None`` for ``remove``).
+    prior_bytes: bytes | None
+    prior_mode: int | None
+    current_bytes: bytes | None
+    diff: str
+    backup: Path | None
+
+
+@dataclass(frozen=True)
+class UninstallPlan:
+    project_dir: Path
+    store: Path
+    undo: tuple[PlannedUndo, ...]
+    created_dirs: tuple[Path, ...]
+    manifest: Path
+
+
+@dataclass(frozen=True)
+class Result:
+    action: Literal["init", "uninstall"]
+    dry_run: bool
+    applied: bool
+    #: Paths written (init) or restored/removed (uninstall).
+    paths: tuple[Path, ...] = ()
+    #: Directories uninstall left in place because they were not empty.
+    kept: tuple[Path, ...] = ()
+
+
+HarnessPlanner = Callable[[Path, str], list[PlannedWrite]]
+#: M2 registers harness hook planners here. Empty in M0.
+HARNESS_PLANNERS: list[HarnessPlanner] = []
+
+# ---------------------------------------------------------------------------- helpers
+
+
+def _fail(reason: str, what: str, now: str, next_step: str) -> AgentgovernError:
+    return AgentgovernError(reason, what=what, now=now, next_step=next_step)
+
+
+def _sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _text(data: bytes | None) -> list[str]:
+    return [] if data is None else data.decode("utf-8", errors="replace").splitlines(keepends=True)
+
+
+def _diff(path: Path, old: bytes | None, new: bytes | None) -> str:
+    return "".join(
+        difflib.unified_diff(
+            _text(old),
+            _text(new),
+            fromfile="/dev/null" if old is None else f"a/{path}",
+            tofile="/dev/null" if new is None else f"b/{path}",
+        )
+    )
+
+
+def _key(project_dir: Path, path: Path) -> str:
+    try:
+        return path.relative_to(project_dir).as_posix()
+    except ValueError:
+        raise _fail(
+            "init_conflict",
+            f"{path} is outside the project {project_dir}",
+            "Nothing was written",
+            "Install only writes inside the project directory",
+        ) from None
+
+
+def _from_key(project_dir: Path, key: str) -> Path:
+    path = Path(key)
+    if path.is_absolute() or not (project_dir / path).resolve().is_relative_to(project_dir.resolve()):
+        raise _bad_manifest("an entry points outside the project")
+    return project_dir / path
+
+
+def _bad_manifest(why: str) -> AgentgovernError:
+    return _fail(
+        "init_conflict",
+        f"The install record cannot be trusted ({why})",
+        "Nothing was changed",
+        "Restore .agentgovern/install from a backup, or remove it by hand once you have checked the files",
+    )
+
+
+def _mkdir_private(path: Path) -> None:
+    old = os.umask(_UMASK)
+    try:
+        os.mkdir(path, DIR_MODE)
+    except OSError as exc:
+        raise _fail(
+            "store_unwritable",
+            f"The directory {path} cannot be created ({exc.strerror})",
+            "Nothing else was written",
+            "Pick a writable directory and run the command again",
+        ) from exc
+    finally:
+        os.umask(old)
+
+
+# ---------------------------------------------------------------------------- config text
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=True)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return "[" + ", ".join(json.dumps(v, ensure_ascii=True) for v in value) + "]"
+    raise _fail(
+        "config_invalid",
+        f"The value {value!r} cannot be written to config",
+        "Nothing was written",
+        "Use a string, integer, boolean or list of strings",
+    )
+
+
+def _render_config(profile: str, settings: Mapping[str, Any]) -> bytes:
+    sections: dict[tuple[str, ...], dict[str, Any]] = {}
+    for dotted, value in settings.items():
+        parts = dotted.split(".")
+        if not all(_KEY_PART.fullmatch(p) for p in parts):
+            raise _fail(
+                "config_invalid",
+                f"The config key {dotted!r} is not valid",
+                "Nothing was written",
+                "Use keys made of letters, digits, underscore and hyphen, joined by dots",
+            )
+        sections.setdefault(tuple(parts[:-1]), {})[parts[-1]] = value
+    lines = [
+        "# agentgovern config, written by `agentgovern init`.",
+        f"# profile: {profile}",
+        "# Strict: an unknown key or a secret literal is refused. Edit freely; `agentgovern config explain`",
+        "# shows where each value comes from. `agentgovern uninstall` restores what was here before.",
+    ]
+    for parent in sorted(sections):
+        lines.append("")
+        if parent:
+            lines.append("[" + ".".join(parent) + "]")
+        for name in sorted(sections[parent]):
+            lines.append(f"{name} = {_toml_value(sections[parent][name])}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _validate(data: bytes) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate = Path(tmp) / "config.toml"
+        candidate.write_bytes(data)
+        load_config(system=None, user=None, project=candidate, env={}, flags={})
+
+
+def _prior(path: Path) -> bytes | None:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise _fail(
+            "init_conflict",
+            f"{path} exists and is not a regular file",
+            "Nothing was written",
+            "Move it aside or remove it, then run init again",
+        )
+    return path.read_bytes() if path.exists() else None
+
+
+# ---------------------------------------------------------------------------- init
+
+
+def plan_init(
+    *,
+    project_dir: Path,
+    profile: str,
+    posture: str | None = None,
+    overrides: Mapping[str, Any],
+) -> Plan:
+    """Build the plan. Reads the project, writes nothing. Config is validated before it is planned."""
+    if profile not in PROFILES:
+        raise _fail(
+            "config_invalid",
+            f"The profile {profile!r} is not known",
+            "Nothing was written",
+            "Use one of: " + ", ".join(PROFILES),
+        )
+    settings: dict[str, Any] = dict(PROFILES[profile])
+    if posture is not None:
+        settings["policy.posture"] = posture
+    settings.update(overrides)
+    store = project_dir / STORE_NAME
+    config_bytes = _render_config(profile, settings)
+    _validate(config_bytes)
+    targets = [(store / "config.toml", config_bytes)]
+    for planner in HARNESS_PLANNERS:
+        targets.extend((w.path, w.new_bytes) for w in planner(project_dir, profile))
+    writes = []
+    for path, new in targets:
+        _key(project_dir, path)
+        old = _prior(path)
+        writes.append(
+            PlannedWrite(path, "create" if old is None else "modify", new, old, _diff(path, old, new))
+        )
+    wanted = [store, *(store / name for name in M0_DIRS)]
+    return Plan(project_dir, store, profile, tuple(writes), tuple(d for d in wanted if not d.exists()))
+
+
+def render_plan(plan: Plan | UninstallPlan) -> str:
+    """Every path, the action and the diffs, passed through the redactor."""
+    lines: list[str] = []
+    if isinstance(plan, Plan):
+        lines.append(f"agentgovern init (profile {plan.profile}) will write:")
+        lines += [f"  create directory {d}" for d in plan.new_dirs]
+        for w in plan.writes:
+            lines.append(f"  {w.action} {w.path}")
+        lines.append(f"  save prior state under {plan.store / 'install'}")
+        for w in plan.writes:
+            lines += ["", w.diff.rstrip("\n") if w.diff else f"(no changes to {w.path})"]
+    else:
+        lines.append("agentgovern uninstall will:")
+        for u in plan.undo:
+            lines.append(f"  {u.action} {u.path}")
+        lines += [f"  remove directory {d} if empty" for d in plan.created_dirs]
+        lines.append(f"  remove {plan.manifest} last")
+        for u in plan.undo:
+            lines += ["", u.diff.rstrip("\n") if u.diff else f"(no changes to {u.path})"]
+    return redact_text("\n".join(lines) + "\n")
+
+
+def _gate(*, is_tty: bool, yes: bool, dry_run: bool, confirm: Callable[[str], bool], question: str) -> bool:
+    """True when the caller may write. Raises ``confirmation_required`` without a TTY or ``--yes``."""
+    if dry_run:
+        return False
+    if yes:
+        return True
+    if not is_tty:
+        raise _fail(
+            "confirmation_required",
+            "No terminal is attached and --yes was not given",
+            "Nothing was written",
+            "Run it in a terminal, or add --yes after checking the plan with --dry-run",
+        )
+    return confirm(question)
+
+
+def _load_manifest(store: Path) -> dict[str, Any] | None:
+    path = store / "install" / "manifest.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise _bad_manifest("it is not valid JSON") from None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        raise _bad_manifest("its schema is not recognised")
+    if not isinstance(data.get("entries"), list) or not isinstance(data.get("created_dirs"), list):
+        raise _bad_manifest("it is missing entries")
+    return data
+
+
+def apply_init(
+    plan: Plan,
+    *,
+    is_tty: bool,
+    yes: bool,
+    dry_run: bool,
+    confirm: Callable[[str], bool],
+) -> Result:
+    if not _gate(is_tty=is_tty, yes=yes, dry_run=dry_run, confirm=confirm, question="Write these files?"):
+        return Result("init", dry_run, False)
+    existing = _load_manifest(plan.store)
+    ensure_store(plan.store)
+    install_dir = plan.store / "install"
+    files_dir = install_dir / "files"
+    created = [_key(plan.project_dir, d) for d in plan.new_dirs]
+    if not files_dir.is_dir():
+        _mkdir_private(files_dir)
+        created.append(_key(plan.project_dir, files_dir))
+    manifest: dict[str, Any] = existing or {"schema": SCHEMA, "created_dirs": [], "entries": []}
+    manifest["created_dirs"] = sorted({*manifest["created_dirs"], *created})
+    known = {e["path"] for e in manifest["entries"]}
+    number = len(manifest["entries"])
+    for w in plan.writes:
+        key = _key(plan.project_dir, w.path)
+        if key in known:
+            continue  # the ORIGINAL prior state stays; a later init never overwrites it
+        number += 1
+        entry: dict[str, Any] = {
+            "path": key,
+            "existed": w.old_bytes is not None,
+            "digest": None,
+            "mode": None,
+            "backup": None,
+        }
+        if w.old_bytes is not None:
+            name = f"files/{number}"
+            create_file(install_dir / name, w.old_bytes)
+            entry.update(digest=_sha(w.old_bytes), mode=stat.S_IMODE(w.path.stat().st_mode), backup=name)
+        manifest["entries"].append(entry)
+    write_file_atomic(install_dir / "manifest.json", (sorted_json(manifest, indent=2) + "\n").encode())
+    for w in plan.writes:
+        write_file_atomic(w.path, w.new_bytes)
+    return Result("init", False, True, tuple(w.path for w in plan.writes))
+
+
+# ---------------------------------------------------------------------------- uninstall
+
+
+def plan_uninstall(project_dir: Path) -> UninstallPlan:
+    """Read the manifest and the backups; refuses if there is nothing to restore or the record is altered."""
+    store = project_dir / STORE_NAME
+    manifest = _load_manifest(store)
+    if manifest is None:
+        raise _fail(
+            "uninstall_nothing_to_restore",
+            f"There is no install record under {store}",
+            "Nothing was changed",
+            "Run uninstall in the project where init was run",
+        )
+    undo: list[PlannedUndo] = []
+    for entry in manifest["entries"]:
+        path = _from_key(project_dir, entry["path"])
+        current = path.read_bytes() if path.is_file() else None
+        if entry["existed"]:
+            backup = store / "install" / entry["backup"]
+            prior = backup.read_bytes() if backup.is_file() else b""
+            if _sha(prior) != entry["digest"]:
+                raise _bad_manifest(f"the saved copy of {path} does not match its digest")
+            undo.append(
+                PlannedUndo(
+                    path, "restore", prior, entry["mode"], current, _diff(path, current, prior), backup
+                )
+            )
+        else:
+            undo.append(PlannedUndo(path, "remove", None, None, current, _diff(path, current, None), None))
+    dirs = tuple(_from_key(project_dir, d) for d in manifest["created_dirs"])
+    return UninstallPlan(project_dir, store, tuple(undo), dirs, store / "install" / "manifest.json")
+
+
+def apply_uninstall(
+    plan: UninstallPlan,
+    *,
+    is_tty: bool,
+    yes: bool,
+    dry_run: bool,
+    confirm: Callable[[str], bool],
+) -> Result:
+    if not _gate(is_tty=is_tty, yes=yes, dry_run=dry_run, confirm=confirm, question="Restore these files?"):
+        return Result("uninstall", dry_run, False)
+    done: list[Path] = []
+    for u in plan.undo:
+        if u.prior_bytes is None or u.prior_mode is None:
+            u.path.unlink(missing_ok=True)
+        else:
+            write_file_atomic(u.path, u.prior_bytes)
+            os.chmod(u.path, u.prior_mode)
+        done.append(u.path)
+    for u in plan.undo:
+        if u.backup is not None:
+            u.backup.unlink(missing_ok=True)
+    plan.manifest.unlink()
+    kept: list[Path] = []
+    for directory in sorted(plan.created_dirs, key=lambda d: len(d.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            kept.append(directory)
+    return Result("uninstall", False, True, tuple(done), tuple(kept))
+
+
+__all__ = [
+    "HARNESS_PLANNERS",
+    "PROFILES",
+    "Plan",
+    "PlannedUndo",
+    "PlannedWrite",
+    "Result",
+    "UninstallPlan",
+    "apply_init",
+    "apply_uninstall",
+    "plan_init",
+    "plan_uninstall",
+    "render_plan",
+]

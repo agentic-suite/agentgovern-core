@@ -1,0 +1,558 @@
+"""0.14 Consent-first init / uninstall (X-2, design base §12.3 and §8.3)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from agentgovern import install
+from agentgovern.config import load_config, parse_toml
+from agentgovern.errors import AgentgovernError, ExitCode
+from agentgovern.install import (
+    PROFILES,
+    apply_init,
+    apply_uninstall,
+    plan_init,
+    plan_uninstall,
+    render_plan,
+)
+from tests.canary import CANARIES
+
+pytestmark = pytest.mark.req("X-2")
+
+Snapshot = dict[str, tuple[str, int, bytes | None]]
+
+
+def snapshot(root: Path) -> Snapshot:
+    out: Snapshot = {}
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        kind = "d" if stat.S_ISDIR(info.st_mode) else "f"
+        data = None if kind == "d" else path.read_bytes()
+        out[str(path.relative_to(root))] = (kind, stat.S_IMODE(info.st_mode), data)
+    return out
+
+
+def mode_of(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def no_confirm(_prompt: str) -> bool:  # pragma: no cover - must never be called
+    raise AssertionError("confirm must not be asked")
+
+
+def init(project: Path, **kwargs: object) -> install.Plan:
+    return plan_init(project_dir=project, profile="solo", overrides={}, **kwargs)  # type: ignore[arg-type]
+
+
+def run_init(project: Path, profile: str = "solo") -> None:
+    plan = plan_init(project_dir=project, profile=profile, overrides={})
+    apply_init(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+
+
+def run_uninstall(project: Path) -> install.Result:
+    return apply_uninstall(plan_uninstall(project), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    p = tmp_path / "proj"
+    p.mkdir()
+    return p
+
+
+def preexisting_config(project: Path, mode: int = 0o644) -> bytes:
+    store = project / ".agentgovern"
+    store.mkdir(mode=0o755)
+    data = b'# mine\n[log]\nlevel = "ERROR"\n\xff\xfe odd bytes\r\n'
+    cfg = store / "config.toml"
+    cfg.write_bytes(data)
+    cfg.chmod(mode)
+    return data
+
+
+# ---------------------------------------------------------------------------- plan
+
+
+def test_plan_lists_every_path_and_writes_nothing(project: Path) -> None:
+    before = snapshot(project)
+    plan = init(project)
+    assert snapshot(project) == before
+    assert [(w.path, w.action) for w in plan.writes] == [(project / ".agentgovern" / "config.toml", "create")]
+    assert plan.writes[0].old_bytes is None
+    text = render_plan(plan)
+    assert str(project / ".agentgovern" / "config.toml") in text
+    for d in plan.new_dirs:
+        assert str(d) in text
+    assert "create" in text
+    assert "+# agentgovern config" in text
+
+
+def test_plan_is_modify_with_diff_for_existing_file(project: Path) -> None:
+    old = preexisting_config(project)
+    plan = init(project)
+    (write,) = plan.writes
+    assert write.action == "modify"
+    assert write.old_bytes == old
+    assert "-# mine" in write.diff
+    assert "+# agentgovern config" in write.diff
+    assert "modify" in render_plan(plan)
+
+
+def test_plan_has_no_new_store_dirs_when_store_exists(project: Path) -> None:
+    run_init(project)
+    plan = init(project)
+    assert plan.new_dirs == ()
+    assert plan.writes[0].action == "modify"
+    assert plan.writes[0].diff == ""
+    assert "no changes" in render_plan(plan)
+
+
+def test_posture_and_overrides_win_over_profile(project: Path) -> None:
+    plan = plan_init(
+        project_dir=project,
+        profile="compliance",
+        posture="permissive",
+        overrides={"capture.enforce": True, "service.health_port": 9200, "log.level": "DEBUG"},
+    )
+    cfg = load_cfg_bytes(plan.writes[0].new_bytes)
+    assert cfg["policy"]["posture"] == "permissive"
+    assert cfg["capture"]["enforce"] is True
+    assert cfg["service"]["health_port"] == 9200
+    assert cfg["log"]["level"] == "DEBUG"
+    assert b"profile: compliance" in plan.writes[0].new_bytes
+
+
+def load_cfg_bytes(data: bytes) -> dict[str, dict[str, object]]:
+    return parse_toml(data.decode())
+
+
+def test_override_value_kinds_and_nested_tables(project: Path) -> None:
+    plan = plan_init(
+        project_dir=project,
+        profile="solo",
+        overrides={
+            "approval.class.irreversible.ttl": 120,
+            "redaction.extra_key_names": ["tok", 'we"ird'],
+            "agent.name": "dev:one",
+        },
+    )
+    text = plan.writes[0].new_bytes.decode()
+    assert "[approval.class.irreversible]" in text
+    cfg = load_cfg_bytes(plan.writes[0].new_bytes)
+    assert cfg["redaction"]["extra_key_names"] == ["tok", 'we"ird']
+
+
+def test_every_profile_produces_a_valid_config(project: Path, tmp_path: Path) -> None:
+    assert set(PROFILES) == {"solo", "team", "compliance", "ci"}
+    for name in PROFILES:
+        plan = plan_init(project_dir=project, profile=name, overrides={})
+        cfg_file = tmp_path / f"{name}.toml"
+        cfg_file.write_bytes(plan.writes[0].new_bytes)
+        eff = load_config(system=None, user=None, project=cfg_file, env={}, flags={})
+        assert eff.config.policy.posture in {"strict", "balanced", "permissive"}
+    assert PROFILES["compliance"]["policy.posture"] == "strict"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    [
+        ({"profile": "nope", "overrides": {}}, "config_invalid"),
+        ({"profile": "solo", "overrides": {"bad key": 1}}, "config_invalid"),
+        ({"profile": "solo", "overrides": {"log.level": 1.5}}, "config_invalid"),
+        ({"profile": "solo", "overrides": {"log": 1, "log.level": "INFO"}}, "config_invalid"),
+        ({"profile": "solo", "overrides": {"log.nope": 1}}, "config_unknown_key"),
+        ({"profile": "solo", "overrides": {"agent.name": "ghp_" + "a" * 36}}, "config_secret_literal"),
+        ({"profile": "solo", "posture": "wild", "overrides": {}}, "config_invalid"),
+    ],
+)
+def test_invalid_plan_inputs_are_refused_before_any_write(
+    project: Path, kwargs: dict[str, object], reason: str
+) -> None:
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        plan_init(project_dir=project, **kwargs)  # type: ignore[arg-type]
+    assert exc.value.reason == reason
+    assert snapshot(project) == before
+
+
+def test_conflict_when_target_is_not_a_regular_file(project: Path) -> None:
+    store = project / ".agentgovern"
+    store.mkdir()
+    (store / "config.toml").mkdir()
+    with pytest.raises(AgentgovernError) as exc:
+        init(project)
+    assert exc.value.reason == "init_conflict"
+
+
+def test_conflict_when_target_is_a_symlink(project: Path) -> None:
+    store = project / ".agentgovern"
+    store.mkdir()
+    (project / "elsewhere").write_text("x")
+    (store / "config.toml").symlink_to(project / "elsewhere")
+    with pytest.raises(AgentgovernError) as exc:
+        init(project)
+    assert exc.value.reason == "init_conflict"
+
+
+# ---------------------------------------------------------------------------- consent
+
+
+def test_dry_run_writes_nothing(project: Path) -> None:
+    preexisting_config(project)
+    before = snapshot(project)
+    res = apply_init(init(project), is_tty=True, yes=True, dry_run=True, confirm=no_confirm)
+    assert snapshot(project) == before
+    assert res.dry_run
+    assert not res.applied
+    # dry run also wins over a missing TTY
+    res = apply_init(init(project), is_tty=False, yes=False, dry_run=True, confirm=no_confirm)
+    assert snapshot(project) == before
+    assert res.dry_run
+
+
+def test_dry_run_on_fresh_project_creates_no_store(project: Path) -> None:
+    before = snapshot(project)
+    apply_init(init(project), is_tty=False, yes=False, dry_run=True, confirm=no_confirm)
+    assert snapshot(project) == before
+    assert not (project / ".agentgovern").exists()
+
+
+def test_no_tty_without_yes_writes_nothing_and_exits_4(project: Path) -> None:
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        apply_init(init(project), is_tty=False, yes=False, dry_run=False, confirm=no_confirm)
+    assert exc.value.reason == "confirmation_required"
+    assert exc.value.code == ExitCode.FAIL_CLOSED
+    assert int(exc.value.code) == 4
+    assert snapshot(project) == before
+
+
+def test_tty_declined_writes_nothing(project: Path) -> None:
+    before = snapshot(project)
+    asked: list[str] = []
+
+    def decline(prompt: str) -> bool:
+        asked.append(prompt)
+        return False
+
+    res = apply_init(init(project), is_tty=True, yes=False, dry_run=False, confirm=decline)
+    assert len(asked) == 1
+    assert not res.applied
+    assert not res.dry_run
+    assert snapshot(project) == before
+
+
+def test_tty_accepted_writes(project: Path) -> None:
+    res = apply_init(init(project), is_tty=True, yes=False, dry_run=False, confirm=lambda _p: True)
+    assert res.applied
+    assert (project / ".agentgovern" / "config.toml").is_file()
+
+
+def test_yes_writes_without_a_tty_and_without_asking(project: Path) -> None:
+    res = apply_init(init(project), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    assert res.applied
+    assert res.paths == (project / ".agentgovern" / "config.toml",)
+
+
+# ---------------------------------------------------------------------------- written state
+
+
+def test_modes_are_owner_only_and_config_validates(project: Path) -> None:
+    old = os.umask(0)
+    try:
+        run_init(project)
+    finally:
+        os.umask(old)
+    store = project / ".agentgovern"
+    assert mode_of(store) == 0o700
+    for d in ("logs", "registry", "install", "install/files"):
+        assert mode_of(store / d) == 0o700
+    for f in ("config.toml", "install/manifest.json"):
+        assert mode_of(store / f) == 0o600
+    assert mode_of(store / "install" / "files") == 0o700
+    eff = load_config(system=None, user=None, project=store / "config.toml", env={}, flags={})
+    assert eff.config.policy.posture == "balanced"
+    text = (store / "config.toml").read_text()
+    assert text.startswith("# agentgovern config")
+
+
+def test_manifest_records_prior_state(project: Path) -> None:
+    old = preexisting_config(project, mode=0o640)
+    run_init(project)
+    store = project / ".agentgovern"
+    manifest = json.loads((store / "install" / "manifest.json").read_text())
+    (entry,) = manifest["entries"]
+    assert entry["path"] == ".agentgovern/config.toml"
+    assert entry["existed"] is True
+    assert entry["mode"] == 0o640
+    assert entry["digest"] == "sha256:" + hashlib.sha256(old).hexdigest()
+    backup = store / "install" / entry["backup"]
+    assert backup.read_bytes() == old
+    assert mode_of(backup) == 0o600
+
+
+def test_manifest_for_created_file(project: Path) -> None:
+    run_init(project)
+    manifest = json.loads((project / ".agentgovern" / "install" / "manifest.json").read_text())
+    (entry,) = manifest["entries"]
+    assert entry == {"backup": None, "digest": None, "existed": False, "mode": None, "path": entry["path"]}
+    assert ".agentgovern" in manifest["created_dirs"]
+
+
+# ---------------------------------------------------------------------------- uninstall
+
+
+def test_uninstall_restores_preexisting_config_byte_for_byte_with_mode(project: Path) -> None:
+    old = preexisting_config(project, mode=0o644)
+    before = snapshot(project)
+    run_init(project)
+    assert (project / ".agentgovern" / "config.toml").read_bytes() != old
+    res = run_uninstall(project)
+    assert res.applied
+    assert snapshot(project) == before
+    assert mode_of(project / ".agentgovern" / "config.toml") == 0o644
+
+
+def test_uninstall_removes_everything_init_created(project: Path) -> None:
+    before = snapshot(project)
+    run_init(project)
+    res = run_uninstall(project)
+    assert snapshot(project) == before
+    assert not (project / ".agentgovern").exists()
+    assert res.kept == ()
+
+
+def test_uninstall_keeps_non_empty_dirs_and_foreign_files(project: Path) -> None:
+    run_init(project)
+    store = project / ".agentgovern"
+    (store / "logs" / "agentgovern.log").write_text("keep me")
+    res = run_uninstall(project)
+    assert (store / "logs" / "agentgovern.log").read_text() == "keep me"
+    assert not (store / "config.toml").exists()
+    assert not (store / "install").exists()
+    assert store / "logs" in res.kept
+    assert store in res.kept
+
+
+def test_uninstall_when_store_existed_leaves_it(project: Path) -> None:
+    (project / ".agentgovern").mkdir()
+    run_init(project)
+    run_uninstall(project)
+    store = project / ".agentgovern"
+    assert store.is_dir()
+    assert sorted(p.name for p in store.iterdir()) == []
+
+
+def test_double_init_then_uninstall_restores_the_original(project: Path) -> None:
+    old = preexisting_config(project, mode=0o644)
+    before = snapshot(project)
+    run_init(project, "solo")
+    run_init(project, "ci")
+    manifest = json.loads((project / ".agentgovern" / "install" / "manifest.json").read_text())
+    (entry,) = manifest["entries"]
+    assert entry["existed"] is True
+    run_uninstall(project)
+    assert snapshot(project) == before
+    assert (project / ".agentgovern" / "config.toml").read_bytes() == old
+
+
+def test_double_init_on_fresh_project_uninstalls_to_nothing(project: Path) -> None:
+    before = snapshot(project)
+    run_init(project, "solo")
+    run_init(project, "team")
+    assert b"profile: team" in (project / ".agentgovern" / "config.toml").read_bytes()
+    run_uninstall(project)
+    assert snapshot(project) == before
+
+
+def test_uninstall_without_manifest_is_refused(project: Path) -> None:
+    (project / ".agentgovern").mkdir()
+    with pytest.raises(AgentgovernError) as exc:
+        plan_uninstall(project)
+    assert exc.value.reason == "uninstall_nothing_to_restore"
+
+
+def test_uninstall_consent_rules(project: Path) -> None:
+    run_init(project)
+    before = snapshot(project)
+    plan = plan_uninstall(project)
+    res = apply_uninstall(plan, is_tty=False, yes=False, dry_run=True, confirm=no_confirm)
+    assert res.dry_run
+    assert snapshot(project) == before
+    with pytest.raises(AgentgovernError) as exc:
+        apply_uninstall(plan, is_tty=False, yes=False, dry_run=False, confirm=no_confirm)
+    assert exc.value.code == ExitCode.FAIL_CLOSED
+    assert snapshot(project) == before
+    res = apply_uninstall(plan, is_tty=True, yes=False, dry_run=False, confirm=lambda _p: False)
+    assert not res.applied
+    assert snapshot(project) == before
+    res = apply_uninstall(plan, is_tty=True, yes=False, dry_run=False, confirm=lambda _p: True)
+    assert res.applied
+    assert not (project / ".agentgovern").exists()
+
+
+def test_uninstall_plan_render_shows_restore_and_remove(project: Path) -> None:
+    preexisting_config(project)
+    run_init(project)
+    text = render_plan(plan_uninstall(project))
+    assert "restore" in text
+    assert "manifest.json" in text
+    fresh = project.parent / "fresh"
+    fresh.mkdir()
+    run_init(fresh)
+    text = render_plan(plan_uninstall(fresh))
+    assert "remove" in text
+    assert "-# agentgovern config" in text
+
+
+def test_uninstall_when_file_already_gone_or_changed(project: Path) -> None:
+    preexisting_config(project)
+    run_init(project)
+    cfg = project / ".agentgovern" / "config.toml"
+    cfg.unlink()
+    run_uninstall(project)
+    assert cfg.read_bytes().startswith(b"# mine")
+
+    fresh = project.parent / "fresh2"
+    fresh.mkdir()
+    run_init(fresh)
+    (fresh / ".agentgovern" / "config.toml").unlink()
+    run_uninstall(fresh)
+    assert not (fresh / ".agentgovern").exists()
+
+
+def test_tampered_backup_is_refused_and_nothing_changes(project: Path) -> None:
+    preexisting_config(project)
+    run_init(project)
+    backup = next((project / ".agentgovern" / "install" / "files").iterdir())
+    backup.write_bytes(b"tampered")
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        plan_uninstall(project)
+    assert exc.value.reason == "init_conflict"
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize(
+    "content", [b"not json", b'{"schema": "other"}', b'{"schema": "agentgovern.install.v1"}']
+)
+def test_corrupt_manifest_is_refused(project: Path, content: bytes) -> None:
+    run_init(project)
+    (project / ".agentgovern" / "install" / "manifest.json").write_bytes(content)
+    with pytest.raises(AgentgovernError) as exc:
+        plan_uninstall(project)
+    assert exc.value.reason == "init_conflict"
+    with pytest.raises(AgentgovernError):
+        apply_init(init(project), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+
+
+def test_manifest_path_escaping_the_project_is_refused(project: Path) -> None:
+    run_init(project)
+    mf = project / ".agentgovern" / "install" / "manifest.json"
+    data = json.loads(mf.read_text())
+    data["entries"][0]["path"] = "../../etc/passwd"
+    mf.write_text(json.dumps(data))
+    with pytest.raises(AgentgovernError) as exc:
+        plan_uninstall(project)
+    assert exc.value.reason == "init_conflict"
+
+
+def test_unwritable_target_surfaces_a_store_error(project: Path) -> None:
+    plan = init(project)
+    store = project / ".agentgovern"
+    store.mkdir()
+    store.chmod(0o500)
+    try:
+        with pytest.raises(AgentgovernError) as exc:
+            apply_init(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    finally:
+        store.chmod(0o700)
+    assert exc.value.reason == "store_unwritable"
+
+
+# ---------------------------------------------------------------------------- redaction
+
+
+def test_no_canary_in_rendered_plan(project: Path) -> None:
+    store = project / ".agentgovern"
+    store.mkdir()
+    for i, canary in enumerate(CANARIES):
+        (store / "config.toml").write_text(f"# note {i}\n{canary.text}\n")
+        plan = init(project)
+        text = render_plan(plan)
+        assert canary.marker not in text, canary.cls
+    run_init(project)
+    (store / "config.toml").write_text(f"# x\n{CANARIES[0].text}\n")
+    text = render_plan(plan_uninstall(project))
+    assert CANARIES[0].marker not in text
+
+
+# ---------------------------------------------------------------------------- extension point and edges
+
+
+def test_harness_planner_extension_point_goes_through_backup_and_uninstall(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = project / "hook.json"
+    hook.write_bytes(b"{}\n")
+    hook.chmod(0o640)
+    before = snapshot(project)
+
+    def planner(proj: Path, _profile: str) -> list[install.PlannedWrite]:
+        return [install.PlannedWrite(proj / "hook.json", "modify", b'{"a": 1}\n', b"{}\n", "")]
+
+    monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
+    run_init(project)
+    assert hook.read_bytes() == b'{"a": 1}\n'
+    run_uninstall(project)
+    assert snapshot(project) == before
+
+
+def test_planner_writing_outside_the_project_is_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def planner(proj: Path, _profile: str) -> list[install.PlannedWrite]:
+        return [install.PlannedWrite(proj.parent / "x", "create", b"", None, "")]
+
+    monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
+    with pytest.raises(AgentgovernError) as exc:
+        init(project)
+    assert exc.value.reason == "init_conflict"
+
+
+def test_absolute_manifest_path_is_refused(project: Path) -> None:
+    run_init(project)
+    mf = project / ".agentgovern" / "install" / "manifest.json"
+    data = json.loads(mf.read_text())
+    data["entries"][0]["path"] = "/etc/passwd"
+    mf.write_text(json.dumps(data))
+    with pytest.raises(AgentgovernError) as exc:
+        plan_uninstall(project)
+    assert exc.value.reason == "init_conflict"
+
+
+def test_uninstall_tolerates_a_created_dir_already_gone(project: Path) -> None:
+    run_init(project)
+    (project / ".agentgovern" / "registry").rmdir()
+    run_uninstall(project)
+    assert not (project / ".agentgovern").exists()
+
+
+def test_failed_init_leaves_target_untouched_when_backup_dir_cannot_be_made(project: Path) -> None:
+    store = project / ".agentgovern"
+    store.mkdir()
+    (store / "install").mkdir()
+    (store / "install").chmod(0o500)
+    try:
+        with pytest.raises(AgentgovernError) as exc:
+            apply_init(init(project), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    finally:
+        (store / "install").chmod(0o700)
+    assert exc.value.reason == "store_unwritable"
+    assert not (store / "config.toml").exists()
