@@ -142,10 +142,10 @@ def test_torn_tail_is_always_a_gap_and_carries_bytes_and_digest(tmp_path: Path) 
 @pytest.mark.parametrize("sink", SINKS)
 def test_clean_stop_and_first_start_write_no_gap(tmp_path: Path, sink: str) -> None:
     with _open(tmp_path, sink) as first:
-        assert first.tip is None
+        assert first.tip is not None
+        assert first.tip.seq == 0  # first start: only the ledger's own genesis, no gap
         assert not first.stale_lock
-        assert _records(first) == []  # first start: nothing written by the writer
-        first.append("agentgovern.ledger.genesis.v1", {"format": 1})
+        assert [r["type"] for r in _records(first)] == ["agentgovern.ledger.genesis.v1"]
         first.append("test.event.v1", {"i": 0})
     with _open(tmp_path, sink, after=3600.0) as second:  # an hour later, after a clean stop
         assert not second.stale_lock
@@ -202,8 +202,9 @@ def test_a_stale_lock_on_an_empty_ledger_writes_no_gap(tmp_path: Path) -> None:
     (tmp_path / "writer.lock").write_text(json.dumps(lock))
     with _open(tmp_path, "jsonl") as ledger:
         assert ledger.stale_lock
-        assert ledger.tip is None
-        assert _records(ledger) == []
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0  # only the ledger's own genesis; no gap follows it
+        assert [r["type"] for r in _records(ledger)] == ["agentgovern.ledger.genesis.v1"]
 
 
 def test_a_failed_gap_write_leaves_the_lock_stale_so_the_next_start_tries_again(tmp_path: Path) -> None:

@@ -83,7 +83,7 @@ def test_rapid_repeats_coalesce_first_old_last_new(rig: _Rig) -> None:
     rig.rec.emit("retention-changed", "retention.days", 60, 90)
     rig.clock.advance(COALESCE_WINDOW_SECONDS / 4)
     rig.rec.emit("retention-changed", "retention.days", 90, 120)
-    assert rig.records() == []  # still pending
+    assert [r["type"] for r in rig.records()] == ["agentgovern.ledger.genesis.v1"]  # still pending
     rig.clock.advance(COALESCE_WINDOW_SECONDS)
     rig.rec.flush()
     (rec,) = rig.records("agentgovern.retention-changed.v1")
@@ -224,9 +224,9 @@ def test_unrelated_and_tombstoned_records_are_skipped_when_reading_last_state(tm
     first.ledger.append("agentgovern.recorder-uninstalled.v1", {"key": "x", "old": 1, "new": 2})
     first.ledger.append(CFG, {"key": "k", "old": 1, "new": 2, "config_digest": None})
     first.ledger.close()
-    tomb = json.loads(sink.lines[0])
+    tomb = json.loads(sink.lines[1])  # record 0 is the genesis
     tomb["payload"] = None  # a tombstoned record keeps its place but has no payload
-    sink.lines[0] = json.dumps(tomb).encode() + b"\n"
+    sink.lines[1] = json.dumps(tomb).encode() + b"\n"
     second = _Rig(tmp_path, sink)
     try:
         second.rec.emit("config-changed", "k", 1, 2)  # last state is (k, 2): no change

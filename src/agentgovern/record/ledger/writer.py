@@ -20,7 +20,14 @@ from agentgovern.clock import TimeGuard
 from agentgovern.config import Config
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger import checkpoint, recovery
-from agentgovern.record.ledger.envelope import GENESIS_PREV, Envelope, check_size, ts_text
+from agentgovern.record.ledger.envelope import (
+    GENESIS_PREV,
+    GENESIS_TYPE,
+    STORE_FORMAT,
+    Envelope,
+    check_size,
+    ts_text,
+)
 from agentgovern.record.ledger.lock import WriterLock
 from agentgovern.record.ledger.sink import (
     RecoveryReport,
@@ -150,12 +157,17 @@ class Ledger:
             lock.release()
             raise
         ledger._open = True
-        ledger._record_gap(lock, gap_threshold_seconds)
+        ledger._first_appends(lock, gap_threshold_seconds)
         return ledger
 
-    def _record_gap(self, lock: WriterLock, threshold_seconds: float) -> None:
-        """Design §7.1, the first append after start-up; a failure leaves the lock stale."""
+    def _first_appends(self, lock: WriterLock, threshold_seconds: float) -> None:
+        """The ledger's own first records: the genesis of an empty store (§3.7), else the gap (§7.1).
+
+        A failure leaves the lock stale, as a crash would.
+        """
         try:
+            if self._tip is None:
+                self._commit([NewRecord(GENESIS_TYPE, {"format": STORE_FORMAT})])
             recovery.record_gap(
                 self, previous=lock.previous, now=self._guard.now(), threshold_seconds=threshold_seconds
             )
@@ -220,6 +232,17 @@ class Ledger:
             return []
         for record in records:
             self._require_registered(record.type)
+            if record.type == GENESIS_TYPE:
+                raise AgentgovernError(
+                    "genesis_reserved",
+                    what="The ledger writes the genesis record itself, once, when it creates the store.",
+                    now="Nothing was written.",
+                    next_step="Append the caller's own event types; never the genesis type.",
+                )
+        return self._commit(records)
+
+    def _commit(self, records: Sequence[NewRecord]) -> list[Envelope]:
+        """Seal ``records`` against the tip and write them as one batch (the checks are the caller's)."""
         self._check_tip()
         self._check_tripwire()
         stamp = ts_text(self._guard.now())

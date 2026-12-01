@@ -202,7 +202,6 @@ class RejectsStore:
 
     def put(self, ledger: Ledger, data: bytes, *, source: str, reason: str) -> Entry:
         """Store ``data`` and chain a ``hook-error`` record; the files are removed if the append fails."""
-        _require_started(ledger)
         layout.ensure_dir(self._store, REJECTS_DIR)
         size = len(data)
         keep = size <= self._max_bytes
@@ -289,16 +288,6 @@ class RejectsStore:
             (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
             (self.directory / f"{e.id}.json").unlink(missing_ok=True)
         return found
-
-
-def _require_started(ledger: Ledger) -> None:
-    if ledger.tip is None:
-        raise AgentgovernError(
-            "store_unreadable",
-            what="The ledger has no genesis record yet, so a reject cannot be chained.",
-            now="Nothing was written.",
-            next_step="Start the recorder once so it writes the genesis record, then try again.",
-        )
 
 
 # ---------------------------------------------------------------------------- CLI handlers

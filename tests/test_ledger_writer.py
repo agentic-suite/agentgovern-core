@@ -17,7 +17,7 @@ from agentgovern.errors import AgentgovernError
 from agentgovern.layout import ensure_store
 from agentgovern.record.ledger import writer as wr
 from agentgovern.record.ledger.chain import verify_chain
-from agentgovern.record.ledger.envelope import GENESIS_PREV, GENESIS_TYPE, Envelope, hash_of_record
+from agentgovern.record.ledger.envelope import GENESIS_PREV, Envelope, hash_of_record
 from agentgovern.record.ledger.sink import Capabilities, MemorySink, RecoveryReport
 from agentgovern.record.ledger.writer import Ledger, NewRecord
 from tests.canary import CANARIES
@@ -44,7 +44,9 @@ def _open(
 
 
 def _first(ledger: Ledger) -> None:
-    ledger.append(GENESIS_TYPE, {"format": 1})
+    """The ledger wrote its own genesis when it opened the empty store (RE-5)."""
+    assert ledger.tip is not None
+    assert ledger.tip.seq == 0
 
 
 def test_append_links_records_into_an_intact_chain(tmp_path: Path) -> None:
@@ -102,11 +104,11 @@ def test_unregistered_type_is_refused_and_nothing_is_written(tmp_path: Path) -> 
         with pytest.raises(AgentgovernError) as err:
             ledger.append("bad.type", {})
         assert err.value.reason == "event_type_unregistered"
-        assert sink.lines == []
+        assert len(sink.lines) == 1  # only the ledger's own genesis
         assert ledger.health.state == "recording"
-        env = ledger.append(GENESIS_TYPE, {"format": 1})
-        assert env.seq == 0
-    assert seen == ["bad.type", GENESIS_TYPE]
+        env = ledger.append(TYPE, {})
+        assert env.seq == 1
+    assert seen == ["bad.type", TYPE]  # the genesis the ledger writes itself never asks the hook
 
 
 def test_oversize_record_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
@@ -115,8 +117,9 @@ def test_oversize_record_is_refused_and_nothing_is_written(tmp_path: Path) -> No
         with pytest.raises(AgentgovernError) as err:
             ledger.append(TYPE, {"big": "y" * 1000})
         assert err.value.reason == "record_too_large"
-        assert sink.lines == []
-        assert ledger.tip is None
+        assert len(sink.lines) == 1  # only the genesis
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0
 
 
 def test_append_uses_the_configured_durability(tmp_path: Path) -> None:
@@ -308,8 +311,8 @@ def test_stale_lock_is_reported_to_the_caller(tmp_path: Path) -> None:
 def test_hash_of_stored_line_matches(tmp_path: Path) -> None:
     sink = MemorySink()
     with _open(tmp_path, sink) as ledger:
-        env = ledger.append(GENESIS_TYPE, {"format": 1})
-    assert hash_of_record(json.loads(sink.lines[0])) == env.hash
+        env = ledger.append(TYPE, {})
+    assert hash_of_record(json.loads(sink.lines[1])) == env.hash
 
 
 # ------------------------------------------------------------------ open_ledger and config
@@ -330,12 +333,12 @@ def test_open_ledger_builds_the_directory_and_uses_the_configured_sink(tmp_path:
 def test_open_ledger_passes_the_record_ceiling_from_capture(tmp_path: Path) -> None:
     store = tmp_path / "store"
     ensure_store(store)
-    cfg = cfgmod.Config(ledger=cfgmod.Ledger(sink="memory"), capture=cfgmod.Capture(max_record_bytes=50))
+    cfg = cfgmod.Config(ledger=cfgmod.Ledger(sink="memory"), capture=cfgmod.Capture(max_record_bytes=200))
     with wr.open_ledger(
         store, cfg, guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True
     ) as ledger:
         with pytest.raises(AgentgovernError) as err:
-            ledger.append(TYPE, {"big": "z" * 500})
+            ledger.append(TYPE, {"big": "z" * 2000})
         assert err.value.reason == "record_too_large"
 
 
@@ -384,7 +387,6 @@ def test_open_ledger_defaults_to_the_event_registry(tmp_path: Path) -> None:
     ensure_store(store)
     cfg = cfgmod.Config(ledger=cfgmod.Ledger(sink="memory"))
     with wr.open_ledger(store, cfg, guard=TimeGuard(FakeClock(START))) as ledger:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
         with pytest.raises(AgentgovernError) as err:
             ledger.append("agentgovern.never-registered.v1", {})
         assert err.value.reason == "event_type_unregistered"

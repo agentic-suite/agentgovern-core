@@ -20,7 +20,6 @@ from agentgovern.layout import ensure_dir, ensure_store
 from agentgovern.record.ledger import dedup
 from agentgovern.record.ledger.chain import verify_chain
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
-from agentgovern.record.ledger.envelope import GENESIS_TYPE
 from agentgovern.record.ledger.sink import get_sink
 from agentgovern.record.ledger.writer import Ledger
 
@@ -49,8 +48,6 @@ class Rig:
             guard=guard,
             is_registered=lambda _t: True,
         )
-        if self.ledger.tip is None:
-            self.ledger.append(GENESIS_TYPE, {"format": 1})
         self.intake = Intake.open(
             self.ledger,
             ensure_dir(self.store, "index"),
@@ -303,7 +300,6 @@ def test_open_intake_reads_the_window_from_config(tmp_path: Path) -> None:
     ledger = Ledger.open(
         ensure_dir(store, "ledger"), sink=get_sink("jsonl"), guard=guard, is_registered=lambda _t: True
     )
-    ledger.append(GENESIS_TYPE, {"format": 1})
     intake = dedup.open_intake(store, cfg, ledger, guard=guard)
     assert intake.window_seconds == 60
     intake.close()
