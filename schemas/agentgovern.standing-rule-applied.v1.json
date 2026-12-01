@@ -1,9 +1,41 @@
 {
+  "$defs": {
+    "EnforcedBy": {
+      "enum": [
+        "hook",
+        "proxy",
+        "credentials",
+        "stop",
+        "none",
+        "unknown"
+      ],
+      "title": "EnforcedBy",
+      "type": "string"
+    },
+    "RecordPhase": {
+      "enum": [
+        "pre",
+        "post",
+        "unknown"
+      ],
+      "title": "RecordPhase",
+      "type": "string"
+    }
+  },
   "$id": "agentgovern.standing-rule-applied.v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "A standing rule decided an action.",
-  "properties": {},
+  "properties": {
+    "enforced_by": {
+      "$ref": "#/$defs/EnforcedBy",
+      "default": "unknown"
+    },
+    "record_phase": {
+      "$ref": "#/$defs/RecordPhase",
+      "default": "unknown"
+    }
+  },
   "title": "StandingRuleApplied",
   "type": "object",
   "x-agentgovern": {

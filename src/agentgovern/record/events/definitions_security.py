@@ -8,17 +8,14 @@ on ``denied``) and nothing else. ``config-changed`` (RE-31 ``recorder-config-cha
 
 from __future__ import annotations
 
-from agentgovern.decision import EnforcedBy, RecordPhase
+from agentgovern.record.events.phase import DecisionRecord
 from agentgovern.record.events.registry import EventPayload
 
 
-class Denied(EventPayload):
+class Denied(DecisionRecord):
     """A tool call or request was denied. Carries phase and enforcer; never inferred (RE-13a)."""
 
     SCHEMA_ID = "agentgovern.denied.v1"
-
-    record_phase: RecordPhase = RecordPhase.UNKNOWN
-    enforced_by: EnforcedBy = EnforcedBy.UNKNOWN
 
 
 class PolicyFired(EventPayload):
