@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M12** builds the query index derived from the ledger and the results files every published number comes from. **0.1.0-M13** builds what the self-attack pack needs to run: the signed pack format, the runner and drivers, real targets with honest labels, the outcome vocabulary, independent witnesses, and reproducible run manifests.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -24,7 +24,7 @@
 | 12.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #483 | — | — |
 | 12.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #484 | — | — |
 | 12.D | Docs | Index reference, results-file schema; traceability rows | docs | docs updated + linked here | #485 | — | — |
-| 12.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 12.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 12.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
@@ -60,7 +60,7 @@
 | 13.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #514 | — | — |
 | 13.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #515 | — | — |
 | 13.D | Docs | Pack format, witness and verdict reference; traceability rows | docs | docs updated + linked here | #516 | — | — |
-| 13.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 13.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 13.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

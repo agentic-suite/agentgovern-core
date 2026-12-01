@@ -204,8 +204,11 @@ $AGENTGOVERN_HOME/ (user)  or  .agentgovern/ (project)          directory 0700, 
   snapshots/<id>/         pre-action file snapshots
   canaries/               canary registry (fingerprints only)
   exports/                written only on request
+  install/                init backups: manifest.json and prior file bytes, so uninstall restores byte for byte
   logs/                   rotated (10 MB × 5), no record content, no secrets
 ```
+
+Sockets are not in the store. AF_UNIX paths are capped at 104 bytes on macOS, and store paths can be longer, so the daemon, credential-service and supervisor sockets live in a per-user runtime directory: `$XDG_RUNTIME_DIR/agentgovern/` when set, else `$TMPDIR/agentgovern-<uid>/`, directory `0700`, sockets `0600` ([design/base.md](../design/base.md) §3.1).
 
 ## 11. Identifiers
 

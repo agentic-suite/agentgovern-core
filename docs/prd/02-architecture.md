@@ -64,7 +64,7 @@ agentgovern/
   testing/         fakes and the conformance kit
 ```
 
-Install: `pip install agentgovern-core`. Extras only add heavy dependencies (`[postgres]`, `[http]`, `[ui]`). Without an extra, the feature that needs it fails with a clear "install `agentgovern[x]`" error, never silently.
+Install: `pip install agentgovern-core`. Extras only add heavy dependencies (`[postgres]`, `[http]`, `[ui]`). Without an extra, the feature that needs it fails with a clear "install `agentgovern-core[x]`" error, never silently.
 
 ## 3. Rules
 

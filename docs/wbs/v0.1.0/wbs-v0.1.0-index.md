@@ -16,7 +16,7 @@ Every milestone is worked in this order:
    - [ ] **Lint strict clean** — `ruff` zero violations; `mypy --strict` clean — the `.L` work item
    - [ ] **Code review complete** — findings in [codereview-log.md](codereview-log.md), all resolved — `.CR`
    - [ ] **Docs updated** — design and reference docs, plus the requirement → test rows in [PRD 11](../../prd/11-traceability.md) — `.D`
-   - [ ] **Committed & pushed** — on `main` (no feature branches), `git show --stat` checked before push — `.CI`
+   - [ ] **Committed & pushed** — on `feat-v0.1.0` (all 0.1.0 work happens on this branch), `git show --stat` checked before push — `.CI`
    - [ ] **WBS updated** — a dated checkpoint (commit refs + gate result) appended to the Progress section — `.W`
 
 > Every milestone therefore carries **eight standing gate items** — `.D0` design · `.T` tests · `.C` coverage · `.L` lint/types · `.CR` review · `.D` docs · `.CI` commit · `.W` WBS — in addition to its implementation items.
@@ -27,7 +27,7 @@ A milestone is **closed** only when all of these hold:
 
 1. **Implemented** — every work item done; no partials.
 2. **Tests green** — the milestone's tests pass, and the standard gates run **once at milestone end** (full suite, coverage ≥ 95%, `ruff`, `mypy --strict`) — not per ticket.
-3. **Committed & pushed** — on `main`.
+3. **Committed & pushed** — on `feat-v0.1.0`.
 4. **Tracking issue closed** — or explicitly commented with status (issues are created when the owner says so).
 5. **Docs updated** — the milestone's design and reference docs updated and linked from its part file.
 6. **Checkpoint recorded** — a dated line appended to the Progress section (commit refs + gate result).

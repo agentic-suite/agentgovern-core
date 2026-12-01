@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M14** makes the self-attack results trustworthy: scoring and failure vocabulary, honest reporting with misses, the limitations register, meta-verification, and the self-attack pack with the cases 0.1.0 can be attacked with. **0.1.0-M15** hardens what 0.1.0 ships: the fuzzed fault matrix, parser fuzzing, mutation testing, performance budgets as CI gates, no-network CI, identity rules, platforms, the store-format check, the security baseline, the threat model's attack cases, accessibility and stability tiers.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -28,7 +28,7 @@
 | 14.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #539 | — | — |
 | 14.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #540 | — | — |
 | 14.D | Docs | Scoring reference, reporting rules, self-attack results and how to rerun them; traceability rows | docs | docs updated + linked here | #541 | — | — |
-| 14.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 14.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 14.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
@@ -70,7 +70,7 @@
 | 15.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #560 | — | — |
 | 15.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #561 | — | — |
 | 15.D | Docs | Performance numbers, security baseline, threat model residuals; traceability rows | docs | docs updated + linked here | #562 | — | — |
-| 15.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 15.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 15.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

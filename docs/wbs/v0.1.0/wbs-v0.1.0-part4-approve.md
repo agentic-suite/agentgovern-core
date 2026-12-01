@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M6** builds the approval stage: the request contract and its intake paths, the durable store and one state machine, binding to the exact action, timeout = deny, the four-block card with untrusted-content rendering, the claim + principal answer pipeline, the terminal channel and `pending` list, escalation and flood control, and Claude Code approvals live. **0.1.0-M7** proves it: the single-principal shape and the scenario catalogue.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -43,7 +43,7 @@
 | 6.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #342 | — | — |
 | 6.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #343 | — | — |
 | 6.D | Docs | Approval contract, state machine, card, answer pipeline, channel assurance table, escalation and flood references; traceability rows | docs | docs updated + linked here | #344 | — | — |
-| 6.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 6.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 6.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
@@ -75,7 +75,7 @@
 | 7.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #362 | — | — |
 | 7.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #363 | — | — |
 | 7.D | Docs | Scenario catalogue reference; traceability rows | docs | docs updated + linked here | #364 | — | — |
-| 7.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 7.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 7.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

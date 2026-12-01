@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M16** runs the **field tests**: the platform × harness × stage matrix on real stacks (not fixtures) for Claude Code and LangGraph, every 0.1.0 journey end to end, the self-attack pack on field machines, and the **hand-maintained field-test report** (never written by automation). **0.1.0-M17** is **release readiness**: the full release gate, the security audit, the docs and claims audit, the release artifacts, first-run evidence on a clean machine, PyPI and the **`v0.1.0` tag**.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement, then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement, then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -27,7 +27,7 @@
 | 16.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #575 | — | — |
 | 16.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #576 | — | — |
 | 16.D | Docs | Field-test plan and report, self-attack results linked | docs | docs updated + linked here | #577 | — | — |
-| 16.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 16.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 16.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

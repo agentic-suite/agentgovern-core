@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M4** adds the controls that make decisions usable: explanations a reader can act on, shadow mode, signed policy, and permitted alternatives on every deny.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -27,7 +27,7 @@
 | 4.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #298 | — | — |
 | 4.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #299 | — | — |
 | 4.D | Docs | Explain reference, shadow guide, policy signing; traceability rows | docs | docs updated + linked here | #300 | — | — |
-| 4.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 4.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 4.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

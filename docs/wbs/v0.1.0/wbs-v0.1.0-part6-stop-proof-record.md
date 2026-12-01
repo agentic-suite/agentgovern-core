@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M11** completes the record: privacy modes and the redaction self-test gate, OTel export, evidence bundles with the standalone verifier, and decision evidence.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -17,7 +17,7 @@
 | # | Task | Description | Deliverable | Acceptance | Issue | Journey | Req |
 |---|---|---|---|---|---|---|---|
 | 11.D0 | **Design docs first** | Privacy modes and double gates, self-test and egress gate, OTel mapping, bundle layout, standalone verifier, decision evidence | `docs/design/record.md` | reviewed before code | #444 | — | RE-41 |
-| 11.1 | Privacy modes | `metadata-only` (default), `truncated`, `hashed`, `full`; prompts and responses stored only with mode and capture both enabled; secrets masked in every mode | `redact.py` | mode matrix property-tested | #445 | — | RE-41 |
+| 11.1 | Privacy modes | `metadata-only` (default), `truncated`, `hashed`, `full`; prompts and responses stored only with mode and capture both enabled; secrets masked in every mode; adds `agentgovern redact --mode` | `redact.py` | mode matrix property-tested | #445 | — | RE-41 |
 | 11.3 | Redaction self-test gate | Every egress blocked until the self-test passes; runs at start; a config change disabling redaction or enabling export without a pass is rejected | `redact.py` | export refused with failing self-test | #447 | — | RE-44 |
 | 11.8 | OTel export | GenAI spans (`create_agent`, `invoke_agent`, `invoke_workflow`, `plan`, `execute_tool`) with `gen_ai.*` and `agentgovern.*` attributes linked to ledger seq; semconv pinned; drift job; `opentelemetry-api` only | `record/telemetry` | spans load into two reference backends unmodified | #452 | — | RE-60 |
 | 11.9 | OTLP export | Opt-in HTTP and gRPC, at-least-once from a persisted watermark, failure never loses local records | `record/export` | endpoint-down fixture loses nothing and resumes | #453 | — | RE-61 |
@@ -31,7 +31,7 @@
 | 11.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #463 | — | — |
 | 11.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #464 | — | — |
 | 11.D | Docs | Privacy guide, export, evidence bundle format, verifier guide; traceability rows | docs | docs updated + linked here | #465 | — | — |
-| 11.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 11.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 11.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**

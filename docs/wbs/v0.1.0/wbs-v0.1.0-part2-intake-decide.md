@@ -2,7 +2,7 @@
 
 **BLUF:** **0.1.0-M2** gets every agent action into the product: the Claude Code adapter in guard and record modes, the daemon with its spool, session and subagent records, the Python library in lightweight library mode, governed tool declarations and the action and context builders, the LangGraph adapter with its governed ToolNode, the adapter contract and conformance runner, the golden harness corpus, and the generated compatibility table. **0.1.0-M3** decides: the deterministic Cedar engine with six outcomes, fail-closed reason codes, policy loading and checking, posture presets, policy generated from declared tools, refusals the model can replan around, golden decisions, and the p99 < 100 ms budget.
 
-> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `main`) · `.W`**.
+> **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
 ---
 
@@ -44,7 +44,7 @@
 | 2.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #251 | — | — |
 | 2.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #252 | — | — |
 | 2.D | Docs | Intake reference, adapter contract, library guide, tool declaration reference, LangGraph guide, compatibility table; traceability rows | docs | docs updated + linked here | #253 | — | — |
-| 2.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 2.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 2.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
@@ -91,7 +91,7 @@
 | 3.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #278 | — | — |
 | 3.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #279 | — | — |
 | 3.D | Docs | Policy guide, Cedar schema reference, reason codes, `policy init --from-tools`, refusals, golden decisions; traceability rows | docs | docs updated + linked here | #280 | — | — |
-| 3.CI | Commit & push | On `main` | git | pushed | — | — | — |
+| 3.CI | Commit & push | On `feat-v0.1.0` | git | pushed | — | — | — |
 | 3.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
 **Exit criteria**
