@@ -1,0 +1,10 @@
+# Extends the default gitleaks rules. The redactor canary corpus (0.6) holds deliberately fake
+# secrets so the redactor can be tested; they are synthetic and built at test time.
+title = "agentgovern gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic canary secrets used to test the redactor"
+paths = ['''^tests/canary\.py$''']

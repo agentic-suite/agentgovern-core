@@ -21,3 +21,7 @@ cov:
 generate:
 	uv run python -c "from agentgovern.cli import write_generated_assets; write_generated_assets('.')"
 	uv run python -c "from agentgovern.schemas import write_schemas; write_schemas('.')"
+
+.PHONY: check
+check:
+	uv run python scripts/check_one_of_each.py
