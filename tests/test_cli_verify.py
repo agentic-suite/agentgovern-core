@@ -90,3 +90,12 @@ def test_verify_does_not_modify_the_store(tmp_path: Path) -> None:
     main(["verify", "--home", str(store)])
     assert {p: p.read_bytes() for p in store.rglob("*") if p.is_file()} == before
     assert {p for p in store.rglob("*") if p.is_file()} == set(before)
+
+
+def test_cli_checks_types_against_the_event_registry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store(tmp_path, "unregistered-type")
+    assert main(["verify", "--home", str(store), "--json"]) == ExitCode.OK
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert any(w.get("kind") == "unregistered_type" for w in warnings), warnings

@@ -138,7 +138,14 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
     flag = Path(args.home) if getattr(args, "home", None) else None
     store = layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
-    report = verify.verify_dir(store.path / "ledger", run=args.run, children=not args.no_children)
+    from agentgovern.record.events import registry  # noqa: PLC0415
+
+    report = verify.verify_dir(
+        store.path / "ledger",
+        is_registered=registry.is_registered,
+        run=args.run,
+        children=not args.no_children,
+    )
     sys.stdout.write(report.to_json() + "\n" if args.json else verify.render(report, plain=args.plain))
     return report.exit_code
 

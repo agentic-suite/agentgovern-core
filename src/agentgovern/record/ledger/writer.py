@@ -265,15 +265,20 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
     config: Config,
     *,
     guard: TimeGuard,
-    is_registered: Callable[[str], bool],
+    is_registered: Callable[[str], bool] | None = None,
     sink: Sink | None = None,
     redactor: Redactor = DEFAULT,
 ) -> Ledger:
     """Open the ledger of ``store`` as ``config`` says: sink by name, durability, record ceiling.
 
     ``sink`` replaces the configured one (tests, embedding). The ``ledger/`` directory is created
-    lazily and ``0700`` (``layout.ensure_dir``).
+    lazily and ``0700`` (``layout.ensure_dir``). ``is_registered`` defaults to the one event
+    registry (1.16).
     """
+    if is_registered is None:
+        from agentgovern.record.events import registry  # noqa: PLC0415 - lazy (design base §2.2)
+
+        is_registered = registry.is_registered
     chosen = sink if sink is not None else get_sink(config.ledger.sink)
     return Ledger.open(
         layout.ensure_dir(store, "ledger"),

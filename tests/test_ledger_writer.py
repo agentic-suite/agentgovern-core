@@ -377,3 +377,14 @@ def test_ledger_config_defaults_follow_the_design() -> None:
     assert ledger.dedup_window_seconds == 86_400
     with pytest.raises(ValueError, match="segment_checkpoints"):
         cfgmod.Ledger(segment_checkpoints=0)
+
+
+def test_open_ledger_defaults_to_the_event_registry(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    ensure_store(store)
+    cfg = cfgmod.Config(ledger=cfgmod.Ledger(sink="memory"))
+    with wr.open_ledger(store, cfg, guard=TimeGuard(FakeClock(START))) as ledger:
+        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
+        with pytest.raises(AgentgovernError) as err:
+            ledger.append("agentgovern.never-registered.v1", {})
+        assert err.value.reason == "event_type_unregistered"
