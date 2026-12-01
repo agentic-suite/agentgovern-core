@@ -1,0 +1,86 @@
+{
+  "$id": "agentgovern.event.v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One ledger record. The hash covers seq, ts, type, ctx, payload_digest, prev_hash; never payload or tombstone. `payload` is the object of the registered event `type`, or null once tombstoned.",
+  "properties": {
+    "ctx": {
+      "oneOf": [
+        {
+          "$ref": "agentgovern.context.v1"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hash": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "payload": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "payload_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "prev_hash": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tombstone": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "hold_checked": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "at",
+            "hold_checked"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ts": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+      "type": "string"
+    },
+    "type": {
+      "pattern": "^agentgovern\\.[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*\\.v[1-9][0-9]*$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "seq",
+    "ts",
+    "type",
+    "ctx",
+    "payload_digest",
+    "prev_hash",
+    "payload",
+    "hash",
+    "tombstone"
+  ],
+  "title": "Ledger record",
+  "type": "object"
+}

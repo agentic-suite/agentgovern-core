@@ -6,6 +6,10 @@ outcome. The source is *derived from observed evidence* by :func:`derive_authori
 inferred from ``outcome=ok`` (RE-33), and absent or conflicting evidence is ``unknown`` (I3).
 A classifier approval is ``classifier``, never a human source.
 
+No event model carries ``authorization`` yet: 0.1.0-M1 has no event that records a tool call's
+outcome. The wiring (the field on the model, with :func:`authorization_schema` in its JSON schema)
+lands with the tool-call events in M2/M3.
+
 ``manifest`` (DE-83) is deliberately not in taxonomy 1 (Q25); it arrives with DE-83 as a minor bump.
 """
 
@@ -13,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Final, Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from agentgovern._model import Model
 
@@ -58,6 +62,8 @@ class Authorization(Model):
                 raise ValueError(
                     f"{field!r} is {'not allowed' if present else 'required'} for source {self.source!r}"
                 )
+        if "" in (self.request_id, self.grant_id):
+            raise ValueError("'request_id' and 'grant_id' may not be empty")
         if self.by is not None and self.by not in DENIED_BY:
             raise ValueError(f"'by' must be one of {', '.join(DENIED_BY)}")
         return self
@@ -66,15 +72,18 @@ class Authorization(Model):
 class Evidence(Model):
     """What was observed about one tool call. There is no outcome field, on purpose (RE-33).
 
-    Strict construction rejects unknown fields, so ``outcome=ok`` cannot be passed in.
+    Strict construction rejects unknown fields, so ``outcome=ok`` cannot be passed in. Types are
+    strict too: ``"yes"`` or ``1`` is not an observed ``True``, and an empty id is no id.
     """
+
+    model_config = ConfigDict(strict=True)
 
     #: Who answered an approval: a person, or a model/classifier. Never guessed from anything else.
     approver: Literal["human", "classifier"] | None = None
     #: The approval request answered (a person's one-time answer).
-    approval_request_id: str | None = None
+    approval_request_id: str | None = Field(default=None, min_length=1)
     #: The standing grant a person created that this call used.
-    grant_id: str | None = None
+    grant_id: str | None = Field(default=None, min_length=1)
     #: The matched rule's effect, when a rule matched.
     rule_effect: Literal["allow", "ask", "deny"] | None = None
     #: A harness hook returned allow.
@@ -90,13 +99,15 @@ class Evidence(Model):
 def derive_authorization(evidence: Evidence) -> Authorization:
     """Return the authorization source the evidence supports; ``unknown`` when it supports none.
 
-    Rules: a recorded denial wins (``denied`` with who). Otherwise each source needs its own
+    Rules: a recorded denial wins (``denied`` with who); a denial by a person also needs
+    ``approver == "human"``, else it is ``unknown``. Otherwise each source needs its own
     positive evidence; a human source needs ``approver == "human"`` and the id that backs it
     (request for ``human-once``, grant for ``human-remembered``). Exactly one candidate wins; two
     or more is ``unknown`` rather than a guess.
     """
     if evidence.denied_by is not None:
-        if evidence.denied_by in DENIED_BY:
+        unbacked = evidence.denied_by == "human" and evidence.approver != "human"
+        if evidence.denied_by in DENIED_BY and not unbacked:
             return Authorization(source="denied", by=evidence.denied_by)
         return Authorization(source="unknown")
 
@@ -128,8 +139,8 @@ def authorization_schema() -> dict[str, Any]:
             "source": {"type": "string", "enum": list(SOURCES)},
             "taxonomy": {"type": "integer", "minimum": 1},
             "by": {"type": "string", "enum": list(DENIED_BY)},
-            "request_id": {"type": "string"},
-            "grant_id": {"type": "string"},
+            "request_id": {"type": "string", "minLength": 1},
+            "grant_id": {"type": "string", "minLength": 1},
         },
         "required": ["source"],
     }

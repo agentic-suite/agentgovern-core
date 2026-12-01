@@ -14,7 +14,7 @@ from agentgovern.record.events.authz import Authorization, Evidence, derive_auth
 
 pytestmark = pytest.mark.req("RE-33", "J11")
 
-VECTORS = Path(__file__).resolve().parent.parent / "schemas" / "vectors" / "authz" / "derivation.json"
+VECTORS = Path(__file__).resolve().parent.parent / "schemas" / "vectors" / "authz"
 
 
 def test_value_set_is_exactly_re33() -> None:
@@ -35,9 +35,12 @@ def test_value_set_is_exactly_re33() -> None:
 
 
 def _vectors() -> list[dict[str, Any]]:
-    doc = json.loads(VECTORS.read_text(encoding="utf-8"))
-    assert doc["taxonomy"] == 1
-    return list(doc["cases"])
+    cases: list[dict[str, Any]] = []
+    for path in sorted(VECTORS.glob("*.json")):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        assert doc["taxonomy"] == 1
+        cases.extend(doc["cases"])
+    return cases
 
 
 def test_every_source_has_a_fixture() -> None:
@@ -112,3 +115,48 @@ def test_schema_fragment_lists_the_sources() -> None:
     schema = authz.authorization_schema()
     assert schema["properties"]["source"]["enum"] == list(authz.SOURCES)
     assert schema["required"] == ["source"]
+
+
+@pytest.mark.parametrize("field", ["approval_request_id", "grant_id"])
+def test_an_empty_id_is_not_evidence(field: str) -> None:
+    """M1-CR-EVT-11."""
+    with pytest.raises(ValidationError):
+        Evidence(approver="human", **{field: ""})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"source": "human-once", "request_id": ""}, {"source": "human-remembered", "grant_id": ""}],
+)
+def test_an_authorization_with_an_empty_id_is_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        Authorization(**bad)
+
+
+@pytest.mark.parametrize("approver", [None, "classifier"])
+def test_a_human_denial_needs_human_evidence(approver: Any) -> None:
+    """M1-CR-EVT-12."""
+    got = derive_authorization(Evidence(denied_by="human", approver=approver))
+    assert got == Authorization(source="unknown")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"hook_allowed": "yes"},
+        {"bypass_mode": 1},
+        {"not_required": "false"},
+        {"approval_request_id": 7},
+        {"grant_id": b"g"},
+    ],
+)
+def test_evidence_types_are_not_coerced(bad: dict[str, Any]) -> None:
+    """M1-CR-EVT-13: ``"yes"`` is not an observed hook answer."""
+    with pytest.raises(ValidationError):
+        Evidence(**bad)
+
+
+def test_schema_fragment_refuses_empty_ids() -> None:
+    properties = authz.authorization_schema()["properties"]
+    assert properties["request_id"]["minLength"] == 1
+    assert properties["grant_id"]["minLength"] == 1

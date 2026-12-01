@@ -56,8 +56,12 @@ def test_missing_home_modules_do_not_fail(tmp_path: Path) -> None:
     assert check.scan(_tree(tmp_path, {"other.py": "x = 1\n"})) == []
 
 
-def test_missing_package_dir_does_not_fail(tmp_path: Path) -> None:
-    assert check.scan(tmp_path) == []
+def test_missing_package_dir_fails(tmp_path: Path) -> None:
+    """A mis-set root must not pass silently (M1-CR-EVT-23)."""
+    out = check.scan(tmp_path)
+    assert len(out) == 1, out
+    assert "src/agentgovern" in out[0]
+    assert check.main([str(tmp_path)]) == 1
 
 
 def test_second_class_action_fails(tmp_path: Path) -> None:
@@ -283,3 +287,41 @@ def test_json_dumps_inside_ledger_fails_outside_passes(tmp_path: Path) -> None:
     assert len(out) == 1, out
     assert "record/ledger/" in out[0]
     assert _bad(tmp_path / "b", body, name="other.py") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import json\njson.dump({}, open('x', 'w'))\n",
+        "from json import dump\ndump({}, open('x', 'w'))\n",
+        "import json\ns = json.JSONEncoder().encode({})\n",
+        "from json import JSONEncoder\ns = JSONEncoder(sort_keys=True).encode({})\n",
+        "import json as j\ns = j.encoder.JSONEncoder().encode({})\n",
+    ],
+)
+def test_other_json_encoders_inside_ledger_fail(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body, name="record/ledger/writer.py")
+    assert len(out) == 1, out
+    assert "record/ledger/" in out[0]
+    assert _bad(tmp_path / "b", body, name="other.py") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import hashlib\nh = hashlib.new('sha256')\n",
+        "import hashlib\nh = hashlib.new('SHA256', b'x')\n",
+        "import hashlib\nh = hashlib.new(name='sha256')\n",
+        "import hashlib as hl\nh = hl.new('sha256')\n",
+        "from hashlib import new\nh = new('sha256')\n",
+    ],
+)
+def test_hashlib_new_sha256_outside_its_homes_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert len(out) == 1, out
+    assert "hashlib.sha256" in out[0]
+    assert _bad(tmp_path / "b", body, name="canonical.py") == []
+
+
+def test_hashlib_new_other_algorithm_passes(tmp_path: Path) -> None:
+    assert _bad(tmp_path, "import hashlib\nh = hashlib.new('sha512')\n") == []

@@ -179,3 +179,68 @@ def test_default_base_without_any_branch_is_a_usage_error(tmp_path: Path) -> Non
 def test_every_published_schema_has_a_changelog() -> None:
     """The real tree: base = HEAD, so only the changelog rules can fire."""
     assert check.check(ROOT, "HEAD") == []
+
+
+# --- M1-CR-EVT-22: what a byte-for-byte rule must also catch ------------------------------------
+
+
+def _ship(repo: Path, message: str = "more") -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+
+
+def test_line_ending_only_edit_of_a_shipped_schema_fails(repo: Path) -> None:
+    path = repo / "schemas" / "agentgovern.thing.v1.json"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    assert any("shipped schema edited" in p for p in check.check(repo, "main"))
+
+
+def test_id_that_differs_from_the_file_name_fails(repo: Path) -> None:
+    _schema(repo, "agentgovern.thing.v2", extra="new shape")
+    path = repo / "schemas" / "agentgovern.thing.v2.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("thing.v2", "thing.v1"), encoding="utf-8")
+    _log(repo, "agentgovern.thing.v2", 2)
+    assert any("$id" in p and "agentgovern.thing.v2" in p for p in check.check(repo, "main"))
+
+
+@pytest.mark.parametrize("text", ["not json", "[]\n"])
+def test_unreadable_schema_fails(repo: Path, text: str) -> None:
+    (repo / "schemas" / "agentgovern.other.v1.json").write_text(text, encoding="utf-8")
+    _log(repo, "agentgovern.other.v1", 1)
+    assert any("agentgovern.other.v1" in p and "$id" in p for p in check.check(repo, "main"))
+
+
+def test_new_version_equal_to_the_previous_one_fails(repo: Path) -> None:
+    _schema(repo, "agentgovern.thing.v2")  # same content as v1 apart from $id
+    _log(repo, "agentgovern.thing.v2", 2)
+    assert any("same as" in p and "agentgovern.thing.v1" in p for p in check.check(repo, "main"))
+
+
+def test_editing_or_removing_a_shipped_vector_fails_and_a_new_one_passes(repo: Path) -> None:
+    vectors = repo / "schemas" / "vectors" / "x"
+    vectors.mkdir(parents=True)
+    (vectors / "a.json").write_bytes(b"{}\n")
+    (vectors / "b.jsonl").write_bytes(b"{}\n")
+    _ship(repo)
+    (vectors / "c.json").write_bytes(b"{}\n")
+    assert check.check(repo, "main") == []
+    (vectors / "a.json").write_bytes(b"{}\r\n")
+    (vectors / "b.jsonl").unlink()
+    problems = check.check(repo, "main")
+    assert any("vectors/x/a.json" in p and "edited" in p for p in problems)
+    assert any("vectors/x/b.jsonl" in p and "removed" in p for p in problems)
+
+
+# --- M1-CR-EVT-04: no push may go unchecked ------------------------------------------------------
+
+
+def test_ci_never_cancels_or_replaces_a_push_run() -> None:
+    """A push is checked against ``github.event.before``, so each push needs its own run.
+
+    ``cancel-in-progress: false`` is not enough: GitHub still drops a *pending* run when a newer one
+    joins the same concurrency group. A group keyed by the commit SHA has nothing to drop.
+    """
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    group = next(line for line in text.splitlines() if line.strip().startswith("group:"))
+    assert "github.event_name == 'pull_request' && github.ref || github.sha" in group
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text

@@ -3,10 +3,16 @@
 Covers the shared records, the ledger envelope and every registered event type, plus the generated
 event reference ``docs/reference/events.md``. ``make generate`` writes them all; a test fails when a
 committed file is stale.
+
+A ``pattern`` in JSON Schema is an ECMA-262 regex, so published patterns are translated from the
+Python ones (:func:`_ecma`). ``agentgovern.event.v1`` shipped with the Python anchors; it is immutable
+and still generated as it was, and ``agentgovern.event.v2`` supersedes it. The record is the same.
 """
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,14 +27,30 @@ from agentgovern.registry import AgentEntry
 
 _DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _MODELS: tuple[type[Model], ...] = (RunContext, Action, Decision, AgentEntry)
+#: The envelope schema to validate against. It describes the same record as ``envelope.SCHEMA``.
+ENVELOPE_V2 = "agentgovern.event.v2"
 
 
-def _envelope_schema() -> dict[str, Any]:
-    """``agentgovern.event.v1`` built from the envelope module's own constants (never hand-copied)."""
-    digest = {"type": "string", "pattern": envelope.DIGEST_RE.pattern}
+def _ecma(regex: re.Pattern[str]) -> str:
+    r"""The ECMA-262 form of one of the writer's ``\A...\Z`` regexes, matching the same ASCII text.
+
+    ``\d`` becomes ``[0-9]`` (the digits the writer emits). The Python regex is not changed.
+    """
+    source = regex.pattern
+    if not (source.startswith(r"\A") and source.endswith(r"\Z")):
+        raise ValueError(f"expected a \\A...\\Z regex, got {source!r}")
+    body = source[2:-2].replace(r"\d", "[0-9]")
+    if any(token in body for token in (r"\A", r"\Z", "(?")):
+        raise ValueError(f"no ECMA-262 translation for {source!r}")
+    return f"^{body}$"
+
+
+def _envelope_schema(schema_id: str, pattern: Callable[[re.Pattern[str]], str]) -> dict[str, Any]:
+    """The envelope schema, built from the envelope module's own constants (never hand-copied)."""
+    digest = {"type": "string", "pattern": pattern(envelope.DIGEST_RE)}
     return {
         "$schema": _DIALECT,
-        "$id": envelope.SCHEMA,
+        "$id": schema_id,
         "title": "Ledger record",
         "description": (
             "One ledger record. The hash covers "
@@ -40,8 +62,8 @@ def _envelope_schema() -> dict[str, Any]:
         "required": list(envelope.REQUIRED_FIELDS),
         "properties": {
             "seq": {"type": "integer", "minimum": 0},
-            "ts": {"type": "string", "pattern": envelope.TS_RE.pattern},
-            "type": {"type": "string", "pattern": TYPE_RE.pattern},
+            "ts": {"type": "string", "pattern": pattern(envelope.TS_RE)},
+            "type": {"type": "string", "pattern": pattern(TYPE_RE)},
             "ctx": {"oneOf": [{"$ref": RunContext.SCHEMA_ID}, {"type": "null"}]},
             "payload": {"type": ["object", "null"]},
             "payload_digest": digest,
@@ -204,8 +226,12 @@ def generated_schemas() -> dict[str, str]:
 
 
 def generated_event_files() -> dict[str, str]:
-    """The envelope schema, one schema per registered event type, and ``docs/reference/events.md``."""
-    out = {f"schemas/{envelope.SCHEMA}.json": sorted_json(_envelope_schema(), indent=2) + "\n"}
+    """The envelope schemas, one schema per registered event type, and ``docs/reference/events.md``."""
+    envelopes = (
+        _envelope_schema(envelope.SCHEMA, lambda regex: regex.pattern),  # shipped; do not change
+        _envelope_schema(ENVELOPE_V2, _ecma),
+    )
+    out = {f"schemas/{s['$id']}.json": sorted_json(s, indent=2) + "\n" for s in envelopes}
     entries = default_registry().entries()
     for entry in entries:
         out[f"schemas/{entry.type}.json"] = sorted_json(entry.schema, indent=2) + "\n"

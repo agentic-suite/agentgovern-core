@@ -1,2 +1,0 @@
-# Synthetic ULID used as a not-found id in a rejects test (not a secret).
-7ae640959b1b6cbfef236ff73e9a21276ff6669a:tests/test_rejects.py:generic-api-key:126

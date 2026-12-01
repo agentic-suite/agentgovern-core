@@ -9,3 +9,10 @@ useDefault = true
 [[allowlists]]
 description = "Synthetic canary secrets used to test the redactor"
 paths = ['''^tests/canary\.py$''', '''^tests/test_redact\.py$''']
+
+# By path and value, not by commit SHA: history is squashed at release. Both must match.
+[[allowlists]]
+description = "Synthetic ULID used as a not-found id in a rejects test"
+condition = "AND"
+paths = ['''(^|/)tests/test_rejects\.py$''']
+regexes = ['''^01ARZ3NDEKTSV4RRFFQ69G5FAV$''']

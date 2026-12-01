@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import field_validator
 
+from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.record.events import registry as reg
 from agentgovern.record.events.registry import (
@@ -19,8 +23,18 @@ from agentgovern.record.events.registry import (
 )
 from agentgovern.record.ledger import envelope
 from agentgovern.record.ledger.chain import verify_chain
+from agentgovern.record.ledger.sink import MemorySink
+from agentgovern.record.ledger.writer import Ledger
 
 pytestmark = pytest.mark.req("RE-30", "RE-31", "RE-32")
+
+RUN_CTX: dict[str, Any] = {
+    "run_id": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+    "session_id": "s-1",
+    "agent_id": "a-1",
+    "harness": {"name": "raw"},
+    "project": "/p",
+}
 
 RE31 = [
     "denied",
@@ -206,11 +220,80 @@ def test_ctx_null_opt_in() -> None:
 def test_check_ctx_rules() -> None:
     r = default_registry()
     r.check_ctx(envelope.GAP_TYPE, None)
-    r.check_ctx("agentgovern.denied.v1", {"run_id": "x"})
+    r.check_ctx("agentgovern.denied.v1", RUN_CTX)
     with pytest.raises(EventValidationError):
         r.check_ctx("agentgovern.denied.v1", None)
     with pytest.raises(AgentgovernError):
         r.check_ctx("agentgovern.nonesuch.v1", None)
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        [],
+        "",
+        0,
+        False,
+        "ctx",
+        [("run_id", "x")],
+        {},
+        {"x": 1},
+        {**RUN_CTX, "run_id": "not-a-ulid"},
+        {k: v for k, v in RUN_CTX.items() if k != "agent_id"},
+        {**RUN_CTX, "session_id": 7},
+        {**RUN_CTX, "extra": 1.5},
+    ],
+)
+@pytest.mark.parametrize("event_type", ["agentgovern.denied.v1", envelope.GAP_TYPE])
+def test_ctx_that_is_not_a_run_context_is_refused(event_type: str, ctx: Any) -> None:
+    """M1-CR-EVT-01/02: also for a type that may have ``ctx: null`` (null, or a RunContext)."""
+    with pytest.raises(EventValidationError):
+        default_registry().check_ctx(event_type, ctx)
+
+
+def test_ctx_with_later_fields_is_accepted() -> None:
+    default_registry().check_ctx("agentgovern.denied.v1", {**RUN_CTX, "added_later": "x"})
+
+
+@pytest.mark.parametrize("ctx", [[], "", {}, {"x": 1}])
+def test_writer_refuses_a_bad_ctx_and_its_chain_stays_intact(tmp_path: Path, ctx: Any) -> None:
+    sink = MemorySink()
+    with Ledger.open(
+        tmp_path, sink=sink, guard=TimeGuard(FakeClock()), registry=default_registry()
+    ) as ledger:
+        before = sink.tip()
+        with pytest.raises(AgentgovernError) as err:
+            ledger.append("agentgovern.denied.v1", {}, ctx=ctx)
+        assert err.value.reason == "event_invalid"
+        assert sink.tip() == before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"x": 1.5},
+        {"x": float("nan")},
+        {"nested": {"list": [1, [2.0]]}},
+        {"nested": (1, {"y": 0.0})},
+    ],
+)
+@pytest.mark.parametrize("event_type", ["agentgovern.denied.v1", "agentgovern.x.v1"])
+def test_a_float_anywhere_in_a_payload_is_an_invalid_event(event_type: str, payload: dict[str, Any]) -> None:
+    """M1-CR-EVT-20: open schemas keep unknown fields, which must still be canonical."""
+    r = default_registry()
+    if event_type == "agentgovern.x.v1":
+        r = Registry()
+        r.register_schema(event_type, {"type": "object"}, since="0.1.0")
+    with pytest.raises(EventValidationError, match="float"):
+        r.validate_payload(event_type, payload)
+    with pytest.raises(EventValidationError, match="float"):
+        r.normalize_payload(event_type, payload)
+
+
+def test_integers_booleans_and_decimals_are_not_floats() -> None:
+    default_registry().validate_payload(
+        "agentgovern.denied.v1", {"a": 1, "b": True, "c": Decimal("1.5"), "d": ["x", None]}
+    )
 
 
 # --- payload validation --------------------------------------------------------------------------
@@ -339,6 +422,43 @@ def test_register_existing_type_with_different_ctx_rule_fails() -> None:
     r = _fresh()
     with pytest.raises(SchemaPolicyError, match="immutable"):
         r.register_schema("agentgovern.test-thing.v1", _SCHEMA, since="0.1.0", ctx_nullable=True)
+
+
+def test_register_existing_type_with_a_different_since_fails() -> None:
+    r = Registry()
+    r.register_schema("agentgovern.x.v1", {"type": "object"}, since="0.1.0")
+    with pytest.raises(SchemaPolicyError, match="immutable"):
+        r.register_schema("agentgovern.x.v1", {"type": "object"}, since="0.1.1")
+
+
+def test_register_existing_type_with_a_different_model_fails() -> None:
+    """M1-CR-EVT-21: a model can be tighter than its JSON schema, so it is part of the entry."""
+
+    class First(reg.EventPayload):
+        """Same."""
+
+        SCHEMA_ID = "agentgovern.x.v1"
+
+    def build() -> type[reg.EventPayload]:
+        class First(reg.EventPayload):
+            """Same."""
+
+            SCHEMA_ID = "agentgovern.x.v1"
+
+            @field_validator("*")
+            @classmethod
+            def _tighter(cls, value: Any) -> Any:
+                raise ValueError("tighter")
+
+        return First
+
+    r = Registry()
+    entry = r.register_model(First)
+    assert r.register_model(First) == entry
+    with pytest.raises(SchemaPolicyError, match="immutable"):
+        r.register_model(build())
+    with pytest.raises(SchemaPolicyError, match="immutable"):
+        r.register_schema("agentgovern.x.v1", entry.schema, since="0.1.0")
 
 
 def test_schema_id_must_match_type() -> None:
