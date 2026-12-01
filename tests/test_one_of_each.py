@@ -114,10 +114,10 @@ def test_sys_exit_non_literal_is_fine(tmp_path: Path) -> None:
     assert check.scan(_tree(tmp_path, {**CLEAN, "other.py": body})) == []
 
 
-def test_allow_listed_sort_keys_files_pass(tmp_path: Path) -> None:
+def test_sort_keys_outside_canonical_fails_everywhere(tmp_path: Path) -> None:
     body = "import json\n\nx = json.dumps({}, sort_keys=True)\n"
     files = {**CLEAN, "cli.py": body, "service/socket.py": body}
-    assert check.scan(_tree(tmp_path, files)) == []
+    assert len(check.scan(_tree(tmp_path, files))) == 2
 
 
 def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -127,10 +127,5 @@ def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert "Decision" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="src/agentgovern/schemas.py:27 uses json.dumps(sort_keys=...) outside canonical.py; "
-    "owner of schemas.py to move it to canonical.py or the allow-list",
-)
 def test_real_tree_is_clean() -> None:
     assert check.scan(ROOT) == []

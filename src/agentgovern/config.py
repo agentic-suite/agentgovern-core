@@ -25,6 +25,15 @@ from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.layout import resolve_store
 from agentgovern.redact import DEFAULT
 
+
+def parse_toml(text: str) -> dict[str, Any]:
+    """Parse TOML text that is not config (packaged data files such as the vocabulary).
+
+    Lives here so ``tomllib`` is imported by exactly one module (one-of-each, design base 13.2).
+    """
+    return tomllib.loads(text)
+
+
 Value = Any
 
 SYSTEM_PATH = Path("/etc/agentgovern/config.toml")
@@ -120,7 +129,7 @@ class Log(_Section):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
 
-class Clock(_Section):
+class ClockSection(_Section):
     skew_tolerance_s: NonNegInt = 60
 
 
@@ -128,7 +137,7 @@ class Agent(_Section):
     name: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")] | None = None
 
 
-class Vocabulary(_Section):
+class VocabularySection(_Section):
     disabled_domains: list[str] = Field(default_factory=list)
     risk: dict[str, Criticality] = Field(default_factory=dict)
 
@@ -143,9 +152,9 @@ class Config(_Section):
     redaction: Redaction = Redaction()
     service: Service = Service()
     log: Log = Log()
-    clock: Clock = Clock()
+    clock: ClockSection = ClockSection()
     agent: Agent = Agent()
-    vocabulary: Vocabulary = Vocabulary()
+    vocabulary: VocabularySection = VocabularySection()
 
 
 # ---------------------------------------------------------------------------- results

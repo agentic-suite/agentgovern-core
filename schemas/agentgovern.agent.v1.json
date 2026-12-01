@@ -2,7 +2,7 @@
   "$id": "agentgovern.agent.v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
-  "description": "One registry entry, PRD 14 \u00a71a. ``runs`` and ``credential_sessions`` stay empty in 0.1.0.",
+  "description": "One registry entry, PRD 14 §1a. ``runs`` and ``credential_sessions`` stay empty in 0.1.0.",
   "properties": {
     "agent_class": {
       "anyOf": [

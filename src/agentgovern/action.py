@@ -8,7 +8,6 @@ construction / ``model_validate`` is for reading records back.
 
 from __future__ import annotations
 
-import tomllib
 import unicodedata
 from collections.abc import Collection, Mapping
 from enum import StrEnum
@@ -101,7 +100,9 @@ class Vocabulary:
 def load_vocabulary() -> Vocabulary:
     """Load (once) the vocabulary shipped in the package."""
     text = (resources.files("agentgovern") / _DATA / "vocabulary.toml").read_text(encoding="utf-8")
-    return Vocabulary(tomllib.loads(text))
+    from agentgovern.config import parse_toml  # noqa: PLC0415 - keep import agentgovern.action light
+
+    return Vocabulary(parse_toml(text))
 
 
 def check_vocabulary(domain: str, verb: str, *, disabled_domains: Collection[str] = ()) -> None:

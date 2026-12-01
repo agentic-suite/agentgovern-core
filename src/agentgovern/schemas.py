@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from agentgovern._model import Model
 from agentgovern.action import Action
+from agentgovern.canonical import sorted_json
 from agentgovern.context import RunContext
 from agentgovern.decision import Decision
 from agentgovern.registry import AgentEntry
@@ -25,7 +25,7 @@ def generated_schemas() -> dict[str, str]:
             "$id": schema_id,
             **model.model_json_schema(),
         }
-        out[f"schemas/{schema_id}.json"] = json.dumps(schema, indent=2, sort_keys=True) + "\n"
+        out[f"schemas/{schema_id}.json"] = sorted_json(schema, indent=2) + "\n"
     return out
 
 

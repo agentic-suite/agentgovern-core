@@ -90,15 +90,14 @@ class CommandRegistry:
 
 
 def _cmd_redact(args: argparse.Namespace) -> int:
-    import json  # noqa: PLC0415
-
+    from agentgovern.canonical import sorted_json  # noqa: PLC0415
     from agentgovern.redact import DEFAULT  # noqa: PLC0415
 
     out = DEFAULT.text(sys.stdin.read())
     if args.json:
         receipts = [r.as_dict() for r in out.receipts]
         doc = {"schema": "agentgovern.redact.v1", "text": out.value, "receipts": receipts}
-        print(json.dumps(doc, sort_keys=True))
+        print(sorted_json(doc))
     elif args.preview:
         if not out.receipts:
             print("nothing to redact")

@@ -55,3 +55,11 @@ def canonical_bytes(obj: Any) -> bytes:  # noqa: ANN401 - any JSON-like value
 def digest(obj: Any) -> str:  # noqa: ANN401 - any JSON-like value
     """``"sha256:" + hex`` of the canonical bytes."""
     return "sha256:" + hashlib.sha256(canonical_bytes(obj)).hexdigest()
+
+
+def sorted_json(obj: Any, *, indent: int | None = None) -> str:  # noqa: ANN401 - any JSON-like value
+    """Sorted-key JSON text for output that is never hashed: CLI documents, generated files,
+    socket transport. Unlike :func:`canonical_bytes` it accepts floats. The one place in the
+    package that calls ``json.dumps(sort_keys=...)`` (one-of-each, design base 13.2)."""
+    separators = (",", ": ") if indent is not None else (",", ":")
+    return json.dumps(obj, sort_keys=True, indent=indent, separators=separators, ensure_ascii=False)

@@ -21,6 +21,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from agentgovern.canonical import sorted_json
+
 MAX_FRAME = 1024 * 1024
 PROTOCOL_VERSION = 1
 PHASES = frozenset({"pre", "post", "event", "ask", "ping"})
@@ -105,8 +107,7 @@ def peer_uid(conn: _socket.socket) -> int:
 
 
 def encode_body(obj: dict[str, Any]) -> bytes:
-    # TODO: use canonical.py once it lands (design base 4.1); this mirrors its encoding.
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return sorted_json(obj).encode("utf-8")
 
 
 def encode_frame(obj: dict[str, Any]) -> bytes:

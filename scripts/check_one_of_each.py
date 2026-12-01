@@ -49,9 +49,9 @@ CLOCK_FROM_IMPORTS: dict[str, frozenset[str]] = {
 }
 
 # Existing json.dumps(sort_keys=...) uses outside canonical.py that are tolerated for now.
-# TODO: move to canonical.py (cli.py prints a human-facing JSON document; socket.py mirrors the
-# canonical encoding of design base 4.1 until the framing code calls canonical.py).
-SORT_KEYS_ALLOW: frozenset[str] = frozenset({"service/socket.py", "cli.py"})
+# Modules allowed to call json.dumps(sort_keys=...) besides canonical.py. Empty: use
+# canonical.sorted_json for any sorted JSON output.
+SORT_KEYS_ALLOW: frozenset[str] = frozenset()
 
 # Not enforced yet: design 13.2 also says a regex compiled in redact.py's rule table must not
 # appear elsewhere (a second redactor). That needs the rule table to exist as data first; add the
