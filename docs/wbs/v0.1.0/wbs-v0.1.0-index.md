@@ -57,26 +57,26 @@ A milestone is **closed** only when all of these hold:
 
 ## Issues & milestones (GitHub)
 
-Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` (labels `0.1.0`, `wbs`) once the owner asks for them. Body standard: Context · Why · What · How · Data & schema impact · Security & privacy · Edge cases · Testing · Risks & mitigations · Acceptance criteria · Dependencies · References · Definition of done; marker `<!-- wbs:<item> -->`. The `Issue` column in each part file holds the live number. The two process items per milestone (`.CI` commit, `.W` WBS checkpoint) are tracked here, not as issues.
+Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` (labels `0.1.0`, `wbs`). Body standard: Context · Why · What · How · Data & schema impact · Security & privacy · Edge cases · Testing · Risks & mitigations · Acceptance criteria · Dependencies · References · Definition of done; marker `<!-- wbs:<item> -->`. The `Issue` column in each part file holds the live number. The two process items per milestone (`.CI` commit, `.W` WBS checkpoint) are tracked here, not as issues.
 
-**412 issues** (`agentic-suite/agentgovern-core`) were created 2026-11-29 for the plan before the 0.1.0 / 0.1.1 split. Their numbers still match the work items that stay in 0.1.0. Issues for work items that left 0.1.0 (all of 0.1.0-M5, 0.1.0-M8, 0.1.0-M9 and 0.1.0-M10, and items removed from other milestones) and the seven new 0.1.0 work items (no issue yet) are handled in the tickets step.
+**232 open issues** (`agentic-suite/agentgovern-core`), one per work item except `.CI` and `.W`. Synced with this WBS on 2026-11-30: issues whose work left 0.1.0 were moved to the 0.1.1 milestones and issues for 0.2.0 work or duplicates were cancelled and deleted (PRD 09 holds the 0.2.0 work).
 
-| M | Issues | Count |
-|---|---|---|
-| 0.1.0-M0 | #179–#201 | 23 |
-| 0.1.0-M1 | #202–#226 | 25 |
-| 0.1.0-M2 | #227–#253 | 27 |
-| 0.1.0-M3 | #254–#280 | 27 |
-| 0.1.0-M4 | #281–#300 | 20 |
-| 0.1.0-M6 | #315–#344 | 30 |
-| 0.1.0-M7 | #345–#364 | 20 |
-| 0.1.0-M11 | #444–#465 | 22 |
-| 0.1.0-M12 | #466–#485 | 20 |
-| 0.1.0-M13 | #486–#516 | 31 |
-| 0.1.0-M14 | #517–#541 | 25 |
-| 0.1.0-M15 | #542–#562 | 21 |
-| 0.1.0-M16 | #563–#577 | 15 |
-| 0.1.0-M17 | #578–#590 | 13 |
+| Milestone | Issues |
+|---|---|
+| 0.1.0-M0 | 22 |
+| 0.1.0-M1 | 24 |
+| 0.1.0-M2 | 28 |
+| 0.1.0-M3 | 22 |
+| 0.1.0-M4 | 11 |
+| 0.1.0-M6 | 27 |
+| 0.1.0-M7 | 8 |
+| 0.1.0-M11 | 15 |
+| 0.1.0-M12 | 8 |
+| 0.1.0-M13 | 13 |
+| 0.1.0-M14 | 12 |
+| 0.1.0-M15 | 19 |
+| 0.1.0-M16 | 11 |
+| 0.1.0-M17 | 12 |
 
 ## Progress
 

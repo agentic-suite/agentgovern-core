@@ -70,9 +70,23 @@ A milestone is **closed** only when all of these hold:
 
 ## Issues & milestones (GitHub)
 
-Every work item ships as a **GitHub issue** under milestone `0.1.1-M<n> <name>` (labels `0.1.1`, `wbs`) once the owner asks for them. Body standard: Context · Why · What · How · Data & schema impact · Security & privacy · Edge cases · Testing · Risks & mitigations · Acceptance criteria · Dependencies · References · Definition of done; marker `<!-- wbs-0.1.1:<item> -->`. The `Issue` column in each part file holds the live number. The two process items per milestone (`.CI` commit, `.W` WBS checkpoint) are tracked here, not as issues.
+Every work item ships as a **GitHub issue** under milestone `0.1.1-M<n> <name>` (labels `0.1.1`, `wbs`). Body standard: Context · Why · What · How · Data & schema impact · Security & privacy · Edge cases · Testing · Risks & mitigations · Acceptance criteria · Dependencies · References · Definition of done; marker `<!-- wbs-0.1.1:<item> -->`. The `Issue` column in each part file holds the live number. The two process items per milestone (`.CI` commit, `.W` WBS checkpoint) are tracked here, not as issues.
 
-No issues are created yet.
+**192 open issues** (`agentic-suite/agentgovern-core`), one per work item except `.CI` and `.W`, created or moved here on 2026-11-30.
+
+| Milestone | Issues |
+|---|---|
+| 0.1.1-M0 | 19 |
+| 0.1.1-M1 | 20 |
+| 0.1.1-M2 | 19 |
+| 0.1.1-M3 | 23 |
+| 0.1.1-M4 | 33 |
+| 0.1.1-M5 | 17 |
+| 0.1.1-M6 | 12 |
+| 0.1.1-M7 | 11 |
+| 0.1.1-M8 | 10 |
+| 0.1.1-M9 | 15 |
+| 0.1.1-M10 | 13 |
 
 ## Progress
 
