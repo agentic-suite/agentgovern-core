@@ -44,6 +44,18 @@ CANARIES: tuple[Canary, ...] = (
     _c("phone", "555-0199", "call +1 415 {m}"),
     _c("credit-card", "4111 1111 1111 1111", "card {m} exp"),
     _c("iban", "GB82WEST12345698765432", "iban {m}"),
+    # M0-CR-03 / M0-CR-14: shapes that real tool arguments and shell strings take.
+    _c("credential", "CANARYjsn17", '{{"password":"{m}"}}'),
+    _c("credential", "CANARYjsn18", '{{"api_key": "{m} with spaces"}}'),
+    _c("credential", "CANARYshp19", "password='{m} with spaces'"),
+    _c("credential", "CANARYflg20", "deploy --password {m} --verbose"),
+    _c("credential", "CANARYcrl21", "curl -u bob:{m} https://example.org"),
+    _c("credential", "CANARYbas22", "Authorization: Basic {m}Zm9vOmJhcg=="),
+    _c("credential", "CANARYcml23", "dbPassword={m}"),
+    _c("credential", "CANARYcml24", "X-Api-Key: {m}"),
+    _c("credential", "CANARYcml25", "clientSecret: {m}"),
+    _c("connection-string", "CANARYat26", "postgres://u:p@{m}/w0rd@host/db"),
+    _c("connection-string", "CANARYsl27", "postgres://u:pa/{m}@host/db"),
 )
 
 

@@ -13,6 +13,7 @@ placeholders are protected, which makes redaction idempotent.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -22,12 +23,15 @@ T = TypeVar("T")
 
 _PLACEHOLDER = re.compile(r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]")
 
-#: Mapping keys whose values are masked whole, whatever they contain.
-_SECRET_KEY = re.compile(
-    r"(?i)^(?:.*[_-])?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|authorization|"
-    r"cookie|set-cookie|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|"
-    r"credentials?)$"
+#: Credential words. Matched at the END of a key, so ``dbPassword``, ``X-Api-Key`` and
+#: ``client_secret`` count and ``max_tokens`` or ``tokenizer`` do not.
+_CRED_WORDS = (
+    r"(?:password|passwd|pwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)"
 )
+_KEY_WORDS = rf"(?:{_CRED_WORDS}|authorization|cookie|credentials?)"
+
+#: Mapping keys whose values are masked whole, whatever they contain.
+_SECRET_KEY = re.compile(rf"(?i){_KEY_WORDS}$")
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,16 @@ def _phone(text: str) -> bool:
 
 _B64 = r"[A-Za-z0-9/+=]"
 
+
+def _credential_rules(rule_id: str, prefix: str) -> tuple[Rule, ...]:
+    """A credential value after ``prefix``: double-quoted, single-quoted or bare (group 1)."""
+    return (
+        Rule(rule_id, "credential", prefix + r'"((?:[^"\\]|\\.)+)"'),
+        Rule(f"{rule_id}-sq", "credential", prefix + r"'((?:[^'\\]|\\.)+)'"),
+        Rule(f"{rule_id}-bare", "credential", prefix + r"""(?!['"])([^\s'"&;,]+)"""),
+    )
+
+
 #: Default rules. Order matters only to break ties between matches with the same span.
 DEFAULT_RULES: tuple[Rule, ...] = (
     Rule(
@@ -119,13 +133,28 @@ DEFAULT_RULES: tuple[Rule, ...] = (
         r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
     ),
     Rule("bearer-token", "bearer-token", r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]+=*)"),
-    Rule("connection-string", "connection-string", r"\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@]+:([^\s@/]+)@"),
-    Rule("azure-storage-key", "azure-storage-key", rf"AccountKey=({_B64}{{40,}})"),
     Rule(
+        "connection-string",
+        "connection-string",
+        r"\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@]{1,256}:([^\s]{1,256})@",
+    ),
+    Rule("azure-storage-key", "azure-storage-key", rf"AccountKey=({_B64}{{40,}})"),
+    *_credential_rules(
         "credential-assignment",
+        rf"(?i){_CRED_WORDS}[\"']?\s*[:=]\s*",
+    ),
+    *_credential_rules(
+        "credential-flag",
+        rf"(?i)(?<![\w-])--(?:[a-z0-9]+-)*{_CRED_WORDS}(?:\s+|=)(?!-)",
+    ),
+    *_credential_rules(
+        "credential-basic-user",
+        r"(?<![\w-])(?:-u|--user)(?:\s+|=)[\"']?[^\s:'\"]{1,256}:",
+    ),
+    Rule(
+        "basic-auth",
         "credential",
-        r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\b"
-        r"\s*[:=]\s*['\"]?([^\s'\"&;,]{6,})",
+        rf"(?i)\bauthorization\s*[:=]\s*['\"]?basic\s+({_B64}+)",
     ),
     Rule(
         "email",
@@ -161,7 +190,8 @@ class Redactor:
         self.rules = tuple(rules)
 
     def _hits(self, text: str) -> list[_Hit]:
-        protected = [m.span() for m in _PLACEHOLDER.finditer(text)]
+        protected = [m.span() for m in _PLACEHOLDER.finditer(text)]  # disjoint, sorted
+        protected_ends = [pe for _, pe in protected]
         hits: list[_Hit] = []
         for order, rule in enumerate(self.rules):
             for m in rule.regex.finditer(text):
@@ -169,16 +199,24 @@ class Redactor:
                 value = text[start:end]
                 if rule.validator is not None and not rule.validator(value):
                     continue
-                if any(start < pe and ps < end for ps, pe in protected):
+                i = bisect_right(protected_ends, start)  # first placeholder ending after start
+                if i < len(protected) and protected[i][0] < end:
                     continue
                 hits.append(_Hit(start, end, order, rule))
         # Secrets are chosen before personal data, so an overlapping PII match never hides a secret.
         hits.sort(key=lambda h: (h.rule.kind != "secret", h.start, -(h.end - h.start), h.order))
+        # Chosen hits are disjoint, so keeping them ordered by start leaves only two neighbours to check.
         chosen: list[_Hit] = []
+        starts: list[int] = []
         for h in hits:
-            if all(h.end <= c.start or c.end <= h.start for c in chosen):
-                chosen.append(h)
-        return sorted(chosen, key=lambda h: h.start)
+            i = bisect_right(starts, h.start)
+            if i > 0 and chosen[i - 1].end > h.start:
+                continue
+            if i < len(chosen) and chosen[i].start < h.end:
+                continue
+            starts.insert(i, h.start)
+            chosen.insert(i, h)
+        return chosen
 
     def text(self, text: str, path: str = "$") -> Redacted[str]:
         """Redact one string field."""
@@ -207,7 +245,7 @@ class Redactor:
     def _walk(self, obj: Any, path: str, receipts: list[Receipt], *, masked: bool) -> Any:  # noqa: ANN401
         if isinstance(obj, Mapping):
             return {
-                k: self._walk(v, f"{path}.{k}", receipts, masked=masked or bool(_SECRET_KEY.match(str(k))))
+                k: self._walk(v, f"{path}.{k}", receipts, masked=masked or bool(_SECRET_KEY.search(str(k))))
                 for k, v in obj.items()
             }
         if isinstance(obj, list | tuple):

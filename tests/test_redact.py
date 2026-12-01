@@ -131,13 +131,105 @@ def test_redact_text_shortcut() -> None:
         "password=" * 20_000,
         "x://" + "a" * 50_000 + ":" + "b" * 50_000,
         "eyJ" + "a" * 50_000 + ".eyJ" + "b" * 50_000,
+        "a://a:" * 20_000,
+        "a://a:b@" * 12_000 + "c" * 50_000,
+        '{"password":"' * 10_000,
+        '"password": "' + "\\" * 50_000,
+        "password='" + "a " * 50_000,
+        "--password " * 10_000,
+        "--" * 50_000 + "-" * 50_000,
+        "-u " + "a" * 50_000 + ":" + "b" * 50_000,
+        "-u a:" * 20_000,
+        "authorization: basic " + "A" * 100_000,
+        "token" * 20_000,
+        "Authorization: " * 10_000,
     ],
-    ids=range(8),
+    ids=range(20),
 )
 def test_rules_stay_linear_on_adversarial_input(evil: str) -> None:
     start = time.perf_counter()
     DEFAULT.text(evil)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('{"password":"hunter2hunter2"}', "hunter2hunter2"),
+        ('{"password": "hunter2hunter2"}', "hunter2hunter2"),
+        ("{'token': 'abc def ghi'}", "abc def ghi"),
+        ("--password hunter2hunter2", "hunter2hunter2"),
+        ("--db-password=hunter2", "hunter2"),
+        ('--token "two words"', "two words"),
+        ("curl -u bob:hunter2 https://x.io", "hunter2"),
+        ("curl --user bob:hunter2 https://x.io", "hunter2"),
+        ("Authorization: Basic Ym9iOmh1bnRlcjI=", "Ym9iOmh1bnRlcjI="),
+        ("password=abc", "abc"),
+        ("pwd: x1", "x1"),
+        ("postgres://u:p@ss/w0rd@host/db", "p@ss/w0rd"),
+        ("postgres://u:pa/ss@host/db", "pa/ss"),
+        ("dbPassword=s3cr3t", "s3cr3t"),
+        ("authToken: s3cr3t", "s3cr3t"),
+        ("apiKey=s3cr3t", "s3cr3t"),
+        ("clientSecret=s3cr3t", "s3cr3t"),
+        ("X-Api-Key: s3cr3t", "s3cr3t"),
+    ],
+)
+def test_credential_shapes_are_redacted(text: str, secret: str) -> None:
+    out = DEFAULT.text(text).value
+    assert secret not in out
+    assert ":credential[redacted" in out or ":connection-string[redacted" in out
+
+
+def test_credential_redaction_keeps_the_surrounding_shape() -> None:
+    assert DEFAULT.text('{"password":"hunter2hunter2"}').value == '{"password":"secret:credential[redacted]"}'
+    assert DEFAULT.text("curl -u bob:hunter2 x").value == "curl -u bob:secret:credential[redacted] x"
+    assert DEFAULT.text("postgres://u:p@ss/w0rd@host/db").value == (
+        "postgres://u:secret:connection-string[redacted]@host/db"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password reset requested",
+        "token count: 42",
+        "max_tokens=4096",
+        "tokenizer=bpe",
+        "the secretary: Jo",
+        "curl -u",
+        "see https://example.org/a@b",
+        "--tokens 5",
+        "--password",
+    ],
+)
+def test_ordinary_text_stays_unredacted(text: str) -> None:
+    assert DEFAULT.text(text).value == text
+
+
+def test_camel_case_mapping_keys_are_masked() -> None:
+    keys = [
+        "dbPassword",
+        "userPassword",
+        "authToken",
+        "sessionToken",
+        "apiKey",
+        "apiSecret",
+        "clientSecret",
+        "X-Api-Key",
+        "secretKey",
+        "privateKey",
+    ]
+    out = DEFAULT.value(dict.fromkeys(keys, "plain")).value
+    assert set(out.values()) == {"secret:credential[redacted]"}
+    ok = DEFAULT.value({"max_tokens": 4096, "tokenCount": 3, "name": "n"}).value
+    assert ok == {"max_tokens": 4096, "tokenCount": 3, "name": "n"}
+
+
+def test_new_shapes_are_idempotent() -> None:
+    for c in CANARIES:
+        once = DEFAULT.text(c.text).value
+        assert DEFAULT.text(once).value == once
 
 
 # --- CLI ----------------------------------------------------------------------------------
