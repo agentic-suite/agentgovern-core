@@ -17,6 +17,7 @@ from typing import Any
 
 from agentgovern import canonical
 from agentgovern.clock import FakeClock
+from agentgovern.record.ledger.checkpoint import Checkpoint, checkpoint_name
 from agentgovern.record.ledger.envelope import (
     GAP_TYPE,
     GENESIS_PREV,
@@ -246,6 +247,135 @@ SPECS: dict[str, Spec] = {
 }
 
 
+# --- vectors that need more than a chain: checkpoint files or a torn last line ----------------------
+#
+# They live next to the chain vectors but are kept apart in ``STORE_SPECS``: a chain-only verifier
+# (``chain.verify_chain``) cannot see a checkpoint or a torn tail, so the chain-only tests must not
+# run them. Each holds ``ledger.jsonl``, ``checkpoints/cp-<seq>.json`` (unsigned, attestation self)
+# and ``expected.json``, and is read by ``agentgovern verify`` through a store (``tests/verify_support.py``).
+
+#: a partial last line, cut mid-record, with no newline: what a crash during an append leaves (§5.4)
+TORN_TAIL = b'{"seq": 12, "ts": "2026-01-01T00:'
+
+
+def _cp(records: list[Record], seq: int) -> Checkpoint:
+    return Checkpoint(seq=seq, head_hash=records[seq]["hash"], count=seq + 1, at=records[seq]["ts"])
+
+
+def _store_files(records: list[Record], points: list[Checkpoint], tail: bytes = b"") -> dict[str, bytes]:
+    files = {"ledger.jsonl": b"".join(canonical.canonical_bytes(r) + b"\n" for r in records) + tail}
+    for point in points:
+        files[f"checkpoints/{checkpoint_name(point.seq)}"] = point.to_body()
+    return files
+
+
+def _rewrite(records: list[Record], seq: int, note: str) -> list[Record]:
+    """Edit the payload of record ``seq`` and recompute every hash from there: the chain still verifies."""
+    out = [dict(r) for r in records[:seq]]
+    prev = records[seq - 1]["hash"]
+    for old in records[seq:]:
+        payload = dict(old["payload"])
+        if old["seq"] == seq:
+            payload["note"] = note
+        env = Envelope.build(
+            seq=old["seq"], ts=old["ts"], type=old["type"], payload=payload, prev_hash=prev, ctx=old["ctx"]
+        )
+        out.append(env.to_dict())
+        prev = env.hash
+    return out
+
+
+def _tampered_rewrite() -> dict[str, bytes]:
+    original = build_chain()
+    points = [_cp(original, seq) for seq in (3, 7, 11)]  # taken before the rewrite
+    return _store_files(_rewrite(original, 5, "rewritten by someone with disk access"), points)
+
+
+def _truncated_vs_checkpoint() -> dict[str, bytes]:
+    original = build_chain()
+    points = [_cp(original, seq) for seq in (7, 11)]
+    return _store_files(original[:9], points)  # records 9..11 removed; the checkpoint at 11 remains
+
+
+def _torn_tail() -> dict[str, bytes]:
+    return _store_files(build_chain(), [], TORN_TAIL)
+
+
+@dataclass(frozen=True)
+class StoreSpec:
+    """A store vector: its files and the hand-stated verdict of ``agentgovern verify``."""
+
+    files: Callable[[], dict[str, bytes]]
+    exit: int
+    intact: bool
+    complete: str
+    signature_result: str
+    #: ``(seq, kind, window)``; ``window`` is ``(after_seq, through_seq)`` for a rewrite, else ``None``
+    breaks: list[tuple[int, str, tuple[int | None, int] | None]] = field(default_factory=list)
+    truncated_tail: int | None = None
+    note: str = ""
+
+    @property
+    def first_bad_seq(self) -> int | None:
+        return min((seq for seq, _, _ in self.breaks), default=None)
+
+
+STORE_SPECS: dict[str, StoreSpec] = {
+    "tampered-rewrite": StoreSpec(
+        _tampered_rewrite,
+        exit=6,
+        intact=False,
+        complete="unknown",
+        signature_result="invalid",
+        breaks=[(7, "checkpoint_head_mismatch", (3, 7)), (11, "checkpoint_head_mismatch", (3, 11))],
+        note="record 5 edited and every later hash recomputed; only the checkpoints taken before see it",
+    ),
+    "truncated-vs-checkpoint": StoreSpec(
+        _truncated_vs_checkpoint,
+        exit=6,
+        intact=False,
+        complete="unknown",
+        signature_result="invalid",
+        breaks=[(11, "chain_shorter_than_checkpoint", None)],
+        note="the chain ends at seq 8 but a checkpoint names seq 11",
+    ),
+    "torn-tail": StoreSpec(
+        _torn_tail,
+        exit=7,
+        intact=True,
+        complete="no",
+        signature_result="unsigned",
+        truncated_tail=len(TORN_TAIL),
+        note="the last line is cut mid-record; the intact prefix verifies (Q27: exit 7)",
+    ),
+}
+
+
+def store_expected_json(spec: StoreSpec) -> dict[str, Any]:
+    return {
+        "note": spec.note,
+        "intact": spec.intact,
+        "complete": spec.complete,
+        "first_bad_seq": spec.first_bad_seq,
+        "breaks": [
+            [seq, kind, None if window is None else {"after_seq": window[0], "through_seq": window[1]}]
+            for seq, kind, window in sorted(spec.breaks, key=lambda b: (b[0], b[1]))
+        ],
+        "signature_result": spec.signature_result,
+        "truncated_tail": spec.truncated_tail,
+        "exit": spec.exit,
+    }
+
+
+def store_vector_files(name: str) -> dict[str, bytes]:
+    """Every file of one store vector, ``expected.json`` included."""
+    files = STORE_SPECS[name].files()
+    files["expected.json"] = (
+        canonical.sorted_json(store_expected_json(STORE_SPECS[name]), indent=2) + "\n"
+    ).encode()
+    return files
+
+
 def expected_json(spec: Spec) -> dict[str, Any]:
     """The ``expected.json`` content for a spec."""
     out: dict[str, Any] = {
@@ -274,12 +404,17 @@ def vector_files(name: str) -> dict[str, bytes]:
 
 
 def write_vectors(root: Path = VECTOR_DIR) -> None:
-    """Write every vector under ``root``."""
+    """Write every vector (chain vectors and store vectors) under ``root``."""
     for name in SPECS:
         target = root / name
         target.mkdir(parents=True, exist_ok=True)
         for filename, data in vector_files(name).items():
             (target / filename).write_bytes(data)
+    for name in STORE_SPECS:
+        for relative, data in store_vector_files(name).items():
+            target = root / name / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
 
 
 def load_vector(directory: Path) -> tuple[list[bytes], dict[str, Any]]:
@@ -290,4 +425,4 @@ def load_vector(directory: Path) -> tuple[list[bytes], dict[str, Any]]:
 
 if __name__ == "__main__":
     write_vectors()
-    sys.stdout.write(f"wrote {len(SPECS)} vectors to {VECTOR_DIR}\n")
+    sys.stdout.write(f"wrote {len(SPECS) + len(STORE_SPECS)} vectors to {VECTOR_DIR}\n")

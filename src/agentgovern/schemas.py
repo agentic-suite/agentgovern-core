@@ -65,6 +65,108 @@ def _envelope_schema() -> dict[str, Any]:
     }
 
 
+def _verify_schema() -> dict[str, Any]:
+    """``agentgovern.verify.v1``: the ``agentgovern verify --json`` report (design/ledger.md §13.3).
+
+    Built from the verifier's own constants. Additive changes only within v1 (a new field is a v2).
+    """
+    from agentgovern.record import verify  # noqa: PLC0415 - verify imports the ledger; keep this module light
+    from agentgovern.record.sign.checkpoints import DISPLAY  # noqa: PLC0415
+
+    nullable_int: dict[str, Any] = {"type": ["integer", "null"]}
+    nullable_str: dict[str, Any] = {"type": ["string", "null"]}
+    results = sorted(DISPLAY.values())
+    labels = sorted(DISPLAY)
+    artifact: dict[str, Any] = {
+        "result": {"enum": results},
+        "label": {"enum": labels},
+        "key_id": nullable_str,
+        "alg": nullable_str,
+        "attestation": {"enum": ["keyed", "self"]},
+        "trust_file": nullable_str,
+        "matches_chain": {"type": "boolean"},
+        "reason": {"type": "string"},
+    }
+    integer: dict[str, Any] = {"type": "integer"}
+    string: dict[str, Any] = {"type": "string"}
+
+    def obj(properties: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "object", "required": sorted(properties), "properties": properties}
+
+    def array(items: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "array", "items": items}
+
+    seq_list = array({"type": "integer", "minimum": 0})
+    window = obj({"after_seq": nullable_int, "through_seq": integer})
+    properties: dict[str, Any] = {
+        "schema": {"const": verify.REPORT_SCHEMA},
+        "ledger_id": nullable_str,
+        "format": nullable_int,
+        "records": {"type": "integer", "minimum": 0},
+        "range": obj({"first_seq": nullable_int, "last_seq": nullable_int}),
+        "head_hash": nullable_str,
+        "verdicts": obj(
+            {
+                "intact": {"enum": ["yes", "no"]},
+                "complete": {"enum": ["yes", "no", "unknown"]},
+                "leak_free": {"const": verify.NOT_CHECKED},
+                "checkpoints": {"enum": ["yes", "no", "none"]},
+            }
+        ),
+        "signature_result": {"enum": results},
+        "first_bad_seq": nullable_int,
+        "breaks": array(
+            obj(
+                {
+                    "seq": nullable_int,
+                    "kind": string,
+                    "detail": string,
+                    "window": {"oneOf": [{"type": "null"}, window]},
+                }
+            )
+        ),
+        "checkpoints": array(obj({"seq": integer, **artifact})),
+        "segments": array(obj({"id": string, "first_seq": integer, "last_seq": integer, **artifact})),
+        "rotations": array(
+            obj(
+                {
+                    "seq": integer,
+                    "result": {"enum": results},
+                    "label": {"enum": labels},
+                    "old_key_id": nullable_str,
+                    "new_key_id": nullable_str,
+                    "reason": string,
+                }
+            )
+        ),
+        "gaps": seq_list,
+        "tombstones": seq_list,
+        "purges": seq_list,
+        "recorder_state": array(
+            obj({"seq": integer, "kind": string, "key": nullable_str, "config_digest": nullable_str})
+        ),
+        "truncated_tail": {"oneOf": [{"type": "null"}, obj({"bytes": integer, "after_seq": nullable_int})]},
+        "warnings": array(obj({"seq": integer, "kind": string, "detail": string})),
+        "run": {"type": ["object", "null"]},
+        "not_covered": array(string),
+        "forensic_statement": string,
+        "exit": {"enum": [0, 4, 6, 7]},
+    }
+    return {
+        "$schema": _DIALECT,
+        "$id": verify.REPORT_SCHEMA,
+        "title": "Verify report",
+        "description": (
+            "The result of `agentgovern verify --json`. Intact, complete and leak_free are three separate "
+            "verdicts; signature_result is the weakest result of every checkpoint, segment seal and key "
+            "rotation, never the strongest. Holds seq, type, hashes, key ids and counts: no payload."
+        ),
+        "type": "object",
+        "required": sorted(properties),
+        "properties": properties,
+    }
+
+
 def _events_markdown(entries: list[Entry]) -> str:
     """The generated event reference (design/ledger.md §18)."""
     lines = [
@@ -111,9 +213,15 @@ def generated_event_files() -> dict[str, str]:
     return out
 
 
+def generated_verify_files() -> dict[str, str]:
+    """The ``agentgovern.verify.v1`` report schema."""
+    schema = _verify_schema()
+    return {f"schemas/{schema['$id']}.json": sorted_json(schema, indent=2) + "\n"}
+
+
 def generated_files() -> dict[str, str]:
     """Every generated file ``make generate`` writes through this module."""
-    return {**generated_schemas(), **generated_event_files()}
+    return {**generated_schemas(), **generated_event_files(), **generated_verify_files()}
 
 
 def write_schemas(root: str | Path) -> None:

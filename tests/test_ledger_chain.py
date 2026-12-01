@@ -51,7 +51,10 @@ def test_committed_vectors_are_reproducible(name: str) -> None:
 
 
 def test_no_stray_vector_directories() -> None:
-    assert sorted(p.name for p in vec.VECTOR_DIR.iterdir() if p.is_dir()) == sorted(vec.SPECS)
+    # chain vectors (run here, chain only) and store vectors (checkpoints or a torn tail; run by verify)
+    assert sorted(p.name for p in vec.VECTOR_DIR.iterdir() if p.is_dir()) == sorted(
+        [*vec.SPECS, *vec.STORE_SPECS]
+    )
 
 
 def test_tombstoned_record_still_verifies() -> None:

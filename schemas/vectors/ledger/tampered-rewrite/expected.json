@@ -1,0 +1,27 @@
+{
+  "breaks": [
+    [
+      7,
+      "checkpoint_head_mismatch",
+      {
+        "after_seq": 3,
+        "through_seq": 7
+      }
+    ],
+    [
+      11,
+      "checkpoint_head_mismatch",
+      {
+        "after_seq": 3,
+        "through_seq": 11
+      }
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 7,
+  "intact": false,
+  "note": "record 5 edited and every later hash recomputed; only the checkpoints taken before see it",
+  "signature_result": "invalid",
+  "truncated_tail": null
+}
