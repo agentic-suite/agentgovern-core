@@ -80,6 +80,35 @@ Built from the `pytest.mark.req(...)` markers in `tests/`. "M0 part" means the r
 | RE-40 | `test_redact.py` | M0 part: the redactor core |
 | AP-5 | `test_clock.py` | M0 part: clock and deadline primitives; the persisted approval timers come with approvals |
 
+## Requirement to test, 0.1.0-M1
+
+Built from the `pytest.mark.req(...)` markers in `tests/`. The third column names the modules under `src/agentgovern/` that implement the requirement. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part1-foundation-ledger.md#milestone-010-m1--ledger-signing--event-registry).
+
+| Requirement | Test files | Scope in M1 |
+|---|---|---|
+| RE-1 | `test_ledger_chain.py`, `test_ledger_envelope.py`, `test_ledger_tombstone.py` | `record/ledger/envelope.py`, `chain.py`, `writer.py` (tombstone), `recovery.py`: envelope, hash over `payload_digest`, genesis, tombstone that still verifies |
+| RE-2 | `test_ledger_crash.py`, `test_ledger_lock.py`, `test_ledger_writer.py` | `record/ledger/lock.py`, `writer.py`, `recovery.py`: advisory lock, stale-lock detection, crash-safe append |
+| RE-3 | `test_ledger_jsonl.py`, `test_ledger_sink.py`, `test_ledger_sink_conformance.py`, `test_ledger_sqlite.py` | `record/ledger/sink.py`, `jsonl.py`, `sqlite.py`: JSON Lines and SQLite sinks, capability flags; Postgres is declared, not built |
+| RE-4 | `test_ledger_transaction.py` | `record/ledger/transaction.py`: one atomic append with an external participant; the credential and approval participants come in M6 and M8 |
+| RE-5 | `test_frozen_stores.py`, `test_ledger_genesis.py`, `test_store_format.py` | `record/ledger/format.py`, `writer.py` (genesis): format 1, unknown version refused by name, frozen-store fixtures |
+| RE-7 | `test_ledger_checkpoint.py`, `test_ledger_checkpoint_audit.py`, `test_ledger_continuous_verify.py`, `test_ledger_segments.py` | `record/ledger/checkpoint.py`, `writer.py`: checkpoints, segment seals, incremental and periodic verify, health flip |
+| RE-8 | `test_ledger_gap.py` | `record/ledger/recovery.py`, `writer.py`: chained `recording-gap` record on a stale tail |
+| RE-9 | `test_cli_rejects.py`, `test_rejects.py` | `record/rejects.py`: bounded owner-only rejects store, `rejects list \| inspect \| requeue \| clear` |
+| RE-10 | `test_cli_verify.py`, `test_verify.py` | `record/verify.py`, `record/ledger/chain.py`, `cli.py`: offline verify, report `agentgovern.verify.v1`, conformance vectors; see [verify.md](../reference/verify.md) |
+| RE-13 | `test_recorder_state.py` | `record/ledger/state.py`, `record/events/definitions_recorder.py`: recorder-state records, coalesced repeats |
+| RE-13a | `test_ledger_validation.py`, `test_record_phase.py` | `record/events/phase.py`: `record_phase` and `enforced_by`, `unknown` without evidence |
+| RE-20 | `test_sign_keys.py`, `test_sign_signer.py` | `record/sign/keys.py`, `signer.py`, `install.py` (`init` creates the key): Ed25519 keys, `0600` storage, purpose enforced; see [keys-and-trust.md](../reference/keys-and-trust.md) |
+| RE-21 | `test_cli_verify.py`, `test_sign_checkpoints.py`, `test_verify.py` | `record/sign/checkpoints.py`, `record/verify.py`: signed checkpoints and seals, `keyed` versus `self` |
+| RE-22 | `test_cli_verify.py`, `test_sign_rotation.py`, `test_sign_trust.py`, `test_sign_vectors.py`, `test_verify.py` | `record/sign/rotation.py`, `trust.py`, `record/verify.py`: rotation records, trust file and overlay, every PRD 20 §4 result has a vector |
+| RE-30 | `test_event_registry.py`, `test_event_schemas.py`, `test_ledger_validation.py` | `record/events/registry.py`, `schemas.py`: one registry, published schemas, unregistered type rejected |
+| RE-31 | `test_event_registry.py`, `test_event_schemas.py` | `record/events/definitions_security.py`: security events registered with schemas |
+| RE-32 | `test_event_registry.py`, `test_event_schemas.py` | `record/events/definitions_flow.py`, `definitions_ledger.py`: flow events registered with schemas |
+| RE-33 | `test_authz_taxonomy.py` | `record/events/authz.py`: `authorization.source` taxonomy and derivation, never inferred from `outcome=ok` |
+| RE-35 | `test_schema_conformance.py`, `test_schema_stewardship.py` | `schemas.py`, `scripts/check_schema_changes.py`: changelog per schema, CI fails an unversioned change, emitter and consumer conformance |
+| IN-8 | `test_ledger_dedup.py` | `record/ledger/dedup.py`: dedup keyed by `(session_id, span_id, step_type)`, window survives restart |
+
+Every M1 requirement listed in the WBS has at least one test with its id. RE-34 is not in the M1 WBS table.
+
 The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).
 
 Which release each journey passes in is in [PRD 04 §2](04-users-and-cujs.md#journeys-by-release); which release each requirement and gate ships in is the Release column of [PRD 05](05-features.md) and [PRD 07](07-success-metrics.md).
