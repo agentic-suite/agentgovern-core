@@ -44,13 +44,18 @@ class ServiceError(Exception):
 # --- runtime directory and paths -------------------------------------------------------------
 
 
-def runtime_dir(env: dict[str, str] | None = None) -> Path:
-    """Return the per-user runtime directory, creating it 0700 and verifying owner and mode."""
+def runtime_dir_path(env: dict[str, str] | None = None) -> Path:
+    """Where the per-user runtime directory is. Pure: creates and checks nothing (``doctor``)."""
     environ = os.environ if env is None else env
-    uid = os.getuid()
     xdg = environ.get("XDG_RUNTIME_DIR")
     tmp = Path(environ.get("TMPDIR") or "/tmp")  # noqa: S108
-    path = Path(xdg) / "agentgovern" if xdg else tmp / f"agentgovern-{uid}"
+    return Path(xdg) / "agentgovern" if xdg else tmp / f"agentgovern-{os.getuid()}"
+
+
+def runtime_dir(env: dict[str, str] | None = None) -> Path:
+    """Return the per-user runtime directory, creating it 0700 and verifying owner and mode."""
+    uid = os.getuid()
+    path = runtime_dir_path(env)
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:

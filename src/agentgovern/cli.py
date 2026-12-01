@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -108,6 +109,21 @@ def _cmd_redact(args: argparse.Namespace) -> int:
     return ExitCode.OK
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from agentgovern import doctor  # noqa: PLC0415
+    from agentgovern.canonical import sorted_json  # noqa: PLC0415
+
+    ctx = doctor.build_context(env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
+    results = doctor.run_checks(ctx)
+    if args.json:
+        print(sorted_json(doctor.document(results, explain=args.explain)))
+    else:
+        sys.stdout.write(doctor.render(results, explain=args.explain, plain=args.plain))
+    return doctor.exit_code(results)
+
+
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
     reg = CommandRegistry()
 
@@ -125,7 +141,14 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     # Setup
     add("init", "Setup", "Install agentgovern for this project (consent-first).", writes=True, yes=True)
     add("uninstall", "Setup", "Restore every file init changed.", writes=True, yes=True)
-    add("doctor", "Setup", "Run ordered health checks.", read=True)
+    add(
+        "doctor",
+        "Setup",
+        "Run ordered health checks.",
+        read=True,
+        handler=_cmd_doctor,
+        options=(("--explain", "say why each check exists"),),
+    )
     add("config explain", "Setup", "Show the effective config and where each value came from.", read=True)
     add("channels", "Setup", "List approval channels and their assurance.", read=True)
     add("selftest", "Setup", "Run the redaction and integrity self-tests.", read=True)

@@ -137,6 +137,11 @@ class TimeGuard:
     def clock(self) -> Clock:
         return self._clock
 
+    @property
+    def high_water(self) -> datetime | None:
+        """The loaded or current high-water mark; ``None`` when there is none (read-only view)."""
+        return self._high
+
     def now(self) -> datetime:
         """Effective now: never earlier than any time this guard has returned or loaded."""
         raw = _to_utc(self._clock.now())

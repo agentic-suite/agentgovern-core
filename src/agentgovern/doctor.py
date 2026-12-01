@@ -1,0 +1,350 @@
+"""``agentgovern doctor``: ordered, read-only health checks (0.13, X-3, design base §12.2).
+
+A check is a function of a ``DoctorContext`` that returns ``(status, detail, fix)``. Checks run in
+``order``; one that raises becomes a ``fail`` with a fixed message, so no traceback and no value from
+the exception ever reaches output. Every detail and fix passes through the redactor.
+
+``doctor`` never creates, writes or chmods anything: the store, the runtime directory and the
+high-water file are only inspected. Exit code: 4 (``FAIL_CLOSED``) on any ``fail``; ``warn`` is 0.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import stat
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Literal
+
+from agentgovern.clock import Clock, SystemClock, TimeGuard
+from agentgovern.config import SYSTEM_PATH, EffectiveConfig, load_default
+from agentgovern.errors import AgentgovernError, ExitCode
+from agentgovern.layout import StoreResolution, check_modes, resolve_store
+from agentgovern.redact import DEFAULT
+from agentgovern.service.socket import runtime_dir_path
+
+Status = Literal["ok", "warn", "fail"]
+Outcome = tuple[Status, str, str | None]
+
+SCHEMA = "agentgovern.doctor.v1"
+#: Where the persisted wall-time high-water mark lives, relative to the store (design base §9).
+HIGH_WATER_FILE = "high-water"
+MIN_FREE_BYTES = 100 * 1024 * 1024
+SUPPORTED_PYTHON = ((3, 11), (3, 13))
+INTERNAL_DETAIL = "internal error in check"
+INTERNAL_FIX = "Run agentgovern doctor again; if it repeats, report a bug and do not paste secrets"
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    id: str
+    status: Status
+    detail: str
+    fix: str | None
+
+
+@dataclass(frozen=True)
+class Check:
+    id: str
+    order: int
+    explain: str
+    fn: Callable[[DoctorContext], Outcome]
+
+
+def _free_bytes(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+@dataclass(frozen=True)
+class DoctorContext:
+    """Everything a check may look at, injected so checks run against tmp dirs and fakes."""
+
+    store: StoreResolution
+    env: Mapping[str, str]
+    cwd: Path
+    home: Path
+    clock: Clock
+    config: EffectiveConfig | None
+    config_error: AgentgovernError | None
+    runtime_dir: Path
+    uid: int
+    python: tuple[int, int]
+    platform: str
+    free_bytes: Callable[[Path], int] = _free_bytes
+
+
+def build_context(  # noqa: PLR0913 - every input is an injected fact about the environment
+    *,
+    env: Mapping[str, str],
+    cwd: Path,
+    home: Path,
+    clock: Clock | None = None,
+    flag: Path | None = None,
+    system: Path | None = SYSTEM_PATH,
+) -> DoctorContext:
+    """Resolve the store, load the config (keeping the error) and the runtime directory path."""
+    store = resolve_store(flag=flag, env=env, cwd=cwd, home=home)
+    config: EffectiveConfig | None = None
+    error: AgentgovernError | None = None
+    try:
+        config = load_default(cwd=cwd, home=home, env=env, flags={}, home_flag=flag, system=system)
+    except AgentgovernError as exc:
+        error = exc
+    return DoctorContext(
+        store=store,
+        env=env,
+        cwd=cwd,
+        home=home,
+        clock=clock or SystemClock(),
+        config=config,
+        config_error=error,
+        runtime_dir=runtime_dir_path(dict(env)),
+        uid=os.getuid(),
+        python=(sys.version_info.major, sys.version_info.minor),
+        platform=sys.platform,
+    )
+
+
+# --- helpers ---------------------------------------------------------------------------------
+
+
+def _quote(path: Path) -> str:
+    return shlex.quote(str(path))
+
+
+def _nearest_existing(path: Path) -> Path:
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            return candidate
+    return path  # pragma: no cover - the filesystem root always exists
+
+
+# --- the checks ------------------------------------------------------------------------------
+
+
+def check_config(ctx: DoctorContext) -> Outcome:
+    if ctx.config_error is not None:
+        return (
+            "fail",
+            ctx.config_error.message,
+            "Correct the value named above, then run agentgovern doctor again",
+        )
+    assert ctx.config is not None  # noqa: S101 - build_context sets exactly one of the two
+    return "ok", f"config loads (digest {ctx.config.digest})", None
+
+
+def check_store_resolved(ctx: DoctorContext) -> Outcome:
+    return "ok", f"{ctx.store.path} ({ctx.store.source})", None
+
+
+def check_store_writable(ctx: DoctorContext) -> Outcome:
+    store = ctx.store.path
+    fix = "Pick a writable directory with --home or AGENTGOVERN_HOME"
+    if store.exists():
+        if not store.is_dir():
+            return "fail", f"{store} exists and is not a directory", fix
+        if not os.access(store, os.W_OK | os.X_OK):
+            return "fail", f"{store} is not writable", fix
+        return "ok", f"{store} is writable", None
+    parent = _nearest_existing(store)
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return "fail", f"{store} does not exist and {parent} is not writable", fix
+    return "ok", f"not created yet; {parent} is writable, so init can create it", None
+
+
+def check_store_modes(ctx: DoctorContext) -> Outcome:
+    if not ctx.store.path.is_dir():
+        return "ok", "not created yet", None
+    findings = check_modes(ctx.store.path)
+    if not findings:
+        return "ok", "every entry is owner-only and owned by you", None
+    shown = findings[:5]
+    more = f" (+{len(findings) - len(shown)} more)" if len(findings) > len(shown) else ""
+    detail = f"{len(findings)} entries are loose or not yours: " + ", ".join(
+        f"{f.path.name} is {f.mode:o}" for f in shown
+    )
+    return "warn", detail + more, "; ".join(f.fix for f in shown) + more
+
+
+def check_disk_free(ctx: DoctorContext) -> Outcome:
+    where = _nearest_existing(ctx.store.path)
+    free = ctx.free_bytes(where)
+    mib = free // (1024 * 1024)
+    if free < MIN_FREE_BYTES:
+        return (
+            "warn",
+            f"{mib} MiB free, below the 100 MiB minimum",
+            f"Free space on the disk that holds {where}",
+        )
+    return "ok", f"{mib} MiB free", None
+
+
+def check_sockets(ctx: DoctorContext) -> Outcome:
+    path = ctx.runtime_dir
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "ok", f"not created yet: {path}", None
+    if not stat.S_ISDIR(info.st_mode):
+        return "fail", f"runtime path is not a directory: {path}", f"Move {_quote(path)} aside"
+    if info.st_uid != ctx.uid:
+        return (
+            "fail",
+            f"runtime directory {path} is owned by uid {info.st_uid}, not {ctx.uid}",
+            "Remove it as its owner, or point XDG_RUNTIME_DIR at a directory you own",
+        )
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        return (
+            "fail",
+            f"runtime directory {path} has loose mode {mode:04o}",
+            f"chmod 700 {_quote(path)}",
+        )
+    return "ok", f"{path} is owner-only", None
+
+
+def check_clock(ctx: DoctorContext) -> Outcome:
+    path = ctx.store.path / HIGH_WATER_FILE
+    guard = TimeGuard(ctx.clock, path)  # loading only; now() is never called, so nothing is written
+    if guard.load_error is not None:
+        return (
+            "warn",
+            f"{guard.load_error}; the clock guard has no protection until the next write",
+            f"Inspect {_quote(path)}; agentgovern replaces it on its next write",
+        )
+    high = guard.high_water
+    if high is None:
+        return "ok", "no high-water mark yet (first run)", None
+    tolerance = ctx.config.config.clock.skew_tolerance_s if ctx.config is not None else 60
+    behind = high - ctx.clock.now()
+    if behind > timedelta(seconds=tolerance):
+        return (
+            "warn",
+            f"wall clock is {int(behind.total_seconds())} s behind the high-water mark "
+            f"(tolerance {tolerance} s)",
+            "Correct the system clock; effective time never goes backward, so deadlines stay safe",
+        )
+    return "ok", f"wall clock is within {tolerance} s of the high-water mark", None
+
+
+def check_python(ctx: DoctorContext) -> Outcome:
+    low, high = SUPPORTED_PYTHON
+    version = f"{ctx.python[0]}.{ctx.python[1]}"
+    supported = f"{low[0]}.{low[1]} to {high[0]}.{high[1]}"
+    if ctx.python < low:
+        return "fail", f"Python {version} is too old (supported {supported})", f"Install Python {supported}"
+    if ctx.python > high:
+        return "warn", f"Python {version} is newer than tested ({supported})", f"Use Python {supported}"
+    return "ok", f"Python {version}", None
+
+
+def check_os(ctx: DoctorContext) -> Outcome:
+    if ctx.platform == "darwin" or ctx.platform.startswith("linux"):
+        return "ok", ctx.platform, None
+    return (
+        "fail",
+        f"{ctx.platform} is not supported; agentgovern runs on macOS and Linux",
+        "Use macOS or Linux (WSL2 counts as Linux)",
+    )
+
+
+CHECKS: tuple[Check, ...] = (
+    Check(
+        "config.loads",
+        10,
+        "Every command reads the layered config; a bad key must fail closed.",
+        check_config,
+    ),
+    Check(
+        "store.resolved",
+        20,
+        "Shows which store is in use and why, so you never edit the wrong one.",
+        check_store_resolved,
+    ),
+    Check(
+        "store.writable", 30, "Records can only be kept if the store can be written.", check_store_writable
+    ),
+    Check(
+        "store.modes",
+        40,
+        "The store holds sensitive records; it must be owner-only and yours.",
+        check_store_modes,
+    ),
+    Check(
+        "store.disk_free",
+        50,
+        "A full disk stops the ledger from recording, which fails closed.",
+        check_disk_free,
+    ),
+    Check("sockets.dir_modes", 60, "Local sockets are only as private as their directory.", check_sockets),
+    Check(
+        "clock.skew",
+        70,
+        "Deadlines trust time; a clock behind its saved high-water mark is suspect.",
+        check_clock,
+    ),
+    Check("python.version", 80, "Only the tested Python versions are supported.", check_python),
+    Check("os.supported", 90, "Owner-only sockets and file modes need macOS or Linux.", check_os),
+)
+
+
+# --- running and output ----------------------------------------------------------------------
+
+
+def _clean(text: str) -> str:
+    return DEFAULT.text(text).value
+
+
+def run_checks(ctx: DoctorContext, checks: Sequence[Check] = CHECKS) -> list[CheckResult]:
+    """Run ``checks`` in ``order``. Never raises; every string is redacted."""
+    results: list[CheckResult] = []
+    for check in sorted(checks, key=lambda c: c.order):
+        try:
+            status, detail, fix = check.fn(ctx)
+        except Exception:  # a check must never take doctor down or leak its error
+            status, detail, fix = "fail", INTERNAL_DETAIL, INTERNAL_FIX
+        results.append(CheckResult(check.id, status, _clean(detail), _clean(fix) if fix else None))
+    return results
+
+
+def exit_code(results: Sequence[CheckResult]) -> ExitCode:
+    return ExitCode.FAIL_CLOSED if any(r.status == "fail" for r in results) else ExitCode.OK
+
+
+def explanations(checks: Sequence[Check] = CHECKS) -> dict[str, str]:
+    return {c.id: c.explain for c in checks}
+
+
+def document(results: Sequence[CheckResult], *, explain: bool = False) -> dict[str, object]:
+    why = explanations()
+    rows: list[dict[str, object]] = []
+    for r in results:
+        row: dict[str, object] = {"id": r.id, "status": r.status, "detail": r.detail, "fix": r.fix}
+        if explain:
+            row["explain"] = why.get(r.id, "")
+        rows.append(row)
+    return {"schema": SCHEMA, "checks": rows}
+
+
+def render(results: Sequence[CheckResult], *, explain: bool = False, plain: bool = False) -> str:
+    why = explanations()
+    lines: list[str] = []
+    for r in results:
+        if plain:
+            lines.append(f"{r.status}\t{r.id}\t{r.detail}")
+            if r.fix:
+                lines.append(f"fix\t{r.id}\t{r.fix}")
+            if explain:
+                lines.append(f"why\t{r.id}\t{why.get(r.id, '')}")
+            continue
+        lines.append(f"{r.status:<4}  {r.id}  {r.detail}")
+        if r.fix:
+            lines.append(f"    fix: {r.fix}")
+        if explain:
+            lines.append(f"    why: {why.get(r.id, '')}")
+    return "\n".join(lines) + "\n"
