@@ -136,7 +136,7 @@ def _deleted_middle() -> list[Record]:
 
 def _tombstoned() -> list[Record]:
     chain = build_chain()
-    _append_event(chain, TOMBSTONED_TYPE, {"seq": 4, "reason": "retention"})
+    _append_event(chain, TOMBSTONED_TYPE, {"seq": 4, "reason": "retention", "hold_checked": True})
     _tombstone(chain[4], chain[-1]["ts"])
     return chain
 

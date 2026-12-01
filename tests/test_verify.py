@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from agentgovern import canonical
 from agentgovern.clock import FakeClock
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.record import verify
@@ -32,7 +34,7 @@ RUN_OTHER = "01JRUNDDDDDDDDDDDDDDDDDDDD"
 
 
 def _lines(records: list[dict[str, Any]]) -> list[bytes]:
-    return [json.dumps(r).encode() for r in records]
+    return [canonical.canonical_bytes(r) for r in records]
 
 
 def _chain_with_runs() -> list[dict[str, Any]]:
@@ -508,3 +510,25 @@ def test_sqlite_ledger_is_read_without_creating_files(tmp_path: Path) -> None:
     before = sorted(p.name for p in (store / "ledger").iterdir())
     assert verify.verify_dir(store / "ledger").exit_code == ExitCode.OK
     assert sorted(p.name for p in (store / "ledger").iterdir()) == before
+
+
+# --- stored bytes must be the canonical record (M1-CR-VER-02) ----------------------------------
+
+REFORMATTED: dict[str, Callable[[bytes], bytes]] = {
+    "indented": lambda b: json.dumps(json.loads(b), indent=1).encode(),
+    "spaces": lambda b: json.dumps(json.loads(b)).encode(),
+    "crlf": lambda b: b + b"\r",
+    "bom": lambda b: b"\xef\xbb\xbf" + b,
+    "utf16": lambda b: b.decode().encode("utf-16"),
+    "duplicate-key": lambda b: b'{"payload":{"smuggled":1},' + b[1:],
+    "two-newlines": lambda b: b + b"\n\n",
+}
+
+
+@pytest.mark.parametrize("change", REFORMATTED.values(), ids=REFORMATTED.keys())
+def test_a_line_that_is_not_canonical_is_a_break(change: Callable[[bytes], bytes]) -> None:
+    lines = _vector("valid")
+    lines[2] = change(lines[2])
+    report = verify.verify_lines(lines)
+    assert [(b.seq, b.kind) for b in report.breaks] == [(2, "invalid_record")]
+    assert report.exit_code == ExitCode.INTEGRITY

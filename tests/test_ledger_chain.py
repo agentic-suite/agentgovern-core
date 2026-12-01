@@ -207,3 +207,102 @@ def test_ts_regression_is_a_warning_and_an_unrehashed_edit_still_breaks() -> Non
 
 def test_every_break_kind_maps_to_a_registered_reason() -> None:
     assert set(chain.BREAK_REASONS.values()) <= set(REASON_CODES)
+
+
+# --- totality: tampered input is a break, never a raw exception (M1-CR-CORE-03) ----------------
+
+
+def _line(record: Any) -> bytes:
+    return canonical.canonical_bytes(record)
+
+
+def _with_line(seq: int, line: bytes, count: int = 5) -> list[bytes]:
+    lines = [_line(r) for r in vec.build_chain(count)]
+    lines[seq] = line
+    return lines
+
+
+def _edited(field: str, text: bytes, seq: int = 2) -> bytes:
+    """Record ``seq`` with the raw JSON ``text`` put in place of ``field``'s value."""
+    record = vec.build_chain(5)[seq]
+    record[field] = "@@"
+    return _line(record).replace(b'"@@"', text)
+
+
+HOSTILE: dict[str, bytes] = {
+    "float-payload": _edited("payload", b'{"n":1.5}'),
+    "nan-ctx": _edited("ctx", b'{"n":NaN}'),
+    "infinity": _edited("payload", b'{"n":Infinity}'),
+    "lone-surrogate": _edited("payload", b'{"n":"\\ud800"}'),
+    "surrogate-key": _edited("ctx", b'{"\\ud800":1}'),
+    "surrogate-type": _edited("type", b'"\\udfff"'),
+    "deep-payload": _edited("payload", b'{"n":' + b"[" * 100_000 + b"]" * 100_000 + b"}"),
+    "deep-parsable": _edited("payload", b'{"n":' + b"[" * 3_000 + b"]" * 3_000 + b"}"),
+    "deep-line": b"[" * 200_000,
+    "huge-int": _edited("payload", b'{"n":' + b"9" * 10_000 + b"}"),
+    "huge-seq": _edited("seq", b"9" * 4_300),
+}
+
+
+@pytest.mark.parametrize("line", HOSTILE.values(), ids=HOSTILE.keys())
+def test_hostile_line_is_an_invalid_record_and_never_raises(line: bytes) -> None:
+    res = chain.verify_chain(_with_line(2, line))
+    assert (2, "invalid_record") in _kinds(res)
+    assert res.first_bad_seq == 2
+    assert res.exit_code == ExitCode.INTEGRITY
+    assert res.records == 5
+
+
+def test_a_float_in_a_dict_record_is_a_break_too() -> None:
+    records = vec.build_chain(5)
+    records[2]["payload"] = {"n": 1.5}
+    res = chain.verify_chain(records)
+    assert _kinds(res) == [(2, "invalid_record")]  # one edit, one break: the next record still links
+
+
+# --- smuggled fields and forged tombstones (M1-CR-VER-02) ------------------------------------
+
+
+def test_an_unknown_top_level_field_is_a_break() -> None:
+    records = vec.build_chain(5)
+    records[2]["smuggled"] = "data"
+    for stream in (records, [_line(r) for r in records]):
+        res = chain.verify_chain(stream)
+        assert _kinds(res) == [(2, "invalid_record")]
+        assert "data" not in res.breaks[0].detail  # no content in the report
+
+
+def _tombstoned_chain() -> list[dict[str, Any]]:
+    lines, _ = vec.load_vector(vec.VECTOR_DIR / "tombstoned")
+    return [json.loads(line) for line in lines]
+
+
+FORGED_TOMBSTONES: dict[str, dict[str, Any]] = {
+    "reason": {"reason": "something else"},
+    "at": {"at": "2026-01-05T00:00:00.000000Z"},
+    "hold-checked": {"hold_checked": False},
+    "hold-checked-int": {"hold_checked": 1},
+    "extra-field": {"smuggled": "data"},
+}
+
+
+@pytest.mark.parametrize("change", FORGED_TOMBSTONES.values(), ids=FORGED_TOMBSTONES.keys())
+def test_a_tombstone_that_differs_from_its_event_is_invalid(change: dict[str, Any]) -> None:
+    records = _tombstoned_chain()
+    assert chain.verify_chain(records).intact
+    records[4]["tombstone"].update(change)
+    assert _kinds(chain.verify_chain(records)) == [(4, "tombstone_invalid")]
+
+
+# --- bounded lines (M1-CR-VER-16) ---------------------------------------------------------------
+
+
+def test_a_line_above_the_bound_is_a_break(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = [_line(r) for r in vec.build_chain(5)]
+    monkeypatch.setattr(chain, "MAX_LINE_BYTES", max(len(line) for line in lines))
+    assert chain.verify_chain(lines).intact
+    lines[2] = b" " * (chain.MAX_LINE_BYTES + 1)
+    res = chain.verify_chain(lines)
+    assert (2, "invalid_record") in _kinds(res)
+    assert "longer than" in res.breaks[0].detail
+    assert chain.parse_line(lines[2]) is None
