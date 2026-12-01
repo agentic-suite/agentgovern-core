@@ -19,9 +19,9 @@ agentgovern verify [--run <id>] [--no-children] [--trust <file>] [--json] [--pla
 | `--plain` | Print one `key=value` fact per line. Ignored with `--json`. |
 | `--home <dir>` | The store directory itself (not its parent). It wins over `AGENTGOVERN_HOME`, a project `.agentgovern/` and `~/.agentgovern/`, in that order of precedence. |
 
-The store is read from `<store>/ledger/`. If `ledger.db` is there, it is read. Otherwise the `seg-*.jsonl` files are read in name order. Checkpoints and seals are read from the same place. Public keys are looked up under the store (see [keys-and-trust.md](keys-and-trust.md#resolving-a-public-key)).
+The store is read from `<store>/ledger/`. If `ledger.db` is there, it is read. Otherwise the `seg-*.jsonl` files are read in name order. A store holding both is a break (`store_mixed`, exit 6). Checkpoints and seals are read from the same place. Public keys are looked up under the store (see [keys-and-trust.md](keys-and-trust.md#resolving-a-public-key)).
 
-`--run` is a filter on the report, not a partial check. A run id that no record carries exits 2 (`identifier_invalid`) and prints no report. `--no-children` without `--run` does nothing.
+`--run` is a filter on the report, not a partial check. A run id that no record carries exits 2 (`identifier_invalid`) and prints no report, unless the ledger itself fails: then the report is printed with `run` null, a `run_not_found` warning and the ledger's exit code. A store or user trust file that cannot be parsed works the same way: exit 2 when the ledger verifies, otherwise the report with the error on stderr. A `--trust` file that cannot be parsed always exits 2. `--no-children` without `--run` does nothing.
 
 ## What it checks
 
@@ -29,7 +29,7 @@ One streaming pass over the stored lines, then a cross-check against the sidecar
 
 | Check | Break kind or result | Exit |
 |---|---|---|
-| A line parses as an envelope | `invalid_record` | 6 |
+| A line parses as an envelope, with no unknown field, within 64 MiB, and is byte for byte its canonical form | `invalid_record` | 6 |
 | `seq` is contiguous from 0 | `seq_gap` (missing), `seq_duplicate` | 6 |
 | `prev_hash` is the previous `hash` | `prev_hash_mismatch` | 6 |
 | `hash` recomputed from the six covered fields | `hash_mismatch` | 6 |
@@ -95,20 +95,20 @@ Notes:
 | `intact` | `yes`, `no` | `yes` when there is no break at all, including sidecar breaks. |
 | `complete` | `yes`, `no`, `unknown` | `no` if there is a gap, a torn tail or a coverage problem. `yes` only if the chain is intact, at least one coverage window was recorded, and no problem was found. Otherwise `unknown`. It is never `yes` without ground truth. |
 | `leak_free` | `not_checked` | Always. `verify-privacy` is 0.1.1. |
-| `checkpoints` | `yes`, `no`, `none` | `none` if there are no checkpoints and no seals. `no` if any does not match the chain or a sidecar could not be read. |
+| `checkpoints` | `yes`, `no`, `none` | `no` if a checkpoint or seal does not match the chain or a sidecar could not be read. Otherwise `none` if there are no checkpoints, else `yes`. |
 
 The three verdicts are never merged into "verified". A ledger with no coverage window, such as the `valid` vector, is `intact: yes` and `complete: unknown`.
 
 ## Results
 
-Every checkpoint, segment seal and rotation record gets one label. The headline `signature_result` is the weakest of them, never the strongest. If the chain, a checkpoint or a seal does not verify (any break), the headline is `invalid`. With nothing to check it is `unsigned`.
+Every checkpoint, segment seal and rotation record gets one label. The headline `signature_result` is the weakest of them, never the strongest. If the chain, a checkpoint or a seal does not verify (a break that exits 6), the headline is `invalid`. When the only breaks are unreadable or unsupported (exit 4), a failing result is kept and nothing positive is claimed: `unsigned`. With nothing to check it is `unsigned`.
 
 | Result (PRD 20 §4) | Label | Produced when | Exit |
 |---|---|---|---|
 | `invalid` | `bad_signature` | The signature does not match the subject, a signature field is missing or altered, the algorithm is unknown, the public key does not match the `key_id`, or a rotation lacks a valid signature from either key. Also the headline for any break. | 6 |
 | `untrusted key` | `untrusted_key` | The signature is valid, `attestation` is `keyed`, and no trust file accepts the key for `ledger` at signing time. Fails. | 6 |
 | `key unavailable` | `key_unavailable` | The `key_id` is known and the public key is not present. | 7 |
-| `unsigned` | `unsigned` | No signature, no `key_id`, no `alg`. Valid and labelled. | 0 |
+| `unsigned` | `unsigned` | No signature, no `key_id`, no `alg`, in a store that has never signed. Valid and labelled. | 0 |
 | `integrity only (self-attested)` | `self` | The signature verifies and `attestation` is `self`. Never consults the trust file. Never attribution. | 0 |
 | `verified (keyed)` | `keyed` | The signature verifies, `attestation` is `keyed`, and a trust file accepts the key at signing time. | 0 |
 
@@ -117,9 +117,10 @@ Order, weakest first: `invalid`, `untrusted key`, `key unavailable`, `unsigned`,
 Rules worth knowing:
 
 - A claim of `keyed` with the signature stripped is `invalid`, not `unsigned`.
+- A store with a ledger key, or with any signed checkpoint or seal, must be signed: an unsigned checkpoint or seal in it is `invalid`.
 - A checkpoint or seal is judged at its own time: `at` for a checkpoint, `sealed_at` for a seal.
-- A key that a rotation record retired is not accepted for anything at or after `rotated_at`, whatever its trust window says. This applies to checkpoints and seals.
-- A rotation record is judged with the trust file too: its old key must be accepted at `rotated_at`, else `untrusted key`. In the CLI a trust store is always passed, so a store that rotated a key and has no trust file entry for the old key exits 6. `[CONFIRM]` that this is intended for installations that only ever use self-attested keys.
+- A key that a rotation record retired is not accepted for anything at or after `rotated_at`, whatever its trust window says. This applies to checkpoints and seals. Only a rotation record whose result is `verified (keyed)` or `integrity only (self-attested)` retires a key.
+- A rotation record is judged with the trust file when any checkpoint or seal claims `keyed`, or a trust entry names its old or new key. Its old key must then be accepted at `rotated_at`, else `untrusted key`. Otherwise it is `integrity only (self-attested)`.
 - Keys introduced by a valid rotation record can verify later checkpoints, even if no published file exists.
 - The writer signs every checkpoint with the store's newest `ledger` key and no signer name, so what `agentgovern` writes itself is `self`. `keyed` appears only when a library caller names a signer. See [keys-and-trust.md](keys-and-trust.md#keyed-self-and-unsigned).
 
@@ -130,7 +131,7 @@ The exit is the worst of every outcome, through `errors.resolve` ([exit-codes.md
 | Exit | Name | When |
 |---|---|---|
 | 0 | `OK` | No break, no failing signature, nothing missing. Warnings, tombstones and purges do not change it. |
-| 2 | `USAGE` | Unknown `--run` id, or a `--trust` file that is missing or cannot be parsed. No report. |
+| 2 | `USAGE` | Unknown `--run` id or an unparseable trust file while the ledger verifies, or a `--trust` file that is missing or cannot be parsed. No report. |
 | 4 | `FAIL_CLOSED` | The store cannot be read, holds no complete record, or has a format this build does not know (`store_format_unsupported`). |
 | 6 | `INTEGRITY` | Any chain, checkpoint or seal break, or a signature that is `invalid` or `untrusted key`. |
 | 7 | `INCOMPLETE` | A recording gap, a torn tail, a coverage window never closed or opened, or `key unavailable`. |
@@ -145,7 +146,9 @@ Every report carries `forensic_statement`. It says what the chain proves and wha
 
 - Always: the chain proves append-order integrity relative to what the verifier holds. It does not prove that an attacker with disk access did not rewrite the chain before a checkpoint was anchored outside their reach, nor that an unrecorded action did not happen.
 - With no checkpoint and no seal, it adds: nothing anchors the chain, so a rewrite with recomputed hashes would not be detected.
-- Otherwise it adds how many checkpoints and seals were checked, that a self-attested signature proves the file was not changed since it was signed by whoever held the key and nothing more, and that a deleted checkpoint file is not detected.
+- Otherwise it adds how many checkpoints and seals were checked, that a self-attested signature proves the file was not changed since it was signed by whoever held the key and nothing more, that a deleted checkpoint file is not detected, and that records after the last one a checkpoint or seal covers can be removed without detection.
+
+A coverage window still open at the end of the ledger is the warning `coverage_window_open`. It does not change `complete` or the exit: the recorder may still be running.
 
 ## Output formats
 
@@ -177,6 +180,7 @@ The vectors in `schemas/vectors/` are the contract. Each directory has `ledger.j
 | `torn-tail` | last line cut mid-record | none | `truncated_tail` 33 bytes, `complete` no, `signature_result` unsigned | 7 |
 | `unknown-format` | genesis `{"format": 2}` | `[0, store_format_unsupported]` | first bad 0 | 4 |
 | `unregistered-type` | a type the registry does not know | none | warning `[7, unregistered_type]` | 0 |
+| `valid-checkpointed` | 2500 records of a registered type, checkpoints at 999 and 1999 | none | `signature_result` unsigned | 0 |
 
 ### Signature vectors
 
@@ -208,5 +212,5 @@ Both sinks must give the same verdict for every ledger vector.
 | Coverage problems | `complete` is `no` only for gaps, a torn tail or broken windows | The same, and the problem is also listed in `warnings` and gives exit 7 |
 | Rotation of an untrusted old key | A rotation whose old key is not the trusted key is rejected | Nothing is rejected at write time. The record is labelled `untrusted key` when verified |
 | Forensic statement | One text | Two variants: with and without anchors |
-| `--run` | A filter on the report | The same. An unknown id exits 2 and prints no report |
+| `--run` | A filter on the report | The same. An unknown id exits 2 and prints no report while the ledger verifies |
 | Sidecar breaks | Not stated | A checkpoint or seal that cannot be read is a break with `seq` null, and does not count towards `first_bad_seq` |

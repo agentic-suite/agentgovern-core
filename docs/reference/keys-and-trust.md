@@ -168,7 +168,7 @@ Rotation replaces a key. It is a library call (`rotate_key`) in 0.1.0. It does t
 1. Opens the old key (the newest of the purpose, or the one named). With none, it fails with `signing_key_missing` before anything is created.
 2. Creates the new key, marked pending. A pending key left by an earlier attempt is used instead.
 3. Publishes both public keys.
-4. Appends one `agentgovern.key.rotated.v1` record with `ctx: null`.
+4. Appends one `agentgovern.key.rotated.v1` record with `ctx: null`. Only `rotate_key` writes this type; a caller's append is refused (`event_type_reserved`).
 5. Removes the pending mark.
 
 No key is deleted. A pending key does not sign and cannot be retired, so if the append fails the old key goes on signing. Run rotation again to finish. If the process dies between steps 4 and 5, the old key goes on signing until the rerun, which appends the same link a second time.
@@ -186,7 +186,7 @@ A record is also `invalid` if a field is missing or of the wrong type, `alg` is 
 ### After a rotation
 
 - New checkpoints are signed by the new key (it is the newest `ledger` key). A ledger that is already open must be reopened, or use the signer the rotation returns.
-- Rotation does not edit `trust.toml`. To make the new key `keyed`, list it. List the old key too, with a window that covers `rotated_at`: the rotation record itself is judged with the trust file, and the old key must be accepted at `rotated_at`.
+- Rotation does not edit `trust.toml`. To make the new key `keyed`, list it. List the old key too, with a window that covers `rotated_at`: in a keyed ledger, or when the trust file names the old or new key, the rotation record itself is judged with the trust file, and the old key must be accepted at `rotated_at`.
 - The old key stops being accepted for any checkpoint or seal made at or after `rotated_at`, whatever its window says. Before `rotated_at` it still verifies. The `rotation` and `rotation-superseded` vectors test this.
 - A verifier that holds only the first key can walk the rotation records to later keys, because each record carries the next public key. `verify` does this for keys that it cannot find elsewhere.
 - The library's chain walk (`verify_rotation_chain`) refuses a change of purpose, a `rotated_at` that does not increase, and a key that comes back. An exact repeat of the last link is accepted.

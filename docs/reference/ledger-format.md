@@ -80,12 +80,13 @@ What the code enforces:
 | Registry (`Registry.check_ctx`) | `null` is refused for a type that did not opt in. |
 | Writer (`Ledger.append`, `append_batch`) | Calls `check_ctx` when the ledger uses the default registry. A refusal is `event_invalid` and nothing is written. |
 
-The writer checks only that `ctx` is not `null` where the type forbids it. It does not check the shape of a RunContext.
+`check_ctx` accepts a mapping that validates as a RunContext, or `null` for a type that opted in. A float anywhere in `ctx` or `payload` is refused (`event_invalid`).
 
 ### Writer rules that shape the bytes
 
 - The type must be registered, or the append fails with `event_type_unregistered` and writes nothing.
 - The genesis type is refused (`genesis_reserved`): the ledger writes it, not the caller.
+- `ledger.tombstoned`, `session.purged`, `recording-gap` and `key.rotated` are the ledger's own: a caller's append is refused (`event_type_reserved`).
 - With the default registry (what `open_ledger` uses unless the caller injects an `is_registered` hook), the `ctx` rule and the payload are checked before anything is written. `Registry.check_ctx` and `Registry.normalize_payload` run first; an invalid event is refused with `event_invalid`, naming the type. Unknown payload fields are kept. With an injected `is_registered` hook (tests with ad-hoc types) only the type name is checked.
 - A decision record (the six types in `DECISION_EVENT_TYPES`) is normalized, not refused, when it lacks `record_phase` or `enforced_by`: it is stored with `unknown` for each missing one, so the stored payload and its digest carry them. A value the producer did give is never changed, and a wrong value is refused. No other default is added to any payload.
 - The redactor runs over the payload, and over `ctx.labels`, before the digest is taken. The digest is of what is stored.
@@ -186,7 +187,7 @@ The file holds canonical JSON:
 | `state` | `running`, or `stopped` after a clean close |
 | `host` | host name |
 
-The lock is stale when it says `running` and that pid is gone. The pid check is a hint. The kernel lock is the authority. A start that fails after recovery puts the previous content back, so the next start still sees the stale lock.
+The lock is stale when the new writer has the `flock` and the file still says `running`. The pid is not checked (it may be reused). The kernel lock is the authority. A start that fails after recovery puts the previous content back, so the next start still sees the stale lock.
 
 ## Checkpoints and seals
 
