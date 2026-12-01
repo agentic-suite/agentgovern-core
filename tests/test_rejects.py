@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from datetime import UTC, datetime
@@ -333,3 +334,59 @@ def test_a_secret_straddling_the_cut_never_shows(store: Path, tmp_path: Path, cl
             full = DEFAULT.text(pad + canary.text + " tail" * 50).value
             assert full.startswith(shown), inside
             assert not any(m.start() < len(shown) < m.end() for m in re.finditer(whole, full)), inside
+
+
+# ---------------------------------------------------------------- M1-CR-VER-07
+
+
+def _one_reject(store: Path, tmp_path: Path) -> str:
+    with _ledger(tmp_path) as ledger:
+        return rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r").id
+
+
+def test_links_into_rejects_are_not_exportable(store: Path, tmp_path: Path) -> None:
+    rid = _one_reject(store, tmp_path)
+    (tmp_path / "dirlink").symlink_to(store / "rejects")
+    (tmp_path / "filelink").symlink_to(store / "rejects" / f"{rid}.bin")
+    (tmp_path / "storelink").symlink_to(store)
+    (tmp_path / "hardlink").hardlink_to(store / "rejects" / f"{rid}.bin")
+    for path in (
+        tmp_path / "dirlink",
+        tmp_path / "dirlink" / "not-yet-there",
+        tmp_path / "filelink",
+        tmp_path / "hardlink",
+        tmp_path / "storelink" / "rejects" / f"{rid}.bin",
+    ):
+        assert not rejects.is_exportable(store, path), path
+    assert not rejects.is_exportable(tmp_path / "storelink", store / "rejects" / f"{rid}.bin")
+
+
+def test_a_relative_store_or_path_is_resolved(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = _one_reject(store, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    relative = Path(store.name)
+    assert not rejects.is_exportable(relative, store / "rejects" / f"{rid}.bin")
+    assert not rejects.is_exportable(store, relative / "rejects" / f"{rid}.bin")
+    assert rejects.is_exportable(relative, Path("elsewhere"))
+
+
+def test_another_spelling_of_rejects_on_a_case_insensitive_disk(store: Path, tmp_path: Path) -> None:
+    rid = _one_reject(store, tmp_path)
+    other = store / "REJECTS"
+    if not other.exists():
+        pytest.skip("the filesystem is case-sensitive")
+    assert not rejects.is_exportable(store, other / f"{rid}.bin")
+    assert not rejects.is_exportable(store, other / "not-yet-there")
+
+
+def test_two_spellings_of_one_directory_are_caught_by_identity(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs on any filesystem: ``samefile`` is made to answer as a case-insensitive disk would."""
+    (store / "rejects").mkdir(mode=0o700)
+    (store / "ALIAS").mkdir()
+    real = os.path.samefile
+    monkeypatch.setattr(os.path, "samefile", lambda a, b: Path(a).name == "ALIAS" or real(a, b))
+    assert not rejects.is_exportable(store, store / "ALIAS" / "x")

@@ -103,10 +103,22 @@ class Requeued:
 
 
 def is_exportable(store: Path, path: Path) -> bool:
-    """False for anything under ``rejects/``. Every export and evidence path asks this first (RE-9)."""
-    root = Path(os.path.normpath(store / REJECTS_DIR))
-    target = Path(os.path.normpath(path))
-    return target != root and root not in target.parents
+    """False for anything under ``rejects/``. Every export and evidence path asks this first (RE-9).
+
+    Both sides are resolved (symbolic links, ``..``, relative paths). Names alone do not settle it: on a
+    case-insensitive disk two spellings are one directory, and a hard link has another name altogether,
+    so what exists is also compared by identity.
+    """
+    root = Path(os.path.realpath(store / REJECTS_DIR))
+    target = Path(os.path.realpath(path))
+    chain = (target, *target.parents)
+    if root in chain:
+        return False
+    if not root.is_dir():
+        return True
+    if any(p.exists() and os.path.samefile(p, root) for p in chain):
+        return False
+    return not (target.is_file() and any(os.path.samefile(target, held) for held in root.iterdir()))
 
 
 def _bytes_digest(data: bytes) -> str:
