@@ -311,3 +311,44 @@ def test_property_restart_never_moves_effective_time_back(seed: int, tmp_path: P
         now = guard.now()
         assert now >= high
         high = now
+
+
+# --- review fixes: M0-CR-07, M0-CR-08 -----------------------------------------------------------
+
+
+def test_failed_write_keeps_raising_and_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M0-CR-07: a failed persist must not be forgotten; every later due persist retries and surfaces."""
+    path = tmp_path / "high_water"
+    clock = FakeClock(T0)
+    guard = TimeGuard(clock, path, persist_step=timedelta(seconds=1))
+    real_replace = os.replace
+    monkeypatch.setattr(os, "replace", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+    for _ in range(3):
+        with pytest.raises(PermissionError):
+            guard.now()
+    assert not path.exists()
+    monkeypatch.setattr(os, "replace", real_replace)
+    guard.now()  # recovered: persists now
+    assert path.read_text(encoding="ascii").strip() == T0.isoformat()
+
+
+def test_high_water_ignores_preexisting_loose_temp_file(tmp_path: Path) -> None:
+    """M0-CR-08: a planted 0666 temp file at the old predictable name must not leak its mode."""
+    path = tmp_path / "high_water"
+    planted = tmp_path / f".high_water.{os.getpid()}.tmp"
+    planted.write_text("x")
+    planted.chmod(0o666)
+    TimeGuard(FakeClock(T0), path, persist_step=timedelta(0)).now()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_high_water_refuses_symlinked_path(tmp_path: Path) -> None:
+    """M0-CR-08: a symlink at the high-water path is refused, and its target is untouched."""
+    target = tmp_path / "target"
+    target.write_text("keep")
+    path = tmp_path / "high_water"
+    path.symlink_to(target)
+    guard = TimeGuard(FakeClock(T0), path, persist_step=timedelta(0))
+    with pytest.raises(OSError):
+        guard.now()
+    assert target.read_text() == "keep"

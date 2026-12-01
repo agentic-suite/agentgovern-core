@@ -15,6 +15,7 @@ Rules enforced here:
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -159,21 +160,28 @@ class TimeGuard:
     def _write(self) -> None:
         if self._high is None:  # pragma: no cover - callers always set it first
             raise RuntimeError("no high-water mark to write")
-        self._persisted = self._high
         if self._path is None:
+            self._persisted = self._high
             return
-        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        value = self._high
+        path = self._path
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path.is_symlink():
+            raise OSError(f"refusing symlinked high-water path: {path}")
+        # mkstemp creates the temp file O_EXCL with mode 0600 and an unpredictable name.
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(self._high.isoformat() + "\n")
+                fh.write(value.isoformat() + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self._path)
+            os.replace(tmp_name, path)
         except BaseException:
-            tmp.unlink(missing_ok=True)
+            Path(tmp_name).unlink(missing_ok=True)
             raise
+        # Only after the replace succeeded: a failed write is retried by every later due persist.
+        self._persisted = value
 
     def deadline_at(self, at: datetime) -> Deadline:
         """A deadline at an absolute instant, anchored to this process's monotonic clock."""
