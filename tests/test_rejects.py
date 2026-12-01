@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from agentgovern import layout
 from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.context import ULID_PATTERN
 from agentgovern.errors import AgentgovernError
@@ -444,3 +445,93 @@ def test_any_bad_metadata_is_one_problem_not_a_failure(store: Path, tmp_path: Pa
         assert [p.name for p in rs.scan().problems] == [bad.name]
         new = rs.put(ledger, b"b", source="s", reason="r")
         assert new.id in {e.id for e in rs.entries()}
+
+
+# ---------------------------------------------------------------- M1-CR-VER-09
+
+
+def _actions(sink: MemorySink, action: str) -> list[object]:
+    payloads: list[dict[str, object]] = [
+        r["payload"]  # type: ignore[misc]
+        for r in _records(sink)
+        if r["type"] == "agentgovern.store-access.v1"
+    ]
+    return [p["reject_id"] for p in payloads if p["action"] == action]
+
+
+@pytest.mark.parametrize("data", [b"x", b"0123456789"], ids=["evicted", "oversize"])
+def test_stubs_are_bounded_and_each_pruned_one_is_chained(store: Path, tmp_path: Path, data: bytes) -> None:
+    clock = FakeClock(START)
+    sink = MemorySink()
+    ids = []
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, TimeGuard(clock), max_entries=2, max_bytes=8, max_stubs=3)
+        for _ in range(10):
+            clock.advance(1)
+            ids.append(rs.put(ledger, data, source="s", reason="r").id)
+    entries = rs.entries()
+    assert len([e for e in entries if e.dropped]) == 3
+    assert len(entries) <= 5
+    kept = {e.id for e in entries}
+    assert _actions(sink, "pruned") == [i for i in ids if i not in kept]
+    assert {p.stem for p in (store / "rejects").iterdir()} == kept
+    assert verify_chain(sink.lines).intact
+
+
+def test_an_entry_evicted_and_pruned_in_one_step_leaves_nothing(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard(), max_entries=1, max_stubs=0)
+        a = rs.put(ledger, b"a", source="s", reason="r")
+        b = rs.put(ledger, b"b", source="s", reason="r")
+    assert [e.id for e in rs.entries()] == [b.id]
+    assert _actions(sink, "evicted") == [a.id]
+    assert _actions(sink, "pruned") == [a.id]
+    assert {p.stem for p in (store / "rejects").iterdir()} == {b.id}
+
+
+def test_orphan_bytes_are_counted_and_cleaned_on_the_next_put(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    orphan = "00000000000000000000000000"
+    (store / "rejects").mkdir(mode=0o700)
+    (store / "rejects" / f"{orphan}.bin").write_bytes(b"z" * 100)
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        assert [p.name for p in rs.scan().orphans] == [f"{orphan}.bin"]
+        rs.put(ledger, b"a", source="s", reason="r")
+    assert not rs.scan().orphans
+    assert not (store / "rejects" / f"{orphan}.bin").exists()
+    assert _actions(sink, "orphan-removed") == [orphan]
+
+
+# ---------------------------------------------------------------- M1-CR-VER-15
+
+
+class _Crash(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("step", ["create_file", "write_file_atomic"])
+def test_a_crash_while_publishing_never_leaves_an_unchained_reject(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    sink = MemorySink()
+    seen: list[object] = []
+
+    def crash(path: Path, data: bytes) -> None:
+        seen.extend(r["type"] for r in _records(sink))
+        raise _Crash
+
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        with monkeypatch.context() as m:
+            m.setattr(layout, step, crash)
+            # a real crash runs no cleanup: keep whatever was on disk
+            m.setattr(Path, "unlink", lambda self, missing_ok=False: None)
+            with pytest.raises(_Crash):
+                rs.put(ledger, b"a", source="s", reason="r")
+        assert "agentgovern.hook-error.v1" in seen  # chained before any file appears
+        assert rs.entries() == []
+        rs.put(ledger, b"b", source="s", reason="r")
+    assert not rs.scan().orphans
+    assert len(rs.entries()) == 1

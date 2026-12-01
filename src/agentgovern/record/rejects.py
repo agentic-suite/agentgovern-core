@@ -44,6 +44,7 @@ STORE_ACCESS = "agentgovern.store-access.v1"
 #: Defaults (design §9, Proposed). Config keys are not added in M1; callers may pass their own.
 DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 1000
+DEFAULT_MAX_STUBS = 1000
 PREVIEW_CHARS = 2048
 
 _ULID = re.compile(ULID_PATTERN)
@@ -196,18 +197,24 @@ class Problem:
 
 @dataclass(frozen=True)
 class Scan:
-    """What one pass over the directory found: usable entries (oldest first) and problems."""
+    """What one pass over the directory found: usable entries (oldest first), problems and orphans.
+
+    An orphan is a ``.bin`` that no entry holds: no metadata beside it, or metadata that says dropped.
+    """
 
     entries: tuple[Entry, ...] = ()
     problems: tuple[Problem, ...] = ()
+    orphans: tuple[Path, ...] = ()
 
 
 class RejectsStore:
-    """The rejects directory of one store. The bounds count entries that still hold bytes.
+    """The rejects directory of one store, bounded in live bytes, live entries and stubs.
 
-    Eviction, not refusal: when a new input would exceed a bound, the oldest entries lose their bytes (a
-    ``{dropped: true}`` stub stays, and a ``store-access`` record ``evicted`` is chained first). An input
-    larger than ``max_bytes`` by itself is recorded as a stub only.
+    Eviction, not refusal: when a new input would exceed a live bound, the oldest entries lose their bytes
+    (a ``{dropped: true}`` stub stays). An input larger than ``max_bytes`` by itself is recorded as a stub
+    only. Past ``max_stubs`` the oldest stubs are removed, so the directory never holds more than
+    ``max_entries + max_stubs`` entries. Evictions, prunings and orphan removals are ``store-access``
+    records, chained before anything on disk changes.
     """
 
     def __init__(
@@ -217,11 +224,13 @@ class RejectsStore:
         *,
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_entries: int = DEFAULT_MAX_ENTRIES,
+        max_stubs: int = DEFAULT_MAX_STUBS,
     ) -> None:
         self._store = store
         self._guard = guard
         self._max_bytes = max_bytes
         self._max_entries = max_entries
+        self._max_stubs = max_stubs
 
     @property
     def directory(self) -> Path:
@@ -242,7 +251,13 @@ class RejectsStore:
                 entries.append(_load(path))
             except _BadEntryError as exc:
                 problems.append(Problem(path.name, str(exc)))
-        return Scan(tuple(entries), tuple(problems))
+        dropped = {e.id for e in entries if e.dropped}
+        orphans = tuple(
+            path
+            for path in sorted(self.directory.glob("*.bin"))
+            if _ULID.fullmatch(path.stem) and (path.stem in dropped or not path.with_suffix(".json").exists())
+        )
+        return Scan(tuple(entries), tuple(problems), orphans)
 
     def entries(self) -> list[Entry]:
         """Every usable entry, oldest first (ULID order)."""
@@ -278,12 +293,16 @@ class RejectsStore:
     # ------------------------------------------------------------------ writing
 
     def put(self, ledger: Ledger, data: bytes, *, source: str, reason: str) -> Entry:
-        """Store ``data`` and chain a ``hook-error`` record; the files are removed if the append fails."""
+        """Chain a ``hook-error`` record, then publish the files.
+
+        The record comes first so that no crash can leave a reject the ledger does not know of. A crash or
+        a write failure after it leaves a record whose files are missing or partial, which is the safe
+        side: the evidence stands, and an orphan ``.bin`` is removed by the next put.
+        """
         layout.ensure_dir(self._store, REJECTS_DIR)
         size = len(data)
         keep = size <= self._max_bytes
-        if keep:
-            self._make_room(ledger, size)
+        self._make_room(ledger, size=size, keep=keep)
         now = self._guard.now()
         entry = Entry(
             id=new_ulid(int(now.timestamp() * 1000)),
@@ -294,34 +313,58 @@ class RejectsStore:
             reason=DEFAULT.text(reason).value,
             dropped=not keep,
         )
+        ledger.append(
+            HOOK_ERROR,
+            {"reject_id": entry.id, "size": size, "digest": entry.digest, "reason": entry.reason},
+        )
         bin_path = self.directory / f"{entry.id}.bin"
         meta_path = self.directory / f"{entry.id}.json"
         try:
             if keep:
                 layout.create_file(bin_path, data)
-            layout.create_file(meta_path, _metadata(entry))
-            ledger.append(
-                HOOK_ERROR,
-                {"reject_id": entry.id, "size": size, "digest": entry.digest, "reason": entry.reason},
-            )
+            # the metadata is published last and atomically: an entry is listed only when it is whole
+            layout.write_file_atomic(meta_path, _metadata(entry))
         except BaseException:
             bin_path.unlink(missing_ok=True)
             meta_path.unlink(missing_ok=True)
             raise
         return entry
 
-    def _make_room(self, ledger: Ledger, incoming: int) -> None:
-        live = [e for e in self.entries() if not e.dropped]
+    def _make_room(self, ledger: Ledger, *, size: int, keep: bool) -> None:
+        """Evict, prune and sweep orphans so that the incoming entry fits every bound."""
+        from agentgovern.record.ledger.writer import NewRecord  # noqa: PLC0415
+
+        found = self.scan()
+        live = [e for e in found.entries if not e.dropped]
         held = sum(e.size for e in live)
-        while live and (len(live) + 1 > self._max_entries or held + incoming > self._max_bytes):
+        evicted: list[Entry] = []
+        while keep and live and (len(live) + 1 > self._max_entries or held + size > self._max_bytes):
             oldest = live.pop(0)
             held -= oldest.size
-            # chain the eviction first: a crash after it leaves bytes the next put evicts, never a silent drop
-            ledger.append(STORE_ACCESS, {"reject_id": oldest.id, "action": "evicted"})
-            layout.write_file_atomic(
-                self.directory / f"{oldest.id}.json", _metadata(replace(oldest, dropped=True))
-            )
-            (self.directory / f"{oldest.id}.bin").unlink(missing_ok=True)
+            evicted.append(oldest)
+        stubs = sorted([e for e in found.entries if e.dropped] + evicted, key=lambda e: e.id)
+        pruned = stubs[: max(len(stubs) + (not keep) - self._max_stubs, 0)]
+        actions = (
+            [(e.id, "evicted") for e in evicted]
+            + [(e.id, "pruned") for e in pruned]
+            + [(path.stem, "orphan-removed") for path in found.orphans]
+        )
+        if not actions:
+            return
+        # chained first: a crash after this leaves work the next put redoes, never a silent removal
+        ledger.append_batch(
+            [NewRecord(STORE_ACCESS, {"reject_id": rid, "action": action}) for rid, action in actions]
+        )
+        gone = {e.id for e in pruned}
+        for e in evicted:
+            if e.id not in gone:
+                layout.write_file_atomic(self.directory / f"{e.id}.json", _metadata(replace(e, dropped=True)))
+                (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
+        for e in pruned:
+            (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
+            (self.directory / f"{e.id}.json").unlink(missing_ok=True)
+        for path in found.orphans:
+            path.unlink(missing_ok=True)
 
     def read_raw(self, ledger: Ledger, reject_id: str) -> bytes:
         """The unredacted bytes. The ``store-access`` record is chained before the bytes are returned."""
