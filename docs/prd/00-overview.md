@@ -33,12 +33,12 @@ Getting started: `pip install agentgovern-core && agentgovern init`.
 
 ## Where it is going
 
-0.1.0 covers one person's agents on one machine. 0.2.0 covers every major agent and framework, richer approvals and auditor-ready evidence. 0.3.0 adds teams and fleets. The table of what each release contains is in [PRD 09 §1](09-roadmap.md#1-what-agentgovern-contains-at-030). Across all of them, agentgovern stays the governance layer for AI agents, enforced at runtime. It does not judge the quality of an agent's work ([PRD 13](13-non-goals.md)).
+0.1.0 governs a LangGraph agent and Claude Code on one machine. 0.1.1 completes the builder MVP: more frameworks, credentials, stops and one headless container. 0.2.0 covers every major agent and framework, richer approvals and auditor-ready evidence. 0.3.0 adds teams and fleets. The table of what each release contains is in [PRD 09 §1](09-roadmap.md#1-what-agentgovern-contains-at-030). Across all of them, agentgovern stays the governance layer for AI agents, enforced at runtime. It does not judge the quality of an agent's work ([PRD 13](13-non-goals.md)).
 
 ## FAQ
 
 **Q: What does it run on?**
-macOS and Linux, Python 3.11 or later. It works with Claude Code and Codex CLI (live-verified at 0.1.0), LangGraph, the OpenAI Agents SDK, PydanticAI and any MCP client. Windows is not supported in 0.1.0.
+macOS and Linux, Python 3.11 or later. It works with Claude Code (live-verified: guard and approve at 0.1.0, credential and stop at 0.1.1) and LangGraph at 0.1.0; LangChain `create_agent`, the OpenAI Agents SDK, PydanticAI and any MCP client at 0.1.1; Codex CLI at 0.2.0. Windows is not supported in 0.1.0.
 
 **Q: Does it need a network or an account?**
 No. Everything works offline on one machine. Exports, webhooks and chat channels are opt-in and stay blocked until the redaction self-test passes.

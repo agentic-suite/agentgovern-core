@@ -52,7 +52,7 @@
 | D-44 | The trust store is per repo (committed), with an optional user-level overlay | Owner default (was O-15) |
 | D-45 | Waivers are signed in-product by roster principals in 0.1.0; signatures from an external IdP come with service mode | Owner default (was O-16) |
 | D-46 | Discovery-time hiding hides only tools the policy denies in every context; tools that could be asked are never hidden | Owner default (was O-17) |
-| D-47 | Claude Code and Codex CLI are the live-verified harnesses for 0.1.0; others ship as fixture-verified or documented | Owner default (was O-18) |
+| D-47 | ~~Claude Code and Codex CLI are the live-verified harnesses for 0.1.0~~ Superseded by D-61; others ship as fixture-verified or documented | Owner default (was O-18) |
 | D-48 | Attack CI runs k = 5 on pull requests and k = 25 nightly | Owner default (was O-19) |
 | D-49 | T3 adaptive search is not in 0.1.0; when it lands it is local only and never published | Owner default (was O-20) |
 | D-50 | `brittle` is a label, not a severity | Owner default (was O-21) |
@@ -65,7 +65,37 @@
 | D-57 | The minimum trace for backtests is OTel GenAI spans carrying tool name, arguments digest and session id; anything less is reported as unreplayable | Owner default (was O-28) |
 | D-58 | Attack findings and waivers are kept for their lifetime plus 1 year; run artifacts for 90 days; both configurable | Owner default (was O-29) |
 | D-59 | When nothing names an agent, its id is `<harness>:` plus the first 16 hex of sha256(harness, project path, executable path); an explicit name in config or the SDK always wins | Owner default (was O-30) |
+| D-60 | 0.1.x is split in two. 0.1.0 (2026-12-15) governs a LangGraph agent and Claude Code locally; the intermediate release 0.1.1 completes the builder MVP (ship a governed agent in one container). Every PRD 05 must names its release; musts and gates moved to 0.2.0 keep their ids and targets | Owner decision, 2026-11-30. No milestone had started, with 307 musts planned for 2026-12-15; the split keeps the date with a release that stands on its own |
+| D-61 | Claude Code is the one live-verified coding agent in 0.1.x: guard and approve at 0.1.0, credential and stop at 0.1.1. Codex CLI moves to 0.2.0. Supersedes D-47 | Owner decision, 2026-11-30. Claude Code is the owner's daily harness |
+| D-62 | Within 0.1.x, a patch release may add features and additive schema fields ([PRD 16 §1](16-versioning-and-compatibility.md)) | Owner decision, 2026-11-30, so 0.1.1 can carry the builder MVP |
+| D-63 | The builder path (PRD 05 §9, BX-1 to BX-19), journey J34 and gates GB1–GB8 are added; GB1–GB8 gate 0.1.1 | Owner decision, 2026-11-30, with the release split |
+| D-64 | The signed webhook becomes answerable in 0.1.1 through a signed callback (AP-27, AP-40, BX-13); container credential backends join the keychain and file backends in 0.1.1 (EN-19, BX-10); desktop notification and the IDE panel move to 0.2.0 | Owner decision, 2026-11-30, with the release split |
+| D-65 | In 0.1.0, the session mapping of the action and context builders (BX-2) is checked from the ledger; `sessions` and `replay` (IV-1) stay in 0.1.1. The LangGraph adapter and library weight are gated in 0.1.0 (GB2, GB3 and GB6 in part) | Owner decision, 2026-11-30, to keep 0.1.0 small while every 0.1.0 feature has a gate |
+| D-66 | Event subscriptions (filters, delivery guarantees, the full event vocabulary) move from 0.3.0 to 0.2.0; the 0.1.1 webhook events (BX-13) are the minimal set | Owner decision, 2026-11-30 |
+| D-67 | The 0.2.0 framework adapters are CrewAI, Microsoft Agent Framework, Google ADK, LlamaIndex, smolagents and Strands Agents (IN-33); Microsoft Agent Framework replaces AutoGen/AG2 | Owner decision, 2026-11-30 |
+| D-68 | Browser and computer-use agents (IN-95) move from 0.3.0 to Later, with Windows | Owner decision, 2026-11-30 |
+| D-69 | The 0.2.0, 0.3.0 and later features from the feature notes that had no requirement in PRD 09 are added as `new` roadmap rows: taint from untrusted input, end-user principal, memory and retrieval rules, delegation across services, your app as the approver, sidecar mode (0.2.0); durable workflows, cloud agent identity, hosted-runtime stops, data residency and tenant retention (0.3.0); 1.0 contract stability and LTS, commercial readiness, payment mandates, real-time agents, earned autonomy (Later). They get requirement ids when their release is planned | Owner decision, 2026-11-30 |
 
 ## 2. Open
 
-None. New questions are added here and settled by the owner before the work that depends on them starts.
+New questions are added here and settled by the owner before the work that depends on them starts.
+
+| ID | Question | Options and notes |
+|---|---|---|
+| O-1 | Are the PRD 05 releases marked † right? They were inferred from what each row is needed for, not taken from a feature note | Review per row; 0.1.0 † rows are the foundation the 0.1.0 features need; 0.2.0 † rows are attack runs against a deployed stack |
+| O-2 | Cut order if 0.1.1 cannot ship all of its musts ([PRD 26](26-ownership.md)) | Proposed, easiest to defer first: operational metrics (BX-14); PydanticAI and OpenAI Agents SDK adapters (IN-32); task manifests (DE-80–DE-84); MCP proxy and lockfile (IN-40–IN-43, IN-90–IN-92) |
+| O-3 | The 0.1.0 gate list in [PRD 07](07-success-metrics.md) | G30, G31 and G34 are marked 0.1.0 because their requirements are 0.1.0. G14 (leak-free) and G22 (signed release) gate only from 0.1.1; add them to 0.1.0? |
+| O-4 | Lead persona | Builder (U6) first with Claude Code as the dogfood harness, or keep U1 first. PRD 04 §1 is unchanged until this is settled |
+| O-5 | Production postures need two signers (DE-85); a solo builder has one | Keep; or allow a single-signer posture labelled as such in every record |
+| O-6 | Credential leases (BX-9) forward through the credential service, which opens its own TLS upstream | Confirm this is consistent with the non-goal "never a TLS-terminating proxy" ([PRD 13](13-non-goals.md)) and egress by host only (EN-90) |
+| O-7 | Who is on the approver roster in a headless container, where there is no OS user (BX-12, AP-24, [PRD 23](23-approver-identity-and-authority.md)) | Must be settled before BX-12 work starts |
+| O-8 | Is the environment-source backend (BX-10) safe enough, given the container runtime still holds the value? | Ship as is; or label it a lower assurance tier |
+| O-9 | The import-time and dependency caps for BX-11 and GB6 | Proposed: import under 200 ms, under 15 base dependencies; measured on the first build |
+| O-10 | Database credentials for in-process drivers | A lease shape in 0.1.1; or a stated 0.2.0 gap |
+| O-11 | GB8 needs a design partner | Recruit now; if none by release, 0.1.1 waits or ships with GB8 open |
+| O-12 | The 0.1.1 date | Set at the 0.1.0 release, as for 0.2.0? |
+| O-13 | ~~The 0.2.0, 0.3.0 and later feature notes~~ | Settled by D-66 to D-69 |
+| O-14 | Framework adapters ship as extras inside agentgovern-core, or as separate repos | Recommended: core extras (one Action model, one release); revisit at 0.3.0 if framework churn forces too many core patch releases |
+| O-15 | Reference examples (`examples/`, agentgovern-examples) under the charter rule "libraries, not agents" | Recommended: allowed as documentation and test fixtures, never maintained as agents for users to run |
+| O-16 | Should a tool declaration that lowers risk (for example marking a delete tool `read`) need a signed policy change, as lowering the human-gate default does (DE-14)? | Affects BX-1 in 0.1.0 |
+| O-17 | Framework hook names and hosted-runtime capabilities in the feature notes reflect mid-2026 | Check each against its current release before its work item starts: LangGraph and Claude Code before 0.1.0 work; LangChain middleware, PydanticAI deferred tools and the OpenAI Agents SDK tool-approval hook before 0.1.1 work |

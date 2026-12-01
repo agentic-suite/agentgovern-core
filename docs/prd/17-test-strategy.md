@@ -15,7 +15,7 @@
 | Mutation | Trust path (chain, redaction, validation, approval acceptance, credential binding) under a surviving-mutant budget | Nightly |
 | Journey | Every must journey end to end on clean macOS and Linux | Every merge to main |
 | Golden harness corpus | Adapters replay real-shaped payloads without the harness installed | Every commit; drift check scheduled |
-| Live harness | Claude Code and Codex CLI end to end for guard, approve, credential and stop | Nightly and release candidate |
+| Live harness | Claude Code end to end: guard and approve from 0.1.0, credential and stop from 0.1.1; Codex CLI from 0.2.0 | Nightly and release candidate |
 | Rehearsal | Stop time and zero survivors; hostile harness | Every release candidate and weekly |
 | Revoke timing | issue → revoke → replay fails ≤ 1 s | Every commit |
 | Attack packs | Launch rule packs, context dump, self-attack pack, with witnesses | Every merge; release |

@@ -1,50 +1,55 @@
 # PRD 09 — Roadmap
 
-> **BLUF:** 0.1.0 is the first release of agentgovern. It ships every **must** requirement in [PRD 05](05-features.md) and passes the gate in [PRD 07](07-success-metrics.md). Later releases add every **should** and **could** item: each is assigned to 0.2.0, 0.3.0 or Later in the release roadmaps.
+> **BLUF:** 0.1.0 is the first release of agentgovern; 0.1.1 is an intermediate release that completes the builder MVP. Together they ship every **must** requirement in [PRD 05](05-features.md) marked 0.1.0 or 0.1.1, and each passes its rows of the gate in [PRD 07](07-success-metrics.md). Musts marked 0.2.0 moved there ([§4](#moved-from-01x)). Later releases add every **should** and **could** item: each is assigned to 0.2.0, 0.3.0 or Later in the release roadmaps.
 
 ## 1. What agentgovern contains at 0.3.0
 
 agentgovern is the governance layer for AI agents, enforced at runtime: what they may do, at what cost, with whose approval, and the proof of what they did. It covers security and governance. It does not judge the quality of an agent's work or tune agents to do better ([PRD 13](13-non-goals.md)).
 
-| Stage | 0.1.0 (2026-12-15) | 0.2.0 | 0.3.0 |
-|---|---|---|---|
-| **Intake** | Claude Code and Codex CLI; LangGraph, OpenAI Agents SDK, PydanticAI; any MCP client through the proxy | Cursor, Gemini CLI, OpenCode; CrewAI, AutoGen, LlamaIndex, smolagents, ADK; full MCP surface and MCP OAuth 2.1; agent owners; inventory that names ungoverned agents | CI, cloud and background agents with attested per-run identity; browser and computer-use agents |
-| **Decide** | One Cedar policy, six outcomes with the matched rule and what would flip it; task manifests; budgets; shadow mode; signed policy | Policy compiled into each harness's own settings, with drift detection; backtest and what-if on history; model and provider rules; freeze windows, probation, data labels; budgets per task, team and project | Gradual rollout (5%, 50%, 100%); AuthZEN API; Rego as a second backend |
-| **Approve** | Requests bound to the exact action; terminal, desktop, IDE and CI; escalation; timeout means deny | Evidence, alternatives and precedent on each request; chat, phone and on-call; step-up and quorum; expiring grants and standing rules | Service-mode roles, SSO and SCIM roster; team claim and hand-off |
-| **Enforce** | References, never secrets; keychain and file backends; revoke ≤ 1 s; lockfile, egress allow-list, canary files; pause, quarantine, kill with receipts | Cloud secret managers and Vault; raw-secret-read detection; automatic stops (budget, tamper, stuck loop); stop from chat or phone | Workload identity; fleet stops by rule; dual control for wide stops |
-| **Record** | Tamper-evident ledger; OTel export; offline-verifiable evidence bundles; scheduled evidence | OCSF, IETF AAT, OpenInference, event sinks; agent bill of materials; signed inventory | Postgres tier for fleets and multiple tenants |
-| **Investigate** | Replay, search, impact, oversight, coverage, cost; compliance report (EU AI Act, ISO 27001/42001, SOC 2) | NIST AI RMF and coverage from the deployed policy; provenance per line of code; detectors; attack-path graph; console | Role-based access to the record |
-| **Attack testing** | Incident packs with independent witnesses; self-attack pack; misses published | Hostile test servers, attack chains, imported suites; packs on every pull request; results anyone can rerun | Packs across many stacks; SIEM detection checks; bypass search |
-| **Platform** | Python library; schemas published | Open specs with conformance kits; extension SDK; local control API; embedded mode | Event subscriptions; shared services for other suite products; policy pack registry |
-| **Runs as** | One machine, offline, no account | One machine, offline, no account | Also a team service: SSO, roles, multi-tenancy, high availability |
+| Stage | 0.1.0 (2026-12-15) | 0.1.1 | 0.2.0 | 0.3.0 |
+|---|---|---|---|---|
+| **Intake** | Claude Code (guard and approve); LangGraph; the Python library; governed tool declarations | LangChain `create_agent` middleware, OpenAI Agents SDK, PydanticAI; model-call cost; any MCP client through the proxy; Claude Code credential and stop | Codex CLI; Cursor, Gemini CLI, OpenCode; CrewAI, Microsoft Agent Framework, Google ADK, LlamaIndex, smolagents, Strands; full MCP surface and MCP OAuth 2.1; agent owners; inventory that names ungoverned agents | CI, cloud and background agents with attested per-run identity; cloud agent identities (Entra Agent ID, AgentCore Identity, Vertex); durable workflows such as Temporal |
+| **Decide** | One Cedar policy, six outcomes with the matched rule and what would flip it; policy generated from declared tools; shadow mode; signed policy | Task manifests; budgets per thread, task, session and agent; launch policy packs | Safe-variant rewriting; fleet budgets; Policy compiled into each harness's own settings, with drift detection; backtest and what-if on history; model and provider rules; freeze windows, probation, data labels; taint labels for untrusted input; the end user an agent serves as a policy input; memory and retrieval rules; delegation envelopes across services; budgets per task, team and project | Gradual rollout (5%, 50%, 100%); AuthZEN API; Rego as a second backend |
+| **Approve** | Requests bound to the exact action; terminal; escalation; flood control; timeout means deny | Answerable signed webhook; CI checkpoint | Desktop and IDE channels; your app as the approver; evidence, alternatives and precedent on each request; chat, phone and on-call; step-up and quorum; expiring grants and standing rules | Service-mode roles, SSO and SCIM roster; team claim and hand-off |
+| **Enforce** | Refusals the model can replan around | References, never secrets; keychain, file, mounted-file and environment-source backends; credential leases; revoke ≤ 1 s; lockfile, egress allow-list; pause, quarantine, kill with receipts | Credential scan and import; canary files; response rules; pre-action file snapshots; Cloud secret managers and Vault; raw-secret-read detection; automatic stops (budget, tamper, stuck loop); stop from chat or phone | Workload identity; fleet stops by rule; dual control for wide stops; stops on hosted runtimes (AgentCore, Foundry, Vertex, serverless) with honest receipts |
+| **Record** | Tamper-evident ledger; OTel export; offline-verifiable evidence bundles | OTel metrics; retention, holds and erasure | Scheduled evidence; OCSF, IETF AAT, OpenInference, event sinks; agent bill of materials; signed inventory | Postgres tier for fleets and multiple tenants; data residency and retention per tenant |
+| **Investigate** | `explain` for any decision | Sessions, replay, search, cost | Impact, oversight, coverage; compliance report (EU AI Act, ISO 27001/42001, SOC 2); NIST AI RMF and coverage from the deployed policy; provenance per line of code; detectors; attack-path graph; console | Role-based access to the record |
+| **Attack testing** | Self-attack pack on the cases 0.1.0 can be attacked with; misses published | Full self-attack pack; `agentgovern test` in CI | Incident packs with independent witnesses against the deployed stack; Hostile test servers, attack chains, imported suites; packs on every pull request; results anyone can rerun | Packs across many stacks; SIEM detection checks; bypass search |
+| **Platform** | Python library; schemas published | Integration contract; three reference examples | Open specs with conformance kits; extension SDK; local control API; embedded mode; event subscriptions; sidecar mode | Shared services for other suite products; policy pack registry |
+| **Runs as** | One machine, offline, no account | Also one headless container, one replica per store | Also a Kubernetes sidecar beside the agent, one replica per store | Also a team service: SSO, roles, multi-tenancy, high availability |
 
 ## 2. Releases
 
 | Release | Target date | Scope |
 |---|---|---|
-| **0.1.0** | 2026-12-15 | All must requirements across intake, decide, approve, enforce, record, investigate and attack testing, including task manifests, the supply-chain lockfile, the egress allow-list, response rules, pre-action file snapshots, signed policy, safe-variant rewriting, canary files, harness integrity, fleet budgets, the IDE approval panel and scheduled evidence. Claude Code and Codex CLI live-verified; LangGraph, OpenAI Agents SDK and PydanticAI adapters; macOS and Linux; local single-user shape |
-| **0.2.0** | After 0.1.0, dated at the 0.1.0 release | The big release, detailed in the [0.2.0 roadmap](#4-020-the-big-release): every major coding agent and framework; full MCP coverage and MCP authorization; policy compiled into each harness's settings with drift detection and backtests; richer requests, answers and expiring grants; chat, mobile, on-call and CI approvals and stops; more credential backends; OCSF, AAT, OpenInference and event sinks; a broader compliance report, agent BOM and signed inventory; console, detectors and forensics; hostile test servers, attack chains and rerunnable attack results. Local-first and OS-agnostic |
-| **0.3.0** | After 0.2.0, dated at the 0.2.0 release | Teams and fleets, detailed in the [0.3.0 roadmap](#5-030-teams-and-fleets): service mode (SSO, SCIM, roles, multi-tenancy, high availability, Postgres tier); workload identity and attested runner segments; fleet stops with role scopes and dual control; gradual policy rollout, AuthZEN and Rego; attack testing across stacks, bypass search and open submission programmes |
-| **Later** | — | Windows; sender-constrained tokens (EN-28); a TypeScript SDK; an A2A proxy (IN-46); a browser verifier (RE-78); run attestations that outside services check before accepting an agent's requests |
+| **0.1.0** | 2026-12-15 | Govern a LangGraph agent and Claude Code locally: the Python library and lightweight library mode, governed tool declarations, action and context builders, Cedar decisions with explanations, policy generated from declared tools, shadow mode, signed policy, refusals the model can replan around, bound approvals in the terminal, the LangGraph adapter, Claude Code guard and approve (live-verified), the tamper-evident ledger and evidence bundles, golden decisions, and the self-attack cases that apply. macOS and Linux; local single-user shape. PRD 05 rows marked 0.1.0 |
+| **0.1.1** | Set at the 0.1.0 release | The builder MVP: ship a governed agent in one container. LangChain middleware, OpenAI Agents SDK and PydanticAI adapters, model-call cost, budgets, task manifests, the MCP proxy and lockfile, the answerable webhook and CI checkpoint, credential references, leases, container backends and revoke, the egress allow-list and redaction, the stop ladder with receipts, headless container mode, operational metrics, investigation commands, the builder test kit and `agentgovern test`, the full self-attack pack, three reference examples, the integration contract, Claude Code credential and stop, journey J34 and gates GB1–GB8. PRD 05 rows marked 0.1.1 |
+| **0.2.0** | After 0.1.1, dated at the 0.1.1 release | The musts moved from 0.1.x ([§4](#moved-from-01x)), and the big release, detailed in the [0.2.0 roadmap](#4-020-the-big-release): every major coding agent and framework; full MCP coverage and MCP authorization; policy compiled into each harness's settings with drift detection and backtests; richer requests, answers and expiring grants; chat, mobile, on-call and CI approvals and stops; more credential backends; OCSF, AAT, OpenInference and event sinks; a broader compliance report, agent BOM and signed inventory; console, detectors and forensics; hostile test servers, attack chains and rerunnable attack results. Local-first and OS-agnostic; and taint labels for untrusted input, the end user as a policy input, your app as the approver, delegation across services, memory and retrieval rules, sidecar mode for Kubernetes and event subscriptions |
+| **0.3.0** | After 0.2.0, dated at the 0.2.0 release | Teams and fleets, detailed in the [0.3.0 roadmap](#5-030-teams-and-fleets): service mode (SSO, SCIM, roles, multi-tenancy, high availability, Postgres tier); workload identity and attested runner segments; fleet stops with role scopes and dual control; gradual policy rollout, AuthZEN and Rego; attack testing across stacks, bypass search and open submission programmes; stops on hosted runtimes with honest receipts, cloud agent identities, durable workflow adapters, data residency and retention per tenant |
+| **Later** | — | Windows; sender-constrained tokens (EN-28); a TypeScript SDK; an A2A proxy (IN-46); a browser verifier (RE-78); run attestations that outside services check before accepting an agent's requests; browser and computer-use agents (IN-95); contract stability and a long-term-support line (1.0); commercial readiness; agent payment mandates; real-time agents; earned autonomy |
 
-## 3. 0.1.0
+## 3. 0.1.0 and 0.1.1
 
-Every must requirement in [PRD 05](05-features.md); the work is broken down in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-index.md), with the order in §6.
+- **0.1.0:** every must in [PRD 05](05-features.md) marked 0.1.0, gated by the [PRD 07](07-success-metrics.md) rows marked 0.1.0.
+- **0.1.1:** every must marked 0.1.1, gated by the rows marked 0.1.1 and GB1–GB8, with every 0.1.0 gate still green. A patch release that adds features, under the rule in [PRD 16 §1](16-versioning-and-compatibility.md).
+- **Stated limits of 0.1.0**, published in its README and limitations register: no container or headless mode, no credentials or leases, no stop, no webhook or CI approvals, no budgets, no LangChain middleware, no PydanticAI or OpenAI Agents SDK adapter, no MCP proxy. Each names 0.1.1. Claude Code is guarded and approved, not yet credential-brokered or stoppable.
+- The work is broken down per release: the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-index.md) and the [0.1.1 WBS](../wbs/v0.1.1/wbs-v0.1.1-index.md), with the order in §6.
 
 ## 4. 0.2.0: the big release
 
-> **BLUF:** 0.1.0 guards, approves, stops and proves what one person's Claude Code and Codex CLI agents do. **0.2.0 is the big release.** It does the same for every major agent and framework, makes decisions and approvals richer without asking people more often, reaches approvers wherever they are, and makes the record ready for an auditor and the attack results ready for anyone to rerun. It is the same product, the same flow and the same `agentgovern` command, extended at every stage. It stays local-first and OS-agnostic: no new platform-specific enforcement. The date is set at the 0.1.0 release ([PRD 09](#2-releases)). Teams, fleets and service mode follow in [0.3.0](#5-030-teams-and-fleets).
+> **BLUF:** 0.1.x guards, approves, stops and proves what a Python agent on LangGraph, LangChain, PydanticAI or the OpenAI Agents SDK does, and what one person's Claude Code does, on one machine or in one container. **0.2.0 is the big release.** It does the same for every major agent and framework, makes decisions and approvals richer without asking people more often, reaches approvers wherever they are, and makes the record ready for an auditor and the attack results ready for anyone to rerun. It is the same product, the same flow and the same `agentgovern` command, extended at every stage. It stays local-first and OS-agnostic: no new platform-specific enforcement. The date is set at the 0.1.0 release ([PRD 09](#2-releases)). Teams, fleets and service mode follow in [0.3.0](#5-030-teams-and-fleets).
 >
 > Every row cites its requirement ids, listed in [§8](#8-requirements-after-010). Together, 0.2.0, 0.3.0 and the Later list cover every should and could requirement. Rows marked **new** are roadmap items that get requirement ids when their release is planned.
 >
 
 ### What 0.2.0 means for a user
 
-- **Any agent, one install.** Cursor, Gemini CLI, OpenCode and the main agent frameworks join Claude Code and Codex CLI. Each gets the same decisions, approvals, stops and record, and the same honest `enforced_by` label.
+- **Any agent, one install.** Codex CLI, Cursor, Gemini CLI, OpenCode and more agent frameworks join Claude Code and the 0.1.x frameworks. Each gets the same decisions, approvals, stops and record, and the same honest `enforced_by` label.
 - **Set once, everywhere.** The agentgovern policy also writes each harness's own permission settings and notices hand edits. Every policy change can be previewed against real history before it takes effect.
 - **Fewer, better asks.** Requests carry evidence, alternatives and precedent. Approvers can request changes, narrow an action or grant a bounded window. Nothing ever becomes "approve all".
 - **Approve and stop from anywhere.** Chat, a phone, CI checks or the on-call rota, with the same binding to the exact action and the same rule that timeout means deny.
 - **Evidence a reviewer takes as is.** More export formats, more frameworks in the compliance report, a signed inventory and an agent bill of materials.
+- **Agents that serve customers.** The customer an agent acts for is a policy input and can approve inside the builder's app; content from untrusted sources is labelled; work handed between services carries narrowed authority; agents can run beside a Kubernetes sidecar.
 - **Attack results anyone can rerun.** More attack classes, chains, imported suites, and a developer loop that runs only what a change touched.
 
 ### Changes by flow stage
@@ -54,7 +59,7 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Feature | What changes | Req |
 |---|---|---|
 | More coding agents | Adapters for Cursor, Gemini CLI and OpenCode, plus read-only log readers for other agents. A drift canary counts unknown hook fields and phases when a harness changes format. | IN-19, IN-20 |
-| More frameworks | Adapters for CrewAI, AutoGen/AG2, LlamaIndex, smolagents and Google ADK. `instrument()` detects installed frameworks, wires them, and prints what it could not wire. | IN-33, IN-34 |
+| More frameworks | Adapters for CrewAI, Microsoft Agent Framework, Google ADK, LlamaIndex, smolagents and Strands Agents. `instrument()` detects installed frameworks, wires them, and prints what it could not wire. | IN-33, IN-34 |
 | Full MCP coverage | The proxy covers resources, prompts, elicitation and tasks as well as tool calls, over stdio and Streamable HTTP. A tool the policy would always deny is hidden from the agent's tool list. | IN-41, IN-45 |
 | MCP authorization | OAuth 2.1 at the connection: audience-bound, downscoped tokens per tool, and no client token ever passed upstream. The stdio credential pattern is proposed upstream as an MCP authorization extension. | IN-44, EN-68 |
 | Session context | Each session records its starting state: commit, branch, dirty flag, harness and version, product version, and whether it is interactive, headless or CI. | IN-18 |
@@ -74,7 +79,11 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Sharper rules | Data classes derived from paths and tags (`.env` is secret), argument checks (SELECT-only SQL, refund caps, SSRF guard), and layering that can only narrow: org, then project, then session. | DE-17, DE-18, DE-19 |
 | Every decision attributable | Allows name their rule too, so "who authorized this production write?" has an answer. The text shown to the agent reveals no policy internals. | DE-20, DE-51 |
 | Data labels | A secret or personal datum cannot reach an external sink. The decision names source and sink. | DE-42 |
+| Taint from untrusted input | Content from web pages, inbound email, RAG documents, MCP tool output and files from outside the project carries a label for the rest of the session; policy can require an ask for an external send after untrusted input. A label states where data came from, never a model's guess. | DE-42, new |
+| End-user principal | When an agent acts for a company's own customer, that customer is a policy input: what the agent may do, spend and touch for them. The record shows both the agent and the person it acted for. | new |
+| Memory and retrieval rules | Read and write rules on long-term memory and retrieval sources, on top of the framework's own store and retrievers; every memory write is recorded with the session that made it. | IV-26, new |
 | Delegation and break-glass | A child agent's scope is a subset of its parent's. A time-boxed elevation with a reason reverts on its own and never bypasses dual control. | DE-43, DE-44 |
+| Delegation across services | A signed envelope travels with work handed to an agent in another service: who the work is ultimately for, the budget left and the narrowed scope, so authority only shrinks across hops. | DE-43, new |
 | Time and trust rules | Freeze windows tighten production writes to `ask`. A first-seen agent runs on probation until a person classifies it. | DE-40, DE-41 |
 | Budget scopes | Budgets per task, day, project and session, most restrictive wins, with warn, downgrade to a cheaper model tier, or hard stop. A budget can gate credential issuance. | DE-34, DE-35, DE-36 |
 | More rule packs | Exfiltration sinks, scope escalation, cloud ops, IAM admin, payments, writes outside the project, code freeze and more. | DE-56 |
@@ -88,6 +97,7 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Feature | What changes | Req |
 |---|---|---|
 | Chat channels | Matrix, Slack and Teams, with buttons only. A chat outage fails closed while terminal and CI keep working. | AP-41 |
+| Your app as the approver | The person the agent serves answers inside the builder's own product, with the same binding, single-use and timeout rules as every channel. | AP-91, new |
 | Step-up and quorum | Answer provenance tiers on every record. The riskiest classes need a fresh sign-in or a quorum of distinct approvers. | AP-28, AP-29, AP-30 |
 | Better requests | A readiness check before delivery, evidence attached by digest, safe alternatives offered above approve, and up to three precedents. | AP-15, AP-16, AP-17, AP-18 |
 | Richer answers | Request changes within the deadline, narrow the action before approving, and fail a stale approval when the repo or policy moved. The approver's rationale is hash-bound. | AP-50, AP-51, AP-52, AP-31 |
@@ -176,12 +186,28 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 |---|---|---|
 | Open specs | Action, Decision, Approval request, Stop receipt, Evidence bundle and the event schema, published as versioned specs with a conformance kit each, so others can produce and consume them without agentgovern's code. | new |
 | Extension SDK | Plugin contracts for adapters, credential backends, approval channels, stop executors, detectors, exporters and attack packs. Each has conformance tests, and plugins that pass are listed. | new |
+| Sidecar mode | agentgovern runs as a sidecar in the agent's Kubernetes pod: decisions, approvals, the ledger and the credential service live outside the agent's process and filesystem. | new |
+| Event subscriptions | Other tools subscribe to decisions, approvals, budget events, stops and drift as they happen, with filters and delivery guarantees, growing the pushed webhook events of 0.1.1 into the full vocabulary. | new |
 | Local control API | Everything the CLI does, over a local authenticated HTTP and gRPC API, so IDEs, CI, other languages and other products can drive agentgovern. | new |
 | Embedded mode | A contract for agent frameworks and vendors to embed decide, approve and record in their own product, with the same evidence format. | new |
+
+### Moved from 0.1.x
+
+These were 0.1.0 musts. They keep their ids, text and priority in [PRD 05](05-features.md), marked 0.2.0, and their gates keep their targets ([PRD 07](07-success-metrics.md), [PRD 10](10-decisions.md) D-60).
+
+| Area | Requirements | Gates |
+|---|---|---|
+| Coding agents | Codex CLI adapter and live verification (IN-11, IN-81), harness integrity (IN-93) | G18 (Codex CLI part) |
+| Decide | Safe-variant rewriting (DE-86), fleet budgets (DE-87); the incident-replay proof of rule packs (DE-54) | G16 |
+| Approve | Approver study (AP-80), desktop notification (AP-40), IDE approval panel (AP-98) | G24 |
+| Enforce | Credential scan and import (EN-21, EN-22), raw-secret-read detection (EN-23), the four stop demos (EN-75), response rules (EN-93, EN-94), pre-action file snapshots (EN-95, EN-96), canary files (EN-97) | G33, G38, G39 |
+| Investigate | Impact, oversight and coverage (IV-4 to IV-6), compliance report (IV-13), scheduled evidence (IV-29) | — |
+| Attack testing | Launch attack packs and incident classes (AT-7, AT-90, AT-91), the full rehearsal method and its twelve cases (AT-23, AT-24a), dark holdout (AT-75), backtest (AT-30), and the rows for attack runs against a deployed stack marked 0.2.0 in PRD 05 §7 | G25, G29 |
 
 ### Release gate
 
 - Same rules as 0.1.0: every feature has a test that names its requirement, and every number comes from a results file ([PRD 18](18-standards-and-claims.md)).
+- Every gate in [PRD 07](07-success-metrics.md) marked 0.2.0 is green.
 - Live verification on Claude Code, Codex CLI, Cursor and Gemini CLI.
 - One policy change compiled into two harnesses' settings, and a hand edit flagged within minutes.
 - A backtest attached to a policy pull request and read by a reviewer.
@@ -192,7 +218,7 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 
 ## 5. 0.3.0: teams and fleets
 
-> **BLUF:** 0.1.0 and 0.2.0 serve one person on one machine. **0.3.0 takes agentgovern to teams and fleets.** It adds service mode, shared identity and roles, fleet-wide stops and policy rollout, and attack testing across many stacks. It is the same product and the same flow, now shared. The date is set at the 0.2.0 release ([PRD 09](#2-releases)).
+> **BLUF:** 0.1.x and 0.2.0 serve one person on one machine, or one agent in one container with one replica per store (0.1.1). **0.3.0 takes agentgovern to teams and fleets.** It adds service mode, shared identity and roles, fleet-wide stops and policy rollout, and attack testing across many stacks. It is the same product and the same flow, now shared. The date is set at the 0.2.0 release ([PRD 09](#2-releases)).
 >
 > Every row cites its requirement ids, listed in [§8](#8-requirements-after-010).
 >
@@ -202,6 +228,7 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 - **One agentgovern for the team.** Run it as a service with SSO, SCIM and roles. Approvals, stops and evidence are shared, and each person sees what their role allows.
 - **Fleet control.** Roll a policy out gradually, stop any agent that matches a rule, and require dual control for wide stops.
 - **Workload identity.** Agents in CI and the cloud get identities and attested runner segments instead of bearer tokens.
+- **Hosted runtimes.** Agents on AgentCore, Foundry, Vertex and serverless platforms are stopped through the layers that reach them, with honest receipts, and use the platform's own identity.
 - **Attack testing across stacks.** Run one pack across many stacks, check detection in the team's SIEM, and search for bypasses on purpose.
 
 ### Changes by flow stage
@@ -211,9 +238,9 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Feature | What changes | Req |
 |---|---|---|
 | Ephemeral runners | Sealed, self-verifying segments for CI, cloud and background agents, with runner identity and start and end attestation. | IN-55 |
-| Browser and computer-use agents | Clicks, form fills, navigations and file transfers become Actions under the same policy, approvals and stops. | IN-95 |
 | Gateway and vendor ingest | Recipes for LLM gateways (exact cost when the gateway reports it) and an opt-in pull from vendor compliance APIs. | IN-54, IN-57 |
 | Host monitor ingest | Optional ingest of system events from a host monitor the team already runs, joined to sessions by process lineage. | IN-56 |
+| Durable workflows | Asks and stops survive pause, resume, retry and replay in workflow engines such as Temporal: an ask waits as part of the workflow, an answer resumes it, a stop reaches it. | new |
 
 ### Decide
 
@@ -238,6 +265,8 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Feature | What changes | Req |
 |---|---|---|
 | Workload identity | SPIFFE/WIMSE identities as the actor token. | EN-27 |
+| Cloud agent identity | Microsoft Entra Agent ID, AWS Bedrock AgentCore Identity and Google's agent identity on Vertex as principals for policy, approvals and records; agentgovern feeds or reads the platform's identity instead of duplicating it. | EN-27, new |
+| Hosted-runtime stops | Stops on AWS Bedrock AgentCore, Microsoft Foundry Agent Service, Google Vertex AI Agent Engine and serverless platforms through credential revoke, egress or gateway deny and the runtime's own session-stop control. The receipt says `confirmed` only when the runtime confirms. | EN-62, new |
 | Fleet stops | Role-based stop scopes, dual control for tenant and global stops, and fleet stop rules ("quarantine any agent matching X"). A third party can attest stop capability. | EN-58, EN-79 |
 | Adoption ladder | A stated path from one machine, to team config in the repo, to fleet credentials and service mode. | EN-69 |
 | Escrowed evidence | Unredacted evidence that opens only under dual control, with every unwrap recorded. Off by default. | EN-80 |
@@ -247,6 +276,7 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 | Feature | What changes | Req |
 |---|---|---|
 | Fleet store | A derived Postgres tier for fleet and multi-tenant use, rebuildable from the ledger. Cross-tenant reads return nothing and are recorded. | RE-82 |
+| Data residency and tenant retention | Each tenant's records, evidence and exports stay in the region it requires, with its own retention profile and legal holds; erasure and subject access per tenant. | RE-54, new |
 
 ### Investigate
 
@@ -270,7 +300,6 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 
 | Feature | What changes | Req |
 |---|---|---|
-| Event subscriptions | Other tools subscribe to decisions, approvals, stops and drift as they happen, with delivery guarantees, not only exports after the fact. | new |
 | Shared services for the suite | Registry, identity, ledger, redaction, budgets and approvals offered as services to other agentic-suite products, so they build on agentgovern instead of rebuilding it. | new |
 | Policy pack registry | Community policy packs, signed and versioned, checked before use, beside the attack-pack registry. | new |
 
@@ -284,22 +313,27 @@ Every must requirement in [PRD 05](05-features.md); the work is broken down in t
 
 ### After 0.3.0
 
-Windows, sender-constrained tokens (EN-28), an A2A proxy (IN-46), a browser verifier (RE-78), a TypeScript SDK, and run attestations: a signed statement an agent carries (governed by policy X, these limits, this owner) that an outside service checks before accepting its requests ([§2](#2-releases), Later).
+Windows, sender-constrained tokens (EN-28), an A2A proxy (IN-46), a browser verifier (RE-78), a TypeScript SDK, and run attestations: a signed statement an agent carries (governed by policy X, these limits, this owner) that an outside service checks before accepting its requests ([§2](#2-releases), Later). Also later: browser and computer-use agents (IN-95); contract stability and a long-term-support line for 1.0; commercial readiness (a second maintainer, an independent security review of the trust path, a published support and security-response policy); agent payment mandates a person sets before an agent buys; pre-approved envelopes for real-time voice and chat agents; and earned autonomy, where standing rules are proposed from approval history and are always reviewed, expiring and recertified.
 
-## 6. Order inside 0.1.0
+## 6. Order inside 0.1.x
 
-Each step unblocks the next; nothing later is started while an earlier must is open.
+Build in dependency waves. Each wave starts when the waves before it are far enough along to integrate against; inside a wave, features are independent. Nothing in 0.1.1 starts while a 0.1.0 must is open.
 
-1. **Shared base:** RunContext, Action, Decision, agent registry and session model, redactor, clock, errors and exit codes, config with defaults and reload, ledger, `doctor`, the three processes and their sockets.
-2. **Intake and decide:** Claude Code and Codex CLI hooks in guard and record modes with `enforced_by`; the MCP proxy; Cedar evaluation; launch rule packs; budgets, rate limits and the pricing table; shadow mode; the reference demo agent.
-3. **Approve:** request contract, claims and the answer pipeline, terminal, desktop and CI channels, escalation, flood control, `approvers init`, export and decision story, service install, backup and restore, the scenario catalogue.
-4. **Enforce, credentials:** references, keychain and file backends, env and header injection, token exchange, revoke by epoch, scan and import.
-5. **Enforce, stop:** supervisor, lineage, mode ladder, executors, receipts, snapshots, rehearsal with its twelve cases, manual fallbacks, the four demos.
-5a. **Supply chain and egress:** `agentgovern.lock` and drift checks, harness integrity, the forward proxy, canary files.
-5b. **Manifests, rules and snapshots:** task manifests, response rules, pre-action snapshots, safe-variant rewriting, signed policy, fleet budgets, the IDE panel.
-6. **Record and investigate:** signing, retention and holds, evidence bundles, standalone verifier, OTel export, the investigation commands, compliance report.
-7. **Attack testing:** pack format, runner, witnesses, strength tiers and pressure metrics, findings and waivers, launch packs, meta-verification, dark holdout, self-attack pack.
-8. **Release readiness:** runbooks, the approver study, the gate in [PRD 07](07-success-metrics.md), the limitations register, owner review of the threat model, signed release.
+**0.1.0**
+
+1. **Foundation:** shared base (RunContext, Action, Decision, agent registry and session model, redactor, clock, errors and exit codes, config, `doctor`), the Python library API (decide, ask, record), Cedar decisions with explanations and signed policy, the ledger and evidence bundles, lightweight library mode.
+2. **Authoring:** governed tool declarations, action and context builders, refusals the model can replan around, shadow mode, policy generated from declared tools.
+3. **Approve:** bound approvals in the terminal, with escalation and flood control; the scenario catalogue.
+4. **Integrate:** the LangGraph adapter; Claude Code hooks in guard and record modes with `enforced_by`.
+5. **Prove:** golden decisions, the self-attack cases that apply, meta-verification, the limitations register, release readiness.
+
+**0.1.1**
+
+6. **Approve and integrate:** the answerable webhook and events, the CI checkpoint, task manifests; LangChain middleware, PydanticAI and OpenAI Agents SDK adapters, model-call cost, budgets.
+7. **Credentials and stop:** references and revoke, leases, container backends, egress allow-list and redaction, the stop ladder with receipts; Claude Code credential and stop.
+8. **Run it:** headless container mode, operational metrics, the MCP proxy and lockfile.
+9. **Prove it:** the builder test kit, `agentgovern test`, the full self-attack pack, investigation commands.
+10. **Ship:** reference examples, the integration contract, journey J34 and gates GB1–GB8, the design-partner week, release readiness.
 
 ## 7. Before anyone outside uses it
 
@@ -324,7 +358,7 @@ Every requirement planned after 0.1.0, with the release it is in. Ids continue P
 
 | ID | Requirement | Priority | Release |
 |---|---|---|---|
-| IN-33 | Adapters for CrewAI, AutoGen/AG2, LlamaIndex, smolagents and Google ADK. | should | 0.2.0 |
+| IN-33 | Adapters for CrewAI, Microsoft Agent Framework, Google ADK, LlamaIndex, smolagents and Strands Agents. | should | 0.2.0 |
 | IN-34 | `instrument()` detects installed frameworks, wires them, and prints what it instrumented and what it could not. No silent partial instrumentation; idempotent; a no-op when the daemon is absent. | should | 0.2.0 |
 
 ### 1. Intake — 1.4 MCP connections
@@ -353,7 +387,7 @@ Every requirement planned after 0.1.0, with the release it is in. Ids continue P
 | ID | Requirement | Priority | Release |
 |---|---|---|---|
 | IN-94 | Every agent has a named human owner in the registry (IN-9), set at enrolment or by `agentgovern agents own <id> --owner <principal>`. An agent with no owner is flagged in `doctor`, `inventory` and the oversight report, and policy can deny its writes until one is set. | should | 0.2.0 |
-| IN-95 | Browser and computer-use agents: their clicks, form fills, navigations and file transfers become Actions through the same normalizer, so the same policy, approvals, stops and record apply. Actions the integration cannot observe are labelled `unknown`. | should | 0.3.0 |
+| IN-95 | Browser and computer-use agents: their clicks, form fills, navigations and file transfers become Actions through the same normalizer, so the same policy, approvals, stops and record apply. Actions the integration cannot observe are labelled `unknown`. | should | Later |
 
 ### 2. Decide — 2.2 Policy
 
@@ -685,3 +719,21 @@ Every requirement planned after 0.1.0, with the release it is in. Ids continue P
 | X-8 | Mutation testing on the trust path (chain, redaction, validation, approval acceptance, credential binding) with a surviving-mutant budget. | should | 0.2.0 |
 | X-14 | Distribution: the PyPI package, plus a thin `npx agentgovern` launcher for JavaScript-first teams. | should | 0.2.0 |
 | X-15 | `agentgovern demo` sends synthetic events (one denial, one secret, one error, one approval, one stop) through the real hook, daemon and ledger path and prints the timeline, chain verdict and redaction result; demo records carry `producer.kind: demo` and are excluded from coverage and bundles; `--purge` leaves the store as it was. | should | 0.2.0 |
+
+## 9. Companion repos
+
+agentgovern-core is the engine and the only repo for 0.1.x. These repos build on it. Each is created when its first feature starts, never as an empty public scaffold. They depend on core; core never depends on them. Framework adapters stay in core as extras ([PRD 16 §4a](16-versioning-and-compatibility.md)). Agent building is outside the suite.
+
+| Repo | Role | Created | Features by release |
+|---|---|---|---|
+| `agentgovern-spec` | Open, versioned specs with conformance kits for every format agentgovern produces or consumes | At the start of 0.2.0; in 0.1.x the JSON Schemas ship inside agentgovern-core | SPEC-02-01 Core contract specs and conformance kits (0.2.0); SPEC-02-02 Governed Tool Manifest (0.2.0); SPEC-02-03 Model-call Action (0.2.0); SPEC-02-04 Delegation envelope (0.2.0); SPEC-02-05 Event subscription format (0.2.0); SPEC-03-01 AuthZEN profile (0.3.0); SPEC-03-02 Cedar schema mapping for cloud policy engines (0.3.0) |
+| `agentgovern-js` | Typed client for the local service, `npx` launcher and tool wrappers for TypeScript agent frameworks; decisions stay in core | At the start of 0.2.0, once the local service and its OpenAPI document exist | JS-02-01 Typed local service client (0.2.0); JS-02-02 npx launcher (0.2.0); JS-02-03 LangGraph.js tool wrapper (0.2.0); JS-02-04 Vercel AI SDK tool wrapper (0.2.0); JS-03-01 Mastra, OpenAI Agents SDK (JS) and LangChain.js (0.3.0); JS-L-01 Full TypeScript SDK (later) |
+| `agentgovern-action` | The agent release gate on pull requests; approvals as check runs | At the start of 0.2.0, once the local control API and `agentgovern test` exist | ACTION-02-01 Agent release gate (0.2.0); ACTION-02-02 Approvals as check runs (0.2.0); ACTION-03-01 GitLab CI equivalent (0.3.0); ACTION-03-02 Admit only fresh proof (0.3.0) |
+| `agentgovern-packs` | Signed, versioned policy packs, each paired with an attack pack that proves it | At the start of 0.2.0; in 0.1.x the launch packs ship inside agentgovern-core | PACKS-02-01 Signed, versioned packs (0.2.0); PACKS-02-02 Builder domain packs (0.2.0); PACKS-02-03 Starter policies by agent type (0.2.0); PACKS-02-04 Paired attack packs (0.2.0); PACKS-03-01 Pack registry and community review (0.3.0) |
+| `agentgovern-results` | Append-only public attack results per release, misses included, rerunnable | At the 0.1.0 release when the first self-attack results are published, or at the start of 0.2.0 at the latest | RESULTS-02-01 Per-release results with misses (0.2.0); RESULTS-02-02 Per-framework adapter results (0.2.0); RESULTS-02-03 One-command rerun (0.2.0); RESULTS-03-01 Per-runtime results and third-party reruns (0.3.0) |
+| `agentgovern-plugin-template` | Templates for plugins on the extension SDK, conformance wired in | At the start of 0.2.0, after the extension SDK contracts are written | TEMPLATE-02-01 Framework adapter template (0.2.0); TEMPLATE-02-02 App-as-approver channel template (0.2.0); TEMPLATE-02-03 Credential backend template (0.2.0); TEMPLATE-02-04 Exporter and detector templates (0.2.0); TEMPLATE-03-01 Runtime stop executor template (0.3.0) |
+| `agentgovern-deploy` | Signed images, Helm chart and sidecar, compose example, hardening runbook, hosted-runtime recipes; never a hosting platform | At the start of 0.2.0; in 0.1.1 the reference Dockerfile lives in agentgovern-core/examples | DEPLOY-02-01 Signed container images (0.2.0); DEPLOY-02-02 Helm chart and sidecar (0.2.0); DEPLOY-02-03 Compose example (0.2.0); DEPLOY-02-04 Production hardening runbook (0.2.0); DEPLOY-03-01 Hosted runtime recipes (0.3.0); DEPLOY-03-02 HA topology (0.3.0); DEPLOY-03-03 Terraform for secret backends (0.3.0) |
+| `agentgovern-examples` | Reference governed agents per framework and runtime; documentation and test fixtures, not products (O-15) | At the start of 0.2.0; in 0.1.1 three examples live in agentgovern-core/examples | EXAMPLES-02-01 One example per framework (0.2.0); EXAMPLES-02-02 Multi-agent delegation (0.2.0); EXAMPLES-02-03 End-user approval in an app (0.2.0); EXAMPLES-02-04 Tainted RAG scenario (0.2.0); EXAMPLES-03-01 One example per hosted runtime (0.3.0) |
+| `langchain-agentgovern` | LangChain partner package re-exporting core's LangChain and LangGraph adapters; adds nothing of its own | In 0.2.0, once the core adapters are stable | LCPKG-02-01 LangChain partner package (0.2.0) |
+| `agentgovern-ide` | Approvals, policy feedback and decision insight in VS Code and JetBrains | At the start of 0.2.0 (moved out of 0.1.0) | IDE-02-01 Approvals in the editor (0.2.0); IDE-02-02 Cedar lint and inline explain (0.2.0); IDE-02-03 Decision lens on tools (0.2.0) |
+| `agentgovern-gateway` | Governance without the SDK: LLM gateway plugin, HTTP tool authorization service, MCP via the core proxy | At the start of 0.3.0 | GATEWAY-03-01 LLM gateway plugin (0.3.0); GATEWAY-03-02 HTTP tool authorization service (0.3.0); GATEWAY-03-03 MCP via the core proxy (0.3.0); GATEWAY-L-01 Managed gateway recipes (later) |

@@ -37,6 +37,7 @@
 | J26 Backtest a policy change | DE-57, AT-30 | G17 | Backtest fixtures |
 | J27 Package an incident | IV-16, RE-70–RE-72 | G13 | Conformance vectors |
 | J28 Pick between defences honestly | AT-77, AT-51, AT-57 | G21 | Head-to-head fixtures |
+| J34 Govern my LangGraph agent from line 1 | BX-1–BX-19, IN-31, DE-52, AP-1–AP-8, EN-10–EN-20, EN-30–EN-35, EN-40–EN-56, RE-70–RE-72 | GB1–GB8 | Timed journey runs, container run, adapter CI matrix |
 
 ## Gates without a single journey
 
@@ -55,6 +56,8 @@
 | G40 Signed policy | DE-85 | Signing fixtures |
 | G31 Not-enforced honesty | IN-12a, RE-13a | `enforced_by` fixtures |
 
-The work items that deliver each requirement are listed in the [WBS index](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-307-requirements-in-prd-05).
+The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).
+
+Which release each journey passes in is in [PRD 04 §2](04-users-and-cujs.md#journeys-by-release); which release each requirement and gate ships in is the Release column of [PRD 05](05-features.md) and [PRD 07](07-success-metrics.md).
 
 Every test that covers a requirement names its requirement id, so this table can be generated from the test suite and diffed in CI.

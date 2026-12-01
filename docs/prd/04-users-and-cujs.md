@@ -23,6 +23,18 @@
 
 Each journey is one path through the flow ([PRD 02](02-architecture.md)). "Unhappy" lists the failure paths that must be designed, not left to chance.
 
+### Journeys by release
+
+A journey passes in the release where all of its steps ship (gate G1). Steps that ship later are named.
+
+| Release | Journeys | Steps that ship later |
+|---|---|---|
+| 0.1.0 | J2, J3, J4, J5, J13, J22 | J3: the 9-of-10 approver success line is measured by the approver study (G24, 0.2.0). J22: the `coverage` step is 0.2.0 |
+| 0.1.1 | J1, J6, J7, J8, J9, J10, J12, J14, J15, J18, J19, J21, J24, J29, J30, J31, **J34** | J8: `credential scan` and `import` are 0.2.0; in 0.1.1 the user writes the `ref:` by hand. J10: `impact` and `coverage` are 0.2.0. J12: the golden-deny check is in 0.1.0 (G17); incident replays and attack packs against the deployed stack are 0.2.0 |
+| 0.2.0 | J11, J16, J17, J23, J26, J27, J32, J33; J25 in part | J25: the admission check (AT-67) is 0.3.0 |
+| 0.3.0 | J28 | |
+| 0.1.0 and Later | J20 | The standalone CLI verifier (RE-72) is 0.1.0; the `file://` verifier page (RE-78) is Later |
+
 ### J1 — First guarded call in 15 minutes (U1, U2)
 `pip install agentgovern-core` → `agentgovern init` prints exactly what it will write (hooks, config, store) and writes nothing without consent → the user works normally in a supported coding agent → `agentgovern sessions` shows the first recorded call with its decision.
 - **Success:** first recorded decision within 15 minutes on a fresh machine; no change to the agent's code; no secret in the store.
@@ -153,6 +165,11 @@ A destructive file operation policy marks is snapshotted first → `agentgovern 
 
 ### J33 — Respond in seconds without a human in the loop (U3) **(new)**
 A response rule fires (`secret-in-output` → quarantine; canary file touched → pause and page) → the action and the rule id are recorded → a human reviews after.
+
+### J34 — Govern my LangGraph agent from line 1 (U6) **(new)**
+`pip install agentgovern-core[langgraph]` → declare the tools' risk on the tools (BX-1) → `agentgovern policy init --from-tools` → run the builder tests → run in shadow mode → turn on enforcement → containerize with `agentgovern run --headless` → a refund over the threshold is approved through the webhook → the refund tool calls the payments API through a credential lease → revoke → stop with a receipt → export the evidence bundle and verify it offline.
+- **Success:** done in 30 minutes or less on a clean machine (GB1); the only change to the graph is wrapping tools or adding middleware (GB2).
+- **Unhappy:** an undeclared tool resolves to `ask` or `deny`, never `allow`; the webhook endpoint is down → the timeout still denies; an unsupported framework version → guarded calls fail closed and `doctor` names the version.
 
 ## 3. Success across journeys
 

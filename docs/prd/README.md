@@ -2,7 +2,7 @@
 
 Requirements for **agentgovern**, one product that guards, approves, stops and proves what AI agents do. One package, one core, one `agentgovern` command. Every agent action goes through one flow: **intake → decide → approve → enforce → record**; investigation and attack testing read and exercise that same flow ([PRD 02](02-architecture.md)).
 
-> **Status:** draft (2026-11-29). 0.1.0 is the first release. Priorities are must (0.1.0), should (next) and could (direction). Numbers are targets until a results file measures them. Items marked **(new)** were added while writing these PRDs; open questions are listed in PRD 10.
+> **Status:** draft (2026-11-30). 0.1.0 is the first release; 0.1.1 is an intermediate release that completes the builder MVP. Priorities are must (for the release each row names: 0.1.0, 0.1.1, or 0.2.0 for musts moved out), should (next) and could (direction). Numbers are targets until a results file measures them. Items marked **(new)** were added while writing these PRDs; open questions are listed in PRD 10.
 
 ## Documents
 
@@ -15,16 +15,16 @@ Requirements for **agentgovern**, one product that guards, approves, stops and p
 | 04 | [Users and Journeys](04-users-and-cujs.md) | Ten users; thirty-three critical journeys with success lines |
 | 05 | [Features](05-features.md) | **The requirements**, by flow stage: intake, decide, approve, enforce, record, investigate, attack testing, cross-cutting |
 | 06 | [Security Baseline](06-security-baseline.md) | Controls required before release |
-| 07 | [Success Metrics](07-success-metrics.md) | The 0.1.0 release gate; what we track after |
+| 07 | [Success Metrics](07-success-metrics.md) | The 0.1.0 and 0.1.1 release gates; what we track after |
 | 08 | [Risks](08-risks.md) | Risk register with tripwires |
-| 09 | [Roadmap](09-roadmap.md) | 0.1.0 scope and build order; later releases |
+| 09 | [Roadmap](09-roadmap.md) | 0.1.0 and 0.1.1 scope and build order; later releases; companion repos |
 | 10 | [Decisions](10-decisions.md) | What is decided; what is open |
 | 11 | [Traceability](11-traceability.md) | Journey → requirements → gate → test |
 | 12 | [Non-Functional Requirements](12-non-functional-requirements.md) | Dependencies, platforms, performance, determinism, reliability |
 | 13 | [Non-Goals](13-non-goals.md) | What agentgovern will not do |
 | 14 | [Data Model](14-data-model.md) | RunContext, Action, Decision, approval, credentials, stop, budget, ledger, attack results |
 | 15 | [Interface Contracts](15-interface-contracts.md) | Library, local service, extension protocols, conformance kit |
-| 16 | [Versioning & Compatibility](16-versioning-and-compatibility.md) | What changes additively, and how stored data stays readable |
+| 16 | [Versioning & Compatibility](16-versioning-and-compatibility.md) | What changes additively, and how stored data stays readable; framework adapter rules; frameworks and runtimes by release |
 | 17 | [Test Strategy](17-test-strategy.md) | Test layers and rules |
 | 18 | [Standards & Claims](18-standards-and-claims.md) | Claims rules, allowed and forbidden claims, standards alignment |
 | 19 | [CLI, Exit Codes, Errors & Config](19-cli-exit-codes-errors-config.md) | Command map, the exit-code table, reason codes, config, `doctor` |
@@ -34,7 +34,7 @@ Requirements for **agentgovern**, one product that guards, approves, stops and p
 | 23 | [Approver Identity & Authority](23-approver-identity-and-authority.md) | Who may answer, how they are authenticated, under which authority |
 | 24 | [Schemas, Release & Supply Chain](24-schemas-release-supply-chain.md) | Published schemas; what each release ships |
 | 25 | [Threat Model](25-threat-model.md) | Boundaries, actors, STRIDE, residual risks |
-| 26 | [Ownership](26-ownership.md) | Roles; every must ships in 0.1.0 |
+| 26 | [Ownership](26-ownership.md) | Roles; every must ships in the release it names |
 
 ## Review order
 
