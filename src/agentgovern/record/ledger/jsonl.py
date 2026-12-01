@@ -1,8 +1,10 @@
 """The JSON Lines sink: the default ledger store (design/ledger.md §4.3, §5.4; WBS 1.3, RE-3).
 
 One record is one line of canonical bytes. Segments are ``seg-<8 digits>.jsonl`` in the ledger
-directory; reads span them in name order and appends go to the last one. Rotation and seals belong
-to the checkpoint work (1.6), not to this sink. The sink never hashes: ``chain`` does.
+directory; reads span them in name order and appends go to the last one. Checkpoint sidecars
+(``checkpoints/cp-<seq>.json``), seals (``seg-<id>.seal.json``), rotation and the tripwire (design §8,
+WBS 1.6) are the ``CheckpointStore`` methods at the end of this class; ``checkpoint`` says what they mean.
+The sink never hashes: ``chain`` does.
 
 Position, not the ``seq`` field, addresses a line (line ``n`` is record ``n``), so a damaged ledger
 can still be read and reported on.
@@ -18,6 +20,7 @@ from pathlib import Path
 
 from agentgovern import canonical, layout
 from agentgovern.errors import AgentgovernError
+from agentgovern.record.ledger import checkpoint as cp
 from agentgovern.record.ledger.chain import parse_line
 from agentgovern.record.ledger.format import check_first_record
 from agentgovern.record.ledger.sink import (
@@ -159,7 +162,13 @@ class JsonlSink:
 
     def read(self, first_seq: int = 0, last_seq: int | None = None) -> Iterator[bytes]:
         index = 0
-        for path in self._segments():
+        segments = self._segments()
+        for number, path in enumerate(segments):
+            if first_seq > index and number < len(segments) - 1:  # skip a whole segment we do not need
+                count = self._line_count(path)
+                if index + count <= first_seq:
+                    index += count
+                    continue
             with path.open("rb") as handle:
                 for raw in handle:
                     if not raw.endswith(b"\n"):
@@ -173,15 +182,19 @@ class JsonlSink:
     def fingerprint(self) -> Fingerprint:
         records = size = 0
         for path in self._segments():
-            info = path.stat()
-            key = (info.st_size, info.st_mtime_ns, info.st_ino)
-            cached = self._counts.get(path)
-            if cached is None or cached[0] != key:
-                cached = (key, self._count_lines(path))
-                self._counts[path] = cached
-            records += cached[1]
-            size += info.st_size
+            records += self._line_count(path)
+            size += path.stat().st_size
         return Fingerprint(records=records, size=size)
+
+    def _line_count(self, path: Path) -> int:
+        """Complete lines of one segment, cached by (size, mtime, inode) so sealed ones are read once."""
+        info = path.stat()
+        key = (info.st_size, info.st_mtime_ns, info.st_ino)
+        cached = self._counts.get(path)
+        if cached is None or cached[0] != key:
+            cached = (key, self._count_lines(path))
+            self._counts[path] = cached
+        return cached[1]
 
     @staticmethod
     def _count_lines(path: Path) -> int:
@@ -249,6 +262,82 @@ class JsonlSink:
                 return
             base += complete
         raise IndexError(f"no record at seq {seq}")
+
+    # -- checkpoints, seals, rotation, tripwire (CheckpointStore, design §8) ------------------
+
+    def tripwire(self) -> object:
+        """Name, size, mtime, ctime and inode of every segment and seal file, plus the checkpoint folder.
+
+        ``ctime`` cannot be set back with ``utime``, so restoring ``mtime`` after an edit does not hide it;
+        replacing a file changes its inode. It is a monitoring aid, not a security boundary (§8.4).
+        """
+        root = self._root()
+        entries: list[tuple[str, int, int, int, int]] = []
+        with os.scandir(root) as scan:
+            for entry in scan:
+                if _SEGMENT.fullmatch(entry.name) or entry.name.endswith(".seal.json"):
+                    info = entry.stat(follow_symlinks=False)
+                    entries.append(
+                        (entry.name, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+                    )
+        folder = root / cp.CHECKPOINT_DIR
+        try:
+            held = folder.stat()
+            marks = (held.st_mtime_ns, held.st_ctime_ns, held.st_ino)
+        except FileNotFoundError:
+            marks = (0, 0, 0)
+        return (tuple(sorted(entries)), marks)
+
+    def last_line(self) -> bytes | None:
+        for path in reversed(self._segments()):
+            line = _last_complete_line(path)
+            if line is not None:
+                return line
+        return None
+
+    def put_checkpoint(self, seq: int, body: bytes) -> bytes | None:
+        folder = self._root() / cp.CHECKPOINT_DIR
+        if not folder.is_dir():
+            layout.make_private_dir(folder)
+        return self._put_once(folder / cp.checkpoint_name(seq), body)
+
+    def put_seal(self, ident: str, body: bytes) -> bytes | None:
+        return self._put_once(self._root() / cp.seal_name(ident), body)
+
+    def _put_once(self, path: Path, body: bytes) -> bytes | None:
+        """Write-once (``O_EXCL``): the body already stored is returned, never replaced."""
+        try:
+            layout.create_file(path, body)
+        except AgentgovernError:
+            if path.is_file():
+                return path.read_bytes()
+            raise
+        self._fsync_dir()
+        return None
+
+    def checkpoint_bodies(self) -> list[tuple[int, bytes]]:
+        return cp.jsonl_bodies(self._root())[0]
+
+    def seal_bodies(self) -> list[tuple[str, bytes]]:
+        return cp.jsonl_bodies(self._root())[1]
+
+    def segment_files(self) -> list[tuple[str, int]]:
+        return [
+            (path.name[len("seg-") : -len(".jsonl")], self._line_count(path)) for path in self._segments()
+        ]
+
+    def active_bytes(self, first_seq: int) -> int:
+        fd, _ = self._live()
+        return os.fstat(fd).st_size
+
+    def rotate(self, ident: str) -> None:
+        """Make ``seg-<ident>.jsonl`` the file appends go to, creating it empty if it is not there."""
+        path = self._root() / _segment_name(int(ident))
+        if not path.exists():
+            layout.create_file(path, b"")
+            self._fsync_dir()
+        if path != self._active:
+            self._open_active(path)
 
 
 register_sink("jsonl", JsonlSink)
