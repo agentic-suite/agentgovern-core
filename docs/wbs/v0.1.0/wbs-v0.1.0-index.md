@@ -38,22 +38,22 @@ A milestone is **closed** only when all of these hold:
 
 ## Milestones
 
-| M | Name | Detail file |
-|---|---|---|
-| 0.1.0-M0 | Foundation, shared base & CLI | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) |
-| 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) |
-| 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) |
-| 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) |
-| 0.1.0-M4 | Decide: explanations, shadow mode & signed policy | [Part 3](wbs-v0.1.0-part3-controls-supplychain.md) |
-| 0.1.0-M6 | Approve: lifecycle, card, answers & channels | [Part 4](wbs-v0.1.0-part4-approve.md) |
-| 0.1.0-M7 | Approve: scenario proof | [Part 4](wbs-v0.1.0-part4-approve.md) |
-| 0.1.0-M11 | Record: privacy, export & evidence | [Part 6](wbs-v0.1.0-part6-stop-proof-record.md) |
-| 0.1.0-M12 | Record index & results files | [Part 7](wbs-v0.1.0-part7-investigate-attack.md) |
-| 0.1.0-M13 | Attack testing: pack format, runner & witnesses | [Part 7](wbs-v0.1.0-part7-investigate-attack.md) |
-| 0.1.0-M14 | Self-attack & test integrity | [Part 8](wbs-v0.1.0-part8-integrity-hardening.md) |
-| 0.1.0-M15 | NFRs & hardening | [Part 8](wbs-v0.1.0-part8-integrity-hardening.md) |
-| **0.1.0-M16** | **Field tests** | [Part 9](wbs-v0.1.0-part9-fieldtest-release.md) |
-| **0.1.0-M17** | **Release readiness (tags `v0.1.0`)** | [Part 9](wbs-v0.1.0-part9-fieldtest-release.md) |
+| M | Name | Detail file | Status |
+|---|---|---|---|
+| 0.1.0-M0 | Foundation, shared base & CLI | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-12-01) |
+| 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | Not started |
+| 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
+| 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
+| 0.1.0-M4 | Decide: explanations, shadow mode & signed policy | [Part 3](wbs-v0.1.0-part3-controls-supplychain.md) | Not started |
+| 0.1.0-M6 | Approve: lifecycle, card, answers & channels | [Part 4](wbs-v0.1.0-part4-approve.md) | Not started |
+| 0.1.0-M7 | Approve: scenario proof | [Part 4](wbs-v0.1.0-part4-approve.md) | Not started |
+| 0.1.0-M11 | Record: privacy, export & evidence | [Part 6](wbs-v0.1.0-part6-stop-proof-record.md) | Not started |
+| 0.1.0-M12 | Record index & results files | [Part 7](wbs-v0.1.0-part7-investigate-attack.md) | Not started |
+| 0.1.0-M13 | Attack testing: pack format, runner & witnesses | [Part 7](wbs-v0.1.0-part7-investigate-attack.md) | Not started |
+| 0.1.0-M14 | Self-attack & test integrity | [Part 8](wbs-v0.1.0-part8-integrity-hardening.md) | Not started |
+| 0.1.0-M15 | NFRs & hardening | [Part 8](wbs-v0.1.0-part8-integrity-hardening.md) | Not started |
+| **0.1.0-M16** | **Field tests** | [Part 9](wbs-v0.1.0-part9-fieldtest-release.md) | Not started |
+| **0.1.0-M17** | **Release readiness (tags `v0.1.0`)** | [Part 9](wbs-v0.1.0-part9-fieldtest-release.md) | Not started |
 
 ## Issues & milestones (GitHub)
 
@@ -63,7 +63,7 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 
 | Milestone | Issues |
 |---|---|
-| 0.1.0-M0 | 22 |
+| 0.1.0-M0 | 22 (all closed) |
 | 0.1.0-M1 | 24 |
 | 0.1.0-M2 | 28 |
 | 0.1.0-M3 | 22 |
@@ -80,10 +80,11 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 
 ## Progress
 
-No milestone started.
+0.1.0-M0 done (2026-12-01). 0.1.0-M1 is next.
 
 ### Checkpoints
 
+- **2026-12-01 — 0.1.0-M0 done.** All 17 work items and the eight standing gates on `feat-v0.1.0` (0.D0 `83878303` … 0.14 `ce89bfe9`; review fixes `cb38bb04`…`ae136253`; head `83d71d32`). Gates: 1200 tests pass; coverage 98.62% (≥ 95%); `ruff` and `mypy --strict` clean; one-of-each check clean; GitHub CI green on Python 3.11–3.13 × Linux/macOS plus lint, types, generated, DCO, secrets and no-network (run 46575134723). Code review: 24 findings, 22 fixed with reproducing tests, 2 left for the owner (M0-CR-11 `args_digest` over unredacted arguments; M0-CR-13 project config may loosen security keys), see [codereview-log.md](codereview-log.md). Issues #179–#201 closed.
 - **2026-11-30 — Owner decisions D-70 to D-85 applied.** G14 (ledger, receipts, evidence) and G22 gate 0.1.0; tool declarations that lower risk need a signed policy change (2.22); library weight caps set (2.25); Claude Code and LangGraph hook names checked (2.D0). Verified by script: all 145 rows marked 0.1.0 are covered.
 - **2026-11-30 — WBS cut to 0.1.0.** Every work item whose requirements PRD 05 marks 0.1.1 or 0.2.0 removed; items split across releases keep their 0.1.0 part; 0.1.0-M5, 0.1.0-M8, 0.1.0-M9 and 0.1.0-M10 removed (10.12 "never paywalled" folded into 17.1); seven builder items added (2.22–2.25, 3.22–3.24). Verified by script: every one of the 145 PRD 05 rows marked 0.1.0 maps to at least one work item. Milestones renamed `0.1.0-M<n>`. Not yet committed.
 - **2026-11-29 — WBS written.** Index + nine part files (0.1.0-M0–0.1.0-M17, 448 work items). Verified by script: every must requirement in PRD 05 maps to at least one work item; every PRD 00–26 is linked from this index; all 40 gates appear in a milestone; journeys J23, J25 and J28 rely only on should items and are marked after 0.1.0. PRDs at `f35c1132`; this WBS not yet committed.

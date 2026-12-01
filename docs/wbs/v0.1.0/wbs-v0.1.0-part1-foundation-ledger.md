@@ -6,7 +6,7 @@
 
 ---
 
-## Milestone 0.1.0-M0 — Foundation, shared base & CLI
+## Milestone 0.1.0-M0 — Foundation, shared base & CLI — **Done (2026-12-01)**
 
 **Goal:** one installable package (`pip install agentgovern-core`) with one `agentgovern` command, and the shared pieces that exist exactly once in the product: RunContext, Action, Decision, the agent registry and session model, the redactor, `Clock`/`TimeGuard`, the reason-code and exit-code registries, the JSON error envelope, layered strict TOML config, `doctor`, and the daemon / credential-service / supervisor process skeletons with owner-only sockets. A duplicate of any of these fails CI from this milestone on ([PRD 02](../../prd/02-architecture.md) §3 rule 1).
 
@@ -41,12 +41,14 @@
 | 0.CI | Commit & push | On `feat-v0.1.0` | git | pushed; `git show --stat` checked | — | — | — |
 | 0.W | Update WBS | Checkpoint appended to the index Progress | WBS | checkpoint recorded | — | — | — |
 
+**Status:** every work item above is done and its issue closed (#179–#201); `.CI` pushed to `feat-v0.1.0` (head `83d71d32`); `.W` checkpoint in the [index](wbs-v0.1.0-index.md#checkpoints).
+
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] `pip install agentgovern-core` gives one `agentgovern` command listing the full command map; names are unique
-- [ ] Exit-code precedence and the per-capability table are tested; invalid config fails closed
-- [ ] The duplicate-piece check is live in CI (gate G20)
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed (1200 tests, 98.62%, CI green)
+- [x] `pip install agentgovern-core` gives one `agentgovern` command listing the full command map; names are unique (checked with `pip install -e .`; PyPI publish is 0.1.0-M17)
+- [x] Exit-code precedence and the per-capability table are tested; invalid config fails closed
+- [x] The duplicate-piece check is live in CI (gate G20, M0 part)
 
 **Docs (0.D, planned):** [`docs/design/base.md`](../../design/base.md) · [`docs/reference/cli.md`](../../reference/cli.md) · [`docs/reference/exit-codes.md`](../../reference/exit-codes.md) · [`docs/reference/reason-codes.md`](../../reference/reason-codes.md) · [`docs/reference/configuration.md`](../../reference/configuration.md) · [`docs/reference/state-layout.md`](../../reference/state-layout.md) · [`docs/guides/development.md`](../../guides/development.md)
 
