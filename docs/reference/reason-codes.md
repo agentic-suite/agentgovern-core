@@ -106,6 +106,7 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="verify_incomplete"></a>`verify_incomplete` | 7 `INCOMPLETE` | Verification ran but is partial: gaps, a truncated tail or an unavailable key |
 | <a id="trust_untrusted_key"></a>`trust_untrusted_key` | 6 `INTEGRITY` | A signature is from a key no trust store accepts |
 | <a id="reject_not_found"></a>`reject_not_found` | 2 `USAGE` | The rejects entry does not exist |
+| <a id="reason_required"></a>`reason_required` | 2 `USAGE` | A required reason was missing or blank |
 
 ## Setup
 

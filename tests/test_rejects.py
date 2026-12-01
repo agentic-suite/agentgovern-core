@@ -274,17 +274,43 @@ def test_requeue_of_a_dropped_entry_is_refused(store: Path, tmp_path: Path) -> N
     assert err.value.reason == "reject_not_found"
 
 
-def test_clear_removes_files_and_chains_one_record_per_entry(store: Path, tmp_path: Path) -> None:
+def test_clear_removes_files_and_chains_one_record(store: Path, tmp_path: Path) -> None:
     sink = MemorySink()
     with _ledger(tmp_path, sink) as ledger:
         rs = rejects.RejectsStore(store, _guard())
-        ids = [rs.put(ledger, f"b{i}".encode(), source="s", reason="r").id for i in range(3)]
+        put = sorted(
+            (rs.put(ledger, f"b{i}".encode(), source="s", reason="r") for i in range(3)), key=lambda e: e.id
+        )
+        before = len(sink.lines)
         cleared = rs.clear(ledger, reason="tidy up")
         assert rs.clear(ledger, reason="again") == []
-    assert [e.id for e in cleared] == sorted(ids)
+    assert [e.id for e in cleared] == [e.id for e in put]
     assert list((store / "rejects").iterdir()) == []
-    tail = [r["payload"] for r in _records(sink)[-3:]]
-    assert tail == [{"reject_id": i, "action": "clear: tidy up"} for i in sorted(ids)]
+    assert len(sink.lines) == before + 1
+    last = _records(sink)[-1]
+    assert last["type"] == "agentgovern.store-access.v1"
+    assert last["payload"] == {
+        "action": "clear",
+        "count": 3,
+        "digests": [e.digest for e in put],
+        "reason": "tidy up",
+    }
+    assert verify_chain(sink.lines).intact
+
+
+def test_a_large_clear_is_split_so_no_record_is_oversized(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rejects, "CLEAR_DIGESTS_PER_RECORD", 2)
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        for _ in range(3):
+            rs.put(ledger, b"x", source="s", reason="r")
+        before = len(sink.lines)
+        rs.clear(ledger, reason="tidy")
+    tail = [r["payload"] for r in _records(sink)[before:]]
+    assert [p["count"] for p in tail] == [2, 1]  # type: ignore[index]
     assert verify_chain(sink.lines).intact
 
 

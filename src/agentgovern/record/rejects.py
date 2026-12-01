@@ -46,8 +46,11 @@ DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 1000
 DEFAULT_MAX_STUBS = 1000
 PREVIEW_CHARS = 2048
+#: A clear of more entries is split, so one record stays well under the ledger's record size.
+CLEAR_DIGESTS_PER_RECORD = 500
 
 _ULID = re.compile(ULID_PATTERN)
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 #: The redactor's placeholder shape (``agentgovern.redact``), so a preview never ends inside one.
 _PLACEHOLDER = re.compile(r"(?:secret|pii):[a-z0-9-]+\[redacted(?: x\d+)?\]")
 
@@ -167,6 +170,8 @@ def _load(path: Path) -> Entry:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw["id"] != path.stem:
             raise _BadEntryError("its id does not match its filename")
+        if not _DIGEST.fullmatch(str(raw["digest"])):  # it is copied into the ledger by clear
+            raise _BadEntryError("its digest is not a digest")
         return Entry(
             id=path.stem,
             received_at=str(raw["received_at"]),
@@ -396,14 +401,29 @@ class RejectsStore:
         return Requeued(seq, already=False)
 
     def clear(self, ledger: Ledger, *, reason: str) -> list[Entry]:
-        """Remove every entry; one chained record each (id and reason, never bytes), as one batch."""
+        """Remove every usable entry, chaining one ``store-access`` record first.
+
+        The record is ``{action: "clear", count, digests, reason}``, never bytes. More than
+        ``CLEAR_DIGESTS_PER_RECORD`` entries are split over several records, appended as one batch.
+        Problem entries are left for a human.
+        """
         from agentgovern.record.ledger.writer import NewRecord  # noqa: PLC0415
 
         found = self.entries()
         if not found:
             return []
-        action = DEFAULT.text(f"clear: {reason}").value
-        ledger.append_batch([NewRecord(STORE_ACCESS, {"reject_id": e.id, "action": action}) for e in found])
+        why = DEFAULT.text(reason).value
+        step = CLEAR_DIGESTS_PER_RECORD
+        chunks = [found[i : i + step] for i in range(0, len(found), step)]
+        ledger.append_batch(
+            [
+                NewRecord(
+                    STORE_ACCESS,
+                    {"action": "clear", "count": len(c), "digests": [e.digest for e in c], "reason": why},
+                )
+                for c in chunks
+            ]
+        )
         for e in found:
             (self.directory / f"{e.id}.bin").unlink(missing_ok=True)
             (self.directory / f"{e.id}.json").unlink(missing_ok=True)
@@ -455,12 +475,26 @@ def _view(entry: Entry) -> dict[str, Any]:
     return entry.as_dict()
 
 
+def _warn(problems: tuple[Problem, ...]) -> None:
+    for problem in problems:
+        print(
+            f"warning: skipped {problem.name} ({problem.why}); it was left where it is. Inspect it by hand.",
+            file=sys.stderr,
+        )
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     store, _ = _resolve(args)
-    entries = RejectsStore(store, _guard_readonly()).entries()
+    found = RejectsStore(store, _guard_readonly()).scan()
+    entries = found.entries
     if args.json:
-        print(sorted_json({"schema": SCHEMA, "entries": [_view(e) for e in entries]}))
-    elif not entries:
+        doc: dict[str, Any] = {"schema": SCHEMA, "entries": [_view(e) for e in entries]}
+        if found.problems:
+            doc["problems"] = [{"file": p.name, "why": p.why} for p in found.problems]
+        print(sorted_json(doc))
+        return ExitCode.OK
+    _warn(found.problems)
+    if not entries:
         print("no rejected input")
     elif args.plain:
         for e in entries:
@@ -510,16 +544,16 @@ def cmd_requeue(args: argparse.Namespace) -> int:
     rs = RejectsStore(store, _guard_readonly())
     entry = rs.get(args.id)
     if args.dry_run:
-        done = (
-            f"already requeued at seq {entry.requeued_seq}"
-            if entry.requeued_seq is not None
-            else "requeue it"
-        )
-        print(
-            f"would {done}: {entry.id}"
-            if entry.requeued_seq is None
-            else f"would not change anything, {done}"
-        )
+        would = entry.requeued_seq is None
+        if would:
+            rs._bytes(entry)  # refuses a dropped entry exactly as the real run would
+        if args.json:
+            doc = {"schema": SCHEMA, "id": entry.id, "dry_run": True, "would_requeue": would}
+            print(sorted_json(doc | {"seq": entry.requeued_seq}))
+        elif would:
+            print(f"would requeue it: {entry.id}")
+        else:
+            print(f"would not change anything, already requeued at seq {entry.requeued_seq}: {entry.id}")
         return ExitCode.OK
     guard = _guard(store)
     with _open_ledger(store, config, guard) as ledger:
@@ -535,23 +569,39 @@ def cmd_requeue(args: argparse.Namespace) -> int:
 
 
 def cmd_clear(args: argparse.Namespace) -> int:
-    if not args.reason:
-        print("agentgovern rejects clear needs --reason TEXT. Nothing was changed.", file=sys.stderr)
-        return ExitCode.USAGE
+    reason = (args.reason or "").strip()
+    if not reason:
+        raise AgentgovernError(
+            "reason_required",
+            what="`rejects clear` needs a reason, and none was given.",
+            now="Nothing was changed.",
+            next_step="Pass --reason TEXT saying why the rejects are cleared.",
+        )
     store, config = _resolve(args)
-    count = len(RejectsStore(store, _guard_readonly()).entries())
     if args.dry_run:
-        print(f"would clear {count} rejected input(s)")
+        found = RejectsStore(store, _guard_readonly()).scan()
+        count = len(found.entries)
+        if args.json:
+            print(sorted_json({"schema": SCHEMA, "dry_run": True, "would_clear": count}))
+        else:
+            print(f"would clear {count} rejected input(s)")
+        _warn(found.problems)
         return ExitCode.OK
-    if count == 0:
-        print("nothing to clear")
-        return ExitCode.OK
-    _confirm_or_refuse(f"Delete {count} rejected input(s) for good?", yes=args.yes, allow_yes=True)
     guard = _guard(store)
+    # the lock is taken before counting, so what was confirmed is what is cleared
     with _open_ledger(store, config, guard) as ledger:
-        cleared = RejectsStore(store, guard).clear(ledger, reason=args.reason)
+        rs = RejectsStore(store, guard)
+        found = rs.scan()
+        _warn(found.problems)
+        cleared: list[Entry] = []
+        if found.entries:
+            question = f"Delete {len(found.entries)} rejected input(s) for good?"
+            _confirm_or_refuse(question, yes=args.yes, allow_yes=True)
+            cleared = rs.clear(ledger, reason=reason)
     if args.json:
         print(sorted_json({"schema": SCHEMA, "cleared": len(cleared), "ids": [e.id for e in cleared]}))
-    else:
+    elif cleared:
         print(f"cleared {len(cleared)} rejected input(s)")
+    else:
+        print("nothing to clear")
     return ExitCode.OK

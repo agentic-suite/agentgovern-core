@@ -314,6 +314,7 @@ signing_key_missing | FAIL_CLOSED | A key needed to sign is not present
 verify_incomplete | INCOMPLETE | Verification ran but is partial: gaps, a truncated tail or an unavailable key
 trust_untrusted_key | INTEGRITY | A signature is from a key no trust store accepts
 reject_not_found | USAGE | The rejects entry does not exist
+reason_required | USAGE | A required reason was missing or blank
 """
 
 _SETUP = """
