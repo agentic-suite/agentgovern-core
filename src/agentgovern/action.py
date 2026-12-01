@@ -8,8 +8,13 @@ construction / ``model_validate`` is for reading records back.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import tomllib
+import unicodedata
+from collections.abc import Collection, Mapping
 from enum import StrEnum
+from functools import cache
+from importlib import resources
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import Field, model_validator
@@ -17,19 +22,114 @@ from pydantic import Field, model_validator
 from agentgovern._model import Model
 from agentgovern.canonical import digest
 from agentgovern.context import RunContext
+from agentgovern.decision import Criticality
 from agentgovern.redact import DEFAULT
 
 _NAME = r"^[a-z_]+$"
 _DIGEST = r"^sha256:[0-9a-f]{64}$"
 
-# ---- Canonical vocabulary (ticket 0.17) -------------------------------------------------------
-# 0.17 adds the vocabulary loader (data/vocabulary.toml) here and makes `check_vocabulary`
-# reject any (domain, verb) pair not in it, other than ("unknown", "unknown"). Until then only
-# the format is checked.
+# ---- Canonical vocabulary (ticket 0.17, design/base.md §11) -----------------------------------
+# `data/vocabulary.toml` lists the 13 domains and their verbs with a baseline risk on the Decision
+# criticality scale. `data/confusables.txt` is a pinned subset of Unicode UTS #39 confusables.
+# Organization overrides (config `[vocabulary]`) are passed in as plain arguments; this module
+# never reads config.
+
+_UNKNOWN = "unknown"
+_DATA = "data"
 
 
-def check_vocabulary(domain: str, verb: str) -> None:
-    """Hook for the canonical vocabulary check (0.17). Format is validated by the field patterns."""
+class Vocabulary:
+    """The canonical (domain, verb) vocabulary with baseline risk (IN-4, D-32)."""
+
+    def __init__(self, raw: Mapping[str, Any]) -> None:
+        self._domains: dict[str, tuple[str, dict[str, tuple[Criticality, str]]]] = {}
+        for dname, d in raw["domains"].items():
+            verbs = {v: (Criticality(vd["risk"]), str(vd["description"])) for v, vd in d["verbs"].items()}
+            self._domains[dname] = (str(d["description"]), verbs)
+
+    def domains(self) -> tuple[str, ...]:
+        return tuple(self._domains)
+
+    def description(self, domain: str) -> str:
+        return self._domains[domain][0]
+
+    def verbs(self, domain: str) -> tuple[str, ...]:
+        return tuple(self._domains[domain][1])
+
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        return tuple((d, v) for d, (_, vs) in self._domains.items() for v in vs)
+
+    def verb_description(self, domain: str, verb: str) -> str:
+        return self._domains[domain][1][verb][1]
+
+    def _check_disabled(self, disabled_domains: Collection[str]) -> None:
+        for d in disabled_domains:
+            if d not in self._domains:
+                raise ValueError(f"disabled domain {d!r} is not a vocabulary domain")
+
+    def is_known(self, domain: str, verb: str, *, disabled_domains: Collection[str] = ()) -> bool:
+        """True when the pair is in the vocabulary and its domain is not disabled."""
+        self._check_disabled(disabled_domains)
+        return domain not in disabled_domains and verb in self._domains.get(domain, ("", {}))[1]
+
+    def risk(
+        self,
+        domain: str,
+        verb: str,
+        overrides: Mapping[str, str | Criticality] | None = None,
+        *,
+        disabled_domains: Collection[str] = (),
+    ) -> Criticality:
+        """Baseline risk, or the override for ``"domain.verb"``. KeyError for an unknown pair."""
+        if not self.is_known(domain, verb, disabled_domains=disabled_domains):
+            raise KeyError(f"{domain}.{verb}")
+        if overrides:
+            for key, level in overrides.items():
+                od, _, ov = key.partition(".")
+                if not self.is_known(od, ov):
+                    raise ValueError(f"risk override {key!r} is not a vocabulary pair")
+                try:
+                    parsed = Criticality(level)
+                except ValueError:
+                    raise ValueError(f"risk override {key!r}: {level!r} is not a risk level") from None
+                if (od, ov) == (domain, verb):
+                    return parsed
+        return self._domains[domain][1][verb][0]
+
+
+@cache
+def load_vocabulary() -> Vocabulary:
+    """Load (once) the vocabulary shipped in the package."""
+    text = (resources.files("agentgovern") / _DATA / "vocabulary.toml").read_text(encoding="utf-8")
+    return Vocabulary(tomllib.loads(text))
+
+
+def check_vocabulary(domain: str, verb: str, *, disabled_domains: Collection[str] = ()) -> None:
+    """Reject a pair that is not in the vocabulary, except exactly ``unknown.unknown`` (design §4.3)."""
+    if (domain, verb) == (_UNKNOWN, _UNKNOWN):
+        return
+    if not load_vocabulary().is_known(domain, verb, disabled_domains=disabled_domains):
+        raise ValueError(f"{domain}.{verb} is not in the canonical vocabulary; use unknown.unknown")
+
+
+@cache
+def confusables_map() -> Mapping[str, str]:
+    """Pinned UTS #39 subset: non-ASCII code point -> ASCII skeleton character."""
+    text = (resources.files("agentgovern") / _DATA / "confusables.txt").read_text(encoding="utf-8")
+    table: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        src, tgt, *_ = (f.strip() for f in line.split(";"))
+        table[chr(int(src, 16))] = chr(int(tgt.split()[0], 16))
+    return MappingProxyType(table)
+
+
+def skeleton(s: str) -> str:
+    """NFKC, casefold, collapse whitespace, then map confusables to ASCII (tables for M2 2.1)."""
+    folded = " ".join(unicodedata.normalize("NFKC", s).casefold().split())
+    table = confusables_map()
+    return "".join(table.get(c, c) for c in folded).lower()
 
 
 class ProducerKind(StrEnum):

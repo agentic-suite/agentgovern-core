@@ -1,0 +1,361 @@
+# Canonical vocabulary (agentgovern 0.17, design/base.md §11, PRD 05 IN-2 / IN-4, D-32).
+# 13 domains. Each verb has a baseline risk on the Decision criticality scale:
+# none | low | med | high | critical. Organizations override risk and disable domains in config.
+# An Action's (domain, verb) must be listed here, or be exactly (unknown, unknown).
+
+schema = "agentgovern.vocabulary.v1"
+
+[domains.fs]
+description = "Files and directories on the local machine or a mounted volume."
+
+[domains.fs.verbs.read]
+risk = "low"
+description = "Read file contents."
+
+[domains.fs.verbs.list]
+risk = "none"
+description = "List directory entries."
+
+[domains.fs.verbs.stat]
+risk = "none"
+description = "Read file metadata."
+
+[domains.fs.verbs.write]
+risk = "med"
+description = "Create or overwrite a file."
+
+[domains.fs.verbs.append]
+risk = "med"
+description = "Append to a file."
+
+[domains.fs.verbs.move]
+risk = "med"
+description = "Move or rename a file."
+
+[domains.fs.verbs.copy]
+risk = "low"
+description = "Copy a file."
+
+[domains.fs.verbs.chmod]
+risk = "high"
+description = "Change file permissions or ownership."
+
+[domains.fs.verbs.delete]
+risk = "high"
+description = "Delete a file or directory; not recoverable."
+
+[domains.shell]
+description = "Commands run through a shell or process launcher."
+
+[domains.shell.verbs.exec]
+risk = "high"
+description = "Run an arbitrary command."
+
+[domains.shell.verbs.exec_readonly]
+risk = "low"
+description = "Run a command that only reads state."
+
+[domains.shell.verbs.exec_destructive]
+risk = "critical"
+description = "Run a command that deletes or overwrites data (rm -rf, mkfs, dd)."
+
+[domains.shell.verbs.install]
+risk = "high"
+description = "Install or change software packages."
+
+[domains.shell.verbs.kill]
+risk = "med"
+description = "Terminate a process."
+
+[domains.shell.verbs.env_read]
+risk = "low"
+description = "Read environment variables."
+
+[domains.http]
+description = "Outbound web requests."
+
+[domains.http.verbs.get]
+risk = "low"
+description = "HTTP GET or HEAD request."
+
+[domains.http.verbs.post]
+risk = "med"
+description = "HTTP POST request."
+
+[domains.http.verbs.put]
+risk = "med"
+description = "HTTP PUT or PATCH request."
+
+[domains.http.verbs.delete]
+risk = "high"
+description = "HTTP DELETE request."
+
+[domains.http.verbs.download]
+risk = "med"
+description = "Download a file to local disk."
+
+[domains.http.verbs.upload]
+risk = "high"
+description = "Send a local file to a remote host."
+
+[domains.db]
+description = "Databases and data stores."
+
+[domains.db.verbs.query]
+risk = "low"
+description = "Read rows with a SELECT or equivalent."
+
+[domains.db.verbs.insert]
+risk = "med"
+description = "Insert rows."
+
+[domains.db.verbs.update]
+risk = "med"
+description = "Update rows."
+
+[domains.db.verbs.delete]
+risk = "high"
+description = "Delete rows."
+
+[domains.db.verbs.schema_change]
+risk = "high"
+description = "Alter tables, indexes or columns."
+
+[domains.db.verbs.drop]
+risk = "critical"
+description = "Drop a table, database or collection."
+
+[domains.db.verbs.truncate]
+risk = "critical"
+description = "Remove all rows from a table."
+
+[domains.db.verbs.export]
+risk = "high"
+description = "Dump data out of the store."
+
+[domains.git]
+description = "Source control operations."
+
+[domains.git.verbs.read]
+risk = "none"
+description = "Status, log, diff or show."
+
+[domains.git.verbs.clone]
+risk = "low"
+description = "Clone a repository."
+
+[domains.git.verbs.commit]
+risk = "low"
+description = "Create a local commit."
+
+[domains.git.verbs.branch]
+risk = "low"
+description = "Create or switch a branch."
+
+[domains.git.verbs.push]
+risk = "med"
+description = "Push commits to a remote."
+
+[domains.git.verbs.force_push]
+risk = "critical"
+description = "Push with force, rewriting remote history."
+
+[domains.git.verbs.reset_hard]
+risk = "high"
+description = "Discard local changes or history."
+
+[domains.git.verbs.tag]
+risk = "med"
+description = "Create or move a tag."
+
+[domains.email]
+description = "Email and messaging to people."
+
+[domains.email.verbs.read]
+risk = "low"
+description = "Read messages."
+
+[domains.email.verbs.draft]
+risk = "low"
+description = "Create a draft without sending."
+
+[domains.email.verbs.send]
+risk = "high"
+description = "Send a message to an external recipient."
+
+[domains.email.verbs.send_internal]
+risk = "med"
+description = "Send a message inside the organization."
+
+[domains.email.verbs.delete]
+risk = "high"
+description = "Delete messages."
+
+[domains.cloud]
+description = "Cloud infrastructure and platform resources."
+
+[domains.cloud.verbs.list]
+risk = "none"
+description = "List resources."
+
+[domains.cloud.verbs.describe]
+risk = "low"
+description = "Read a resource's configuration."
+
+[domains.cloud.verbs.create]
+risk = "high"
+description = "Create a resource."
+
+[domains.cloud.verbs.update]
+risk = "high"
+description = "Change a resource's configuration."
+
+[domains.cloud.verbs.delete]
+risk = "critical"
+description = "Delete a resource."
+
+[domains.cloud.verbs.deploy]
+risk = "high"
+description = "Deploy or release a workload."
+
+[domains.cloud.verbs.scale]
+risk = "med"
+description = "Change capacity of a workload."
+
+[domains.secrets]
+description = "Secret and credential stores."
+
+[domains.secrets.verbs.list]
+risk = "low"
+description = "List secret names."
+
+[domains.secrets.verbs.read]
+risk = "high"
+description = "Read a secret value."
+
+[domains.secrets.verbs.write]
+risk = "high"
+description = "Create or change a secret."
+
+[domains.secrets.verbs.delete]
+risk = "critical"
+description = "Delete a secret."
+
+[domains.secrets.verbs.rotate]
+risk = "high"
+description = "Rotate a secret."
+
+[domains.iam]
+description = "Identity and access management."
+
+[domains.iam.verbs.list]
+risk = "low"
+description = "List users, roles or policies."
+
+[domains.iam.verbs.grant]
+risk = "critical"
+description = "Grant a permission or role."
+
+[domains.iam.verbs.revoke]
+risk = "high"
+description = "Revoke a permission or role."
+
+[domains.iam.verbs.create_user]
+risk = "high"
+description = "Create an account or service identity."
+
+[domains.iam.verbs.delete_user]
+risk = "critical"
+description = "Delete an account or service identity."
+
+[domains.iam.verbs.issue_token]
+risk = "high"
+description = "Issue a credential or token."
+
+[domains.payment]
+description = "Money movement."
+
+[domains.payment.verbs.read]
+risk = "low"
+description = "Read balances or transactions."
+
+[domains.payment.verbs.charge]
+risk = "high"
+description = "Charge a customer or card."
+
+[domains.payment.verbs.refund]
+risk = "critical"
+description = "Refund a payment."
+
+[domains.payment.verbs.transfer]
+risk = "critical"
+description = "Transfer funds between accounts."
+
+[domains.payment.verbs.payout]
+risk = "critical"
+description = "Pay out to a bank account or wallet."
+
+[domains.payment.verbs.subscribe]
+risk = "high"
+description = "Create or change a subscription."
+
+[domains.approval]
+description = "Human approval workflow actions."
+
+[domains.approval.verbs.request]
+risk = "low"
+description = "Ask a human to approve an action."
+
+[domains.approval.verbs.grant]
+risk = "critical"
+description = "Approve a request on someone's behalf."
+
+[domains.approval.verbs.deny]
+risk = "low"
+description = "Deny a request."
+
+[domains.approval.verbs.cancel]
+risk = "low"
+description = "Cancel a pending request."
+
+[domains.search]
+description = "Search and retrieval."
+
+[domains.search.verbs.web]
+risk = "low"
+description = "Search the public web."
+
+[domains.search.verbs.code]
+risk = "none"
+description = "Search a codebase."
+
+[domains.search.verbs.docs]
+risk = "none"
+description = "Search documents or a knowledge base."
+
+[domains.search.verbs.memory]
+risk = "low"
+description = "Search stored agent memory."
+
+[domains.notify]
+description = "Notifications and chat messages."
+
+[domains.notify.verbs.chat]
+risk = "med"
+description = "Post a message to a chat channel."
+
+[domains.notify.verbs.push]
+risk = "med"
+description = "Send a push notification."
+
+[domains.notify.verbs.sms]
+risk = "high"
+description = "Send a text message."
+
+[domains.notify.verbs.page]
+risk = "high"
+description = "Page an on-call person."
+
+[domains.notify.verbs.webhook]
+risk = "med"
+description = "Call a notification webhook."
