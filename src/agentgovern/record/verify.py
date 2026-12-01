@@ -1,27 +1,64 @@
 """``agentgovern verify``: offline recompute of the ledger chain and the ``agentgovern.verify.v1`` report.
 
-Design/ledger.md §13 (WBS 1.9a, the chain part). Verification never trusts the writer: it takes no lock,
-writes nothing and recomputes every hash from the stored bytes, so it works with the daemon stopped,
-killed or compromised. Pure chain work is ``record/ledger/chain.py``; this module reads the store, joins
-runs, builds the report and maps the verdict to an exit code.
+Design/ledger.md §13 (WBS 1.9). Verification never trusts the writer: it takes no lock, writes nothing and
+recomputes every hash from the stored bytes, so it works with the daemon stopped, killed or compromised.
+Pure chain work is ``record/ledger/chain.py``; the checkpoint and seal cross-check (§13.2 steps 8 and 9) is
+``record/ledger/checkpoint.py::audit``; signature labels are ``record/sign/checkpoints.py`` and
+``record/sign/rotation.py``. This module reads the store (either sink, read-only), joins those pieces, builds
+the report and maps the verdict to one exit code.
 
-Not built here (1.9b): checkpoint cross-checks (§13.2 step 8), segment seals (step 9), signature results
-(§11.6) and the break window of a rewrite with recomputed hashes. The report says ``not_checked`` for
-each rather than leaving a silent gap; the marked extension point is in ``_verify``.
+Two things are decided here and nowhere else:
+
+* **The headline** (``signature_result``) is the weakest result of every checkpoint, segment seal and key
+  rotation record, never the strongest (§11.6); a chain or checkpoint that does not verify is ``invalid``.
+  A self-attested signature is always "integrity only (self-attested)": it never reads as attribution and
+  never consults the trust store.
+* **The exit code** is the worst of every outcome by PRD 19 §2 (``errors.resolve``): a break, an invalid
+  signature or an untrusted key is 6; a gap, a torn tail, a ``key unavailable`` or a coverage window that
+  was never closed is 7; an unreadable store or an unknown format is 4.
 """
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from agentgovern.canonical import sorted_json
 from agentgovern.errors import AgentgovernError, ExitCode, reason, resolve
-from agentgovern.record.ledger.chain import ChainResult, RawRecord, TypeCheck, parse_line, verify_chain
+from agentgovern.record.ledger.chain import (
+    BREAK_REASONS,
+    Break,
+    ChainResult,
+    RawRecord,
+    TypeCheck,
+    parse_line,
+)
+from agentgovern.record.ledger.checkpoint import (
+    Checkpoint,
+    Segment,
+    Sidecars,
+    audit,
+    read_sidecars,
+)
+from agentgovern.record.ledger.checkpoint import _sqlite_ro as open_sqlite_readonly
 from agentgovern.record.ledger.sink import Sink
+from agentgovern.record.ledger.sqlite import DB_NAME
+from agentgovern.record.ledger.state import CHANGE_KINDS, WINDOW_KINDS, type_of
+from agentgovern.record.sign.checkpoints import (
+    PURPOSE,
+    SignatureResult,
+    verify_checkpoint_signature,
+    verify_segment_signature,
+    weakest,
+)
+from agentgovern.record.sign.keys import b64u_decode
+from agentgovern.record.sign.rotation import EVENT_TYPE, SupersededTrust, superseded_at, verify_rotation
+from agentgovern.record.sign.trust import TrustStore, resolve_public_key
 
 REPORT_SCHEMA = "agentgovern.verify.v1"
 
@@ -30,27 +67,79 @@ SEGMENT_GLOB = "seg-*.jsonl"
 
 NOT_COVERED = "an action that bypasses every hook, the proxy and the credential layer is not recorded"
 
-FORENSIC_STATEMENT = (
-    "This chain proves append-order integrity relative to what the verifier holds. It does not prove "
-    "that an attacker with disk access did not rewrite the chain before a checkpoint was anchored "
-    "outside their reach, nor that an unrecorded action did not happen. This run checked the chain "
-    "only: checkpoints and signatures were not checked."
-)
-
-#: What 1.9b will check (checkpoints, seals, signatures) is reported as this, never as passed.
+#: ``leak_free`` is ``verify-privacy`` (0.1.1, RE-43): reported as not checked, never left silent.
 NOT_CHECKED = "not_checked"
+
+#: Recorder-state event types (design §7.2) mapped to the short kind the report prints.
+_STATE_KINDS = {type_of(kind): kind for kind in (*CHANGE_KINDS, *WINDOW_KINDS)}
+_WINDOW_OPEN = "coverage-window-open"
+
+#: Reason code behind a break kind the chain verifier does not know (checkpoint and segment breaks).
+_SIDECAR_REASONS = {"store_unreadable": "store_unreadable"}
+#: Reason code behind each signature label that fails (PRD 19 §2 record row, design §11.6).
+_SIGNATURE_REASONS = {
+    "bad_signature": "chain_broken",
+    "untrusted_key": "trust_untrusted_key",
+    "key_unavailable": "verify_incomplete",
+}
+_CHECKPOINT_BREAKS = ("checkpoint_", "chain_shorter_than_checkpoint")
+_SEAL_BREAKS = ("segment_", "chain_shorter_than_seal")
+
+
+def _exit_of(code: str) -> ExitCode:
+    return reason(code).exit or ExitCode.INTEGRITY
+
+
+def forensic_statement(*, checkpoints: int, seals: int) -> str:
+    """What the chain proves and does not (design §13.6, PRD 22 §5), and what this run checked with."""
+    base = (
+        "This chain proves append-order integrity relative to what the verifier holds. It does not prove "
+        "that an attacker with disk access did not rewrite the chain before a checkpoint was anchored "
+        "outside their reach, nor that an unrecorded action did not happen."
+    )
+    if checkpoints == 0 and seals == 0:
+        return (
+            base + " This run found no checkpoint and no segment seal, so nothing anchors the chain: "
+            "a rewrite with recomputed hashes would not be detected."
+        )
+    return (
+        base + f" This run checked {checkpoints} checkpoint(s) and {seals} segment seal(s) against the "
+        "chain. A self-attested signature proves the file was not changed since it was signed by whoever "
+        "held the key, nothing more. A checkpoint file that was deleted is not detected by this run."
+    )
+
+
+# --- the report --------------------------------------------------------------------------------
 
 
 @dataclass
 class Report:
-    """The result of one verification: a ``ChainResult`` plus store facts and the ``--run`` join."""
+    """One verification: the chain, its sidecar cross-check, signature results and the run join."""
 
     chain: ChainResult
+    breaks: list[Break] = field(default_factory=list)
     ledger_id: str | None = None
     format: int | None = None
     tail_bytes: int = 0
     run: dict[str, Any] | None = None
-    extra_codes: list[ExitCode] = field(default_factory=list)
+    checkpoints: list[dict[str, Any]] = field(default_factory=list)
+    segments: list[dict[str, Any]] = field(default_factory=list)
+    rotations: list[dict[str, Any]] = field(default_factory=list)
+    results: list[SignatureResult] = field(default_factory=list)
+    windows: dict[tuple[int, str], dict[str, int | None]] = field(default_factory=dict)
+    warnings: list[Break] = field(default_factory=list)
+    recorder_state: list[dict[str, Any]] = field(default_factory=list)
+    coverage_problems: list[Break] = field(default_factory=list)
+    saw_window: bool = False
+
+    @property
+    def intact(self) -> bool:
+        return not self.breaks
+
+    @property
+    def first_bad_seq(self) -> int | None:
+        """Lowest ``seq`` that fails; a sidecar problem has no position (seq -1) and is not a candidate."""
+        return min((b.seq for b in self.breaks if b.seq >= 0), default=None)
 
     @property
     def truncated_tail(self) -> dict[str, int | None] | None:
@@ -59,20 +148,63 @@ class Report:
         return {"bytes": self.tail_bytes, "after_seq": self.chain.last_seq}
 
     @property
+    def incomplete(self) -> bool:
+        """A gap, a torn tail or a coverage window that was never closed: something is missing."""
+        return bool(self.chain.gaps or self.tail_bytes or self.coverage_problems)
+
+    @property
     def complete(self) -> str:
-        """``no`` on a gap or torn tail; else ``unknown``: the chain has no ground truth (PRD 22 §3)."""
-        return "no" if self.tail_bytes else self.chain.complete
+        """``no`` when something is missing; ``yes`` only on continuous recorded coverage; else ``unknown``.
+
+        ``yes`` needs an intact chain, at least one coverage window, windows that open and close in turn
+        and no gap or torn tail (design §13.3). With no windows there is no ground truth: ``unknown``,
+        never 100% (PRD 22 §3).
+        """
+        if self.incomplete:
+            return "no"
+        return "yes" if self.intact and self.saw_window else "unknown"
+
+    @property
+    def signature(self) -> SignatureResult:
+        """The headline: ``invalid`` when anything fails to verify, else the weakest result (§11.6)."""
+        if self.breaks:
+            return SignatureResult(
+                "bad_signature", "the chain, a checkpoint or a segment seal does not verify"
+            )
+        return weakest(self.results)
 
     @property
     def exit_code(self) -> ExitCode:
         """Worst applicable exit through ``errors.resolve``: INTEGRITY > FAIL_CLOSED > INCOMPLETE > OK."""
-        codes = [self.chain.exit_code, *self.extra_codes]
-        if self.tail_bytes:
-            codes.append(reason("verify_incomplete").exit or ExitCode.INCOMPLETE)
+        codes = [
+            _exit_of(BREAK_REASONS.get(b.kind) or _SIDECAR_REASONS.get(b.kind, "chain_broken"))
+            for b in self.breaks
+        ]
+        codes += [_exit_of(_SIGNATURE_REASONS[r.label]) for r in self.results if r.failing]
+        if self.incomplete:
+            codes.append(_exit_of("verify_incomplete"))
         return resolve(codes)
+
+    def _break_dicts(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "seq": b.seq if b.seq >= 0 else None,
+                "kind": b.kind,
+                "detail": b.detail,
+                "window": self.windows.get((b.seq, b.kind)),
+            }
+            for b in self.breaks
+        ]
+
+    def _checkpoint_verdict(self) -> str:
+        if not self.checkpoints and not self.segments:
+            return "none"
+        bad = any(not item["matches_chain"] for item in (*self.checkpoints, *self.segments))
+        return "no" if bad or any(b.seq < 0 for b in self.breaks) else "yes"
 
     def to_dict(self) -> dict[str, Any]:
         res = self.chain
+        head = self.signature
         return {
             "schema": REPORT_SCHEMA,
             "ledger_id": self.ledger_id,
@@ -81,26 +213,31 @@ class Report:
             "range": {"first_seq": res.first_seq, "last_seq": res.last_seq},
             "head_hash": res.head_hash,
             "verdicts": {
-                "intact": "yes" if res.intact else "no",
+                "intact": "yes" if self.intact else "no",
                 "complete": self.complete,
                 "leak_free": NOT_CHECKED,
-                "checkpoints": NOT_CHECKED,
+                "checkpoints": self._checkpoint_verdict(),
             },
-            "signature_result": NOT_CHECKED,
-            "first_bad_seq": res.first_bad_seq,
-            "breaks": [
-                {"seq": b.seq, "kind": b.kind, "detail": b.detail, "window": None} for b in res.breaks
-            ],
-            "checkpoints": [],
+            "signature_result": head.display,
+            "first_bad_seq": self.first_bad_seq,
+            "breaks": self._break_dicts(),
+            "checkpoints": self.checkpoints,
+            "segments": self.segments,
+            "rotations": self.rotations,
             "gaps": list(res.gaps),
             "tombstones": list(res.tombstones),
             "purges": list(res.purges),
-            "recorder_state": None,  # collected by 1.10 once the recorder-state event types exist
+            "recorder_state": self.recorder_state,
             "truncated_tail": self.truncated_tail,
-            "warnings": [{"seq": w.seq, "kind": w.kind, "detail": w.detail} for w in res.warnings],
+            "warnings": [
+                {"seq": w.seq, "kind": w.kind, "detail": w.detail}
+                for w in sorted([*res.warnings, *self.warnings, *self.coverage_problems], key=lambda w: w.seq)
+            ],
             "run": self.run,
             "not_covered": [NOT_COVERED],
-            "forensic_statement": FORENSIC_STATEMENT,
+            "forensic_statement": forensic_statement(
+                checkpoints=len(self.checkpoints), seals=len(self.segments)
+            ),
             "exit": int(self.exit_code),
         }
 
@@ -132,6 +269,23 @@ class SegmentLines:
         if not self._files:
             raise _unreadable(f"No ledger segment was found in {ledger_dir}")
 
+    @property
+    def files(self) -> list[tuple[str, int]]:
+        """``[(segment id, complete lines)]``: where each seal's range must land (design §13.2 step 9)."""
+        out: list[tuple[str, int]] = []
+        for path in self._files:
+            try:
+                count = 0
+                with path.open("rb") as handle:
+                    while chunk := handle.read(1 << 16):
+                        count += chunk.count(b"\n")
+            except OSError as exc:
+                raise _unreadable(
+                    f"The ledger segment {path.name} could not be read", cause=type(exc).__name__
+                ) from exc
+            out.append((path.name[len("seg-") : -len(".jsonl")], count))
+        return out
+
     def __iter__(self) -> Iterator[bytes]:
         for index, path in enumerate(self._files):
             is_last = index == len(self._files) - 1
@@ -150,47 +304,92 @@ class SegmentLines:
                 ) from exc
 
 
+class SqliteLines:
+    """Stored lines of ``ledger.db`` in ``seq`` order, read-only and without the writer or its lock.
+
+    A SQLite ledger has no torn tail: a transaction is whole or absent (design §5.4).
+    """
+
+    tail = b""
+    files: list[tuple[str, int]] = []  # noqa: RUF012 - segments are logical ranges, seals say where
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def __iter__(self) -> Iterator[bytes]:
+        try:
+            con = open_sqlite_readonly(self._path)
+            try:
+                for (line,) in con.execute("SELECT line FROM records ORDER BY seq"):
+                    yield bytes(line)
+            finally:
+                con.close()
+        except sqlite3.Error as exc:
+            raise _unreadable(
+                f"The ledger database {self._path.name} could not be read", cause=type(exc).__name__
+            ) from exc
+
+
 # --- one pass over the lines -------------------------------------------------------------------
 
 
 @dataclass
 class _Seen:
-    """What the single pass collects besides the chain verdict: genesis facts and, for ``--run``, run ids."""
+    """What the single pass collects besides the chain verdict: genesis facts, run ids, recorder state,
+    key rotations and the types the registry does not know."""
 
+    is_registered: TypeCheck | None = None
     ledger_id: str | None = None
     format: int | None = None
     runs: list[tuple[int, str, str | None, str | None]] = field(default_factory=list)  # seq,type,run,parent
     want_runs: bool = False
+    rotations: list[tuple[int, Mapping[str, Any]]] = field(default_factory=list)
+    states: list[tuple[int, str, str | None, str | None]] = field(default_factory=list)  # seq,kind,key,digest
+    unregistered: list[Break] = field(default_factory=list)
 
     def note(self, rec: Mapping[str, Any]) -> None:
         seq = rec.get("seq")
+        kind = rec.get("type")
+        payload = rec.get("payload")
         if seq == 0 and isinstance(rec.get("hash"), str):
             self.ledger_id = rec["hash"].removeprefix("sha256:")[:16]
-            payload = rec.get("payload")
             fmt = payload.get("format") if isinstance(payload, dict) else None
             self.format = fmt if isinstance(fmt, int) and not isinstance(fmt, bool) else None
+        if not isinstance(seq, int) or not isinstance(kind, str):
+            return
+        if self.is_registered is not None and not self.is_registered(kind):
+            self.unregistered.append(
+                Break(seq, "unregistered_type", f"event type {kind!r} is not registered")
+            )
+        if kind == EVENT_TYPE and isinstance(payload, dict):
+            self.rotations.append((seq, payload))
+        elif kind in _STATE_KINDS:
+            key = payload.get("key") if isinstance(payload, dict) else None
+            digest = payload.get("config_digest") if isinstance(payload, dict) else None
+            self.states.append(
+                (
+                    seq,
+                    _STATE_KINDS[kind],
+                    key if isinstance(key, str) else None,
+                    digest if isinstance(digest, str) else None,
+                )
+            )
         ctx = rec.get("ctx")
         if self.want_runs and isinstance(ctx, dict) and isinstance(ctx.get("run_id"), str):
             parent = ctx.get("parent_run_id")
-            kind = rec.get("type")
-            self.runs.append(
-                (
-                    seq if isinstance(seq, int) else -1,
-                    kind if isinstance(kind, str) else "",
-                    ctx["run_id"],
-                    parent if isinstance(parent, str) else None,
-                )
-            )
+            self.runs.append((seq, kind, ctx["run_id"], parent if isinstance(parent, str) else None))
 
 
-def _parsed(lines: Iterable[RawRecord], seen: _Seen) -> Iterator[RawRecord]:
+def _noted(lines: Iterable[RawRecord], seen: _Seen) -> Iterator[bytes]:
+    """Hand every line to ``audit`` as bytes, noting what ``_Seen`` needs on the way."""
     for raw in lines:
-        rec = raw if isinstance(raw, Mapping) else parse_line(raw)
-        if rec is None:
-            yield raw  # the chain reports it as invalid_record
-        else:
+        data = raw.encode() if isinstance(raw, str) else raw
+        if isinstance(data, Mapping):
+            data = json.dumps(data).encode()
+        rec = parse_line(data)
+        if rec is not None:  # an unparseable line is the chain's invalid_record
             seen.note(rec)
-            yield rec
+        yield data
 
 
 def _join_run(seen: _Seen, run: str, *, children: bool) -> dict[str, Any]:
@@ -222,37 +421,189 @@ def _join_run(seen: _Seen, run: str, *, children: bool) -> dict[str, Any]:
     }
 
 
-def _verify(
+# --- checkpoints, seals, rotations ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Anchors:
+    """What a verifier brings besides the chain: sidecars, the trust store and where public keys live."""
+
+    sidecars: Sidecars = field(default_factory=Sidecars)
+    trust: TrustStore = field(default_factory=TrustStore)
+    keys_dir: Path | None = None  # the store root: ``keys/published/<key_id>.pub`` lives under it
+    files: Sequence[tuple[str, int]] = ()
+
+
+def _public_key(anchors: Anchors, key_id: str | None, known: Mapping[str, bytes]) -> bytes | None:
+    if key_id is None:
+        return None
+    if anchors.keys_dir is None:
+        return known.get(key_id)
+    return resolve_public_key(anchors.keys_dir, key_id, known)
+
+
+def _rotation_results(
+    seen: _Seen, anchors: Anchors
+) -> tuple[list[dict[str, Any]], list[SignatureResult], dict[str, bytes]]:
+    """Label each rotation record in ledger order; keys a valid record introduces can verify later ones."""
+    entries: list[dict[str, Any]] = []
+    results: list[SignatureResult] = []
+    known: dict[str, bytes] = {}
+    for seq, payload in seen.rotations:
+        old, new = payload.get("old_key_id"), payload.get("new_key_id")
+        result = verify_rotation(
+            payload, _public_key(anchors, old if isinstance(old, str) else None, known), anchors.trust
+        )
+        if result.label not in {"bad_signature", "key_unavailable"}:
+            known[str(new)] = b64u_decode(str(payload["new_public_key"]))
+        results.append(result)
+        entries.append(
+            {
+                "seq": seq,
+                "result": result.display,
+                "label": result.label,
+                "old_key_id": old if isinstance(old, str) else None,
+                "new_key_id": new if isinstance(new, str) else None,
+                "reason": result.reason,
+            }
+        )
+    return entries, results, known
+
+
+def _signature_entry(
+    result: SignatureResult, item: Checkpoint | Segment, at: str, trust: TrustStore, *, matches: bool
+) -> dict[str, Any]:
+    """The report fields shared by a checkpoint and a segment seal."""
+    vouched = trust.accepted_by(item.key_id, PURPOSE, at) if result.label == "keyed" and item.key_id else None
+    return {
+        "result": result.display,
+        "label": result.label,
+        "key_id": item.key_id,
+        "alg": item.alg,
+        "attestation": item.attestation,
+        "trust_file": vouched.source if vouched is not None else None,
+        "matches_chain": matches,
+        "reason": result.reason,
+    }
+
+
+def _check_sidecars(report: Report, seen: _Seen, anchors: Anchors, breaks: Sequence[Break]) -> None:
+    """Signature results for every checkpoint, seal and rotation record (design §13.2 steps 8, 9; §11.6)."""
+    report.rotations, report.results, known = _rotation_results(seen, anchors)
+    epoch = SupersededTrust(anchors.trust, superseded_at(p for _, p in seen.rotations))
+    cp_bad = {b.seq for b in breaks if b.kind.startswith(_CHECKPOINT_BREAKS)}
+    for point in anchors.sidecars.checkpoints:
+        result = verify_checkpoint_signature(point, _public_key(anchors, point.key_id, known), epoch)
+        report.results.append(result)
+        entry = {
+            "seq": point.seq,
+            **_signature_entry(result, point, point.at, anchors.trust, matches=point.seq not in cp_bad),
+        }
+        report.checkpoints.append(entry)
+    seal_bad = {b.seq for b in breaks if b.kind.startswith(_SEAL_BREAKS)}
+    for seal in anchors.sidecars.seals:
+        result = verify_segment_signature(seal, _public_key(anchors, seal.key_id, known), epoch)
+        report.results.append(result)
+        matches = seal.last_seq not in seal_bad and seal.first_seq not in seal_bad
+        entry = {
+            "id": seal.id,
+            "first_seq": seal.first_seq,
+            "last_seq": seal.last_seq,
+            **_signature_entry(result, seal, seal.sealed_at, anchors.trust, matches=matches),
+        }
+        report.segments.append(entry)
+
+
+def _rewrite_windows(
+    breaks: Sequence[Break], points: Sequence[Any]
+) -> dict[tuple[int, str], dict[str, int | None]]:
+    """For a checkpoint whose head is not the chain's: the span that cannot be told apart (design §13.2).
+
+    A rewrite with recomputed hashes passes the chain check; a checkpoint taken before it is what notices.
+    It cannot name one record: the edit lies after the previous checkpoint that still matches and at or
+    before this one. ``after_seq`` is ``None`` when no earlier checkpoint matches (the whole chain so far).
+    """
+    bad = {b.seq for b in breaks if b.kind.startswith(_CHECKPOINT_BREAKS)}
+    good = sorted(p.seq for p in points if p.seq not in bad)
+    out: dict[tuple[int, str], dict[str, int | None]] = {}
+    for b in breaks:
+        if b.kind == "checkpoint_head_mismatch":
+            earlier = [seq for seq in good if seq < b.seq]
+            out[(b.seq, b.kind)] = {"after_seq": earlier[-1] if earlier else None, "through_seq": b.seq}
+    return out
+
+
+def _coverage(seen: _Seen, report: Report) -> None:
+    """Recorder-state records (§7.2) and whether the coverage windows open and close in turn."""
+    is_open = False
+    for seq, kind, key, digest in seen.states:
+        report.recorder_state.append({"seq": seq, "kind": kind, "key": key, "config_digest": digest})
+        if kind not in WINDOW_KINDS:
+            continue
+        report.saw_window = True
+        opening = kind == _WINDOW_OPEN
+        if opening and is_open:
+            report.coverage_problems.append(
+                Break(
+                    seq,
+                    "coverage_window_unclosed",
+                    "a window was opened while the previous one was never closed",
+                )
+            )
+        elif not opening and not is_open:
+            report.coverage_problems.append(
+                Break(seq, "coverage_window_not_open", "a window was closed that was not open")
+            )
+        is_open = opening
+
+
+# --- the verification ----------------------------------------------------------------------------
+
+
+def _verify(  # noqa: PLR0913 - the stream, the anchors and the three options of a run
     lines: Iterable[RawRecord],
     tail_of: Callable[[], bytes],
+    anchors: Anchors,
     *,
     is_registered: TypeCheck | None,
     run: str | None,
     children: bool,
 ) -> Report:
-    seen = _Seen(want_runs=run is not None)
-    result = verify_chain(_parsed(lines, seen), is_registered=is_registered)
+    seen = _Seen(is_registered=is_registered, want_runs=run is not None)
+    audited = audit(_noted(lines, seen), anchors.sidecars, anchors.files)
+    result = audited.result
     tail = tail_of()
     if result.records == 0:
         raise _unreadable("The ledger holds no complete record" + (" (only a partial line)" if tail else ""))
-    report = Report(result, ledger_id=seen.ledger_id, format=seen.format, tail_bytes=len(tail))
+    report = Report(
+        result,
+        breaks=audited.breaks,
+        ledger_id=seen.ledger_id,
+        format=seen.format,
+        tail_bytes=len(tail),
+        warnings=seen.unregistered,
+    )
     if run is not None:
         report.run = _join_run(seen, run, children=children)
-    # Extension point (1.9b): cross-check checkpoint files and segment seals against `result`, add their
-    # breaks and the signature result here. Until then the report says `not_checked`.
+    report.windows = _rewrite_windows(audited.breaks, anchors.sidecars.checkpoints)
+    _check_sidecars(report, seen, anchors, audited.breaks)
+    _coverage(seen, report)
     return report
 
 
-def verify_lines(
+def verify_lines(  # noqa: PLR0913 - one keyword per thing a caller may bring
     lines: Iterable[RawRecord],
     *,
     tail: bytes = b"",
     is_registered: TypeCheck | None = None,
     run: str | None = None,
     children: bool = True,
+    anchors: Anchors | None = None,
 ) -> Report:
     """Verify stored lines in order. ``tail`` is any partial final line that was cut off the end."""
-    return _verify(lines, lambda: tail, is_registered=is_registered, run=run, children=children)
+    return _verify(
+        lines, lambda: tail, anchors or Anchors(), is_registered=is_registered, run=run, children=children
+    )
 
 
 def verify_sink(
@@ -261,21 +612,43 @@ def verify_sink(
     is_registered: TypeCheck | None = None,
     run: str | None = None,
     children: bool = True,
+    anchors: Anchors | None = None,
 ) -> Report:
     """Verify a whole sink through ``Sink.read``. A sink never holds a torn tail after ``recover``."""
-    return verify_lines(sink.read(), is_registered=is_registered, run=run, children=children)
+    return verify_lines(sink.read(), is_registered=is_registered, run=run, children=children, anchors=anchors)
 
 
-def verify_dir(
+def verify_dir(  # noqa: PLR0913 - one keyword per thing a caller may bring
     ledger_dir: Path,
     *,
     is_registered: TypeCheck | None = None,
     run: str | None = None,
     children: bool = True,
+    trust: TrustStore | None = None,
+    keys_dir: Path | None = None,
 ) -> Report:
-    """Verify the JSON Lines segments in ``ledger_dir`` read-only, with no lock."""
-    source = SegmentLines(ledger_dir)
-    return _verify(source, lambda: source.tail, is_registered=is_registered, run=run, children=children)
+    """Verify a ledger directory read-only with no lock, on either sink (``ledger.db`` wins when present).
+
+    ``trust`` is what vouches for a ``keyed`` signature (none: every ``keyed`` claim is an untrusted key).
+    ``keys_dir`` is the store root that holds ``keys/published/``; it defaults to the parent of
+    ``ledger_dir``.
+    """
+    source: SegmentLines | SqliteLines = (
+        SqliteLines(ledger_dir / DB_NAME) if (ledger_dir / DB_NAME).is_file() else SegmentLines(ledger_dir)
+    )
+    try:
+        side = read_sidecars(ledger_dir)
+    except OSError as exc:
+        raise _unreadable("A checkpoint or segment seal could not be read", cause=type(exc).__name__) from exc
+    anchors = Anchors(
+        side,
+        trust if trust is not None else TrustStore(),
+        keys_dir if keys_dir is not None else ledger_dir.parent,
+        source.files,
+    )
+    return _verify(
+        source, lambda: source.tail, anchors, is_registered=is_registered, run=run, children=children
+    )
 
 
 # --- rendering ---------------------------------------------------------------------------------
@@ -283,6 +656,17 @@ def verify_dir(
 
 def _seqs(values: list[int]) -> str:
     return ", ".join(str(v) for v in values) if values else "none"
+
+
+def _artifact_line(label: str, item: Mapping[str, Any]) -> str:
+    detail = [item["result"]]
+    if item["key_id"]:
+        detail.append(f"key {item['key_id'][:16]}, attestation {item['attestation']}")
+    if item.get("trust_file"):
+        detail.append(f"vouched for by {item['trust_file']}")
+    if not item["matches_chain"]:
+        detail.append("DOES NOT MATCH THE CHAIN")
+    return f"  {label}: " + "; ".join(detail)
 
 
 def render(report: Report, *, plain: bool = False) -> str:
@@ -295,8 +679,8 @@ def render(report: Report, *, plain: bool = False) -> str:
         f"intact: {doc['verdicts']['intact']}",
         f"complete: {doc['verdicts']['complete']}",
         "leak_free: not checked",
-        "checkpoints: not checked",
-        "signature_result: not checked",
+        f"checkpoints: {doc['verdicts']['checkpoints']}",
+        f"signature_result: {doc['signature_result']}",
         f"records: {doc['records']} (seq {doc['range']['first_seq']} to {doc['range']['last_seq']})",
         f"ledger: {doc['ledger_id']} format {doc['format']}",
     ]
@@ -304,12 +688,37 @@ def render(report: Report, *, plain: bool = False) -> str:
         lines.append(f"first bad seq: {doc['first_bad_seq']}")
     if doc["breaks"]:
         lines.append("breaks:")
-        lines += [f"  seq {b['seq']} {b['kind']}: {b['detail']}" for b in doc["breaks"]]
+        for b in doc["breaks"]:
+            where = "sidecar" if b["seq"] is None else f"seq {b['seq']}"
+            window = b["window"]
+            span = ""
+            if window is not None:
+                start = "the start" if window["after_seq"] is None else f"seq {window['after_seq']}"
+                span = (
+                    f" (the edit lies after {start} and at or before seq {window['through_seq']};"
+                    " a single record cannot be named)"
+                )
+            lines.append(f"  {where} {b['kind']}: {b['detail']}{span}")
+    if doc["checkpoints"]:
+        lines.append("checkpoints:")
+        lines += [_artifact_line(f"seq {i['seq']}", i) for i in doc["checkpoints"]]
+    if doc["segments"]:
+        lines.append("segment seals:")
+        lines += [_artifact_line(f"segment {i['id']}", i) for i in doc["segments"]]
+    if doc["rotations"]:
+        lines.append("key rotations:")
+        lines += [f"  seq {r['seq']}: {r['result']}" for r in doc["rotations"]]
     lines += [
         f"gaps: {_seqs(doc['gaps'])}",
         f"tombstones: {_seqs(doc['tombstones'])}",
         f"purges: {_seqs(doc['purges'])}",
     ]
+    if doc["recorder_state"]:
+        lines.append("recorder state:")
+        lines += [
+            f"  seq {s['seq']} {s['kind']}" + (f" {s['key']}" if s["key"] else "")
+            for s in doc["recorder_state"]
+        ]
     if doc["truncated_tail"] is not None:
         tail = doc["truncated_tail"]
         lines.append(f"truncated tail: {tail['bytes']} bytes after seq {tail['after_seq']}")
@@ -323,7 +732,7 @@ def render(report: Report, *, plain: bool = False) -> str:
             f"run: {run['id']} {scope}: {run['records']} records, seq {run['first_seq']} to {run['last_seq']}"
         )
     lines.append(f"not covered: {NOT_COVERED}")
-    lines.append(f"forensic statement: {FORENSIC_STATEMENT}")
+    lines.append(f"forensic statement: {doc['forensic_statement']}")
     return "\n".join(lines) + "\n"
 
 
@@ -335,10 +744,11 @@ def _render_plain(doc: dict[str, Any]) -> str:
         f"intact={doc['verdicts']['intact']}",
         f"complete={doc['verdicts']['complete']}",
         f"leak_free={doc['verdicts']['leak_free']}",
+        f"checkpoints={doc['verdicts']['checkpoints']}",
         f"signature_result={doc['signature_result']}",
         f"records={doc['records']}",
         f"first_bad_seq={'' if doc['first_bad_seq'] is None else doc['first_bad_seq']}",
-        "breaks=" + ",".join(f"{b['seq']}:{b['kind']}" for b in doc["breaks"]),
+        "breaks=" + ",".join(f"{'' if b['seq'] is None else b['seq']}:{b['kind']}" for b in doc["breaks"]),
         f"gaps={joined(doc['gaps'])}",
         f"tombstones={joined(doc['tombstones'])}",
         f"purges={joined(doc['purges'])}",

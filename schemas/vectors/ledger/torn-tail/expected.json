@@ -1,0 +1,10 @@
+{
+  "breaks": [],
+  "complete": "no",
+  "exit": 7,
+  "first_bad_seq": null,
+  "intact": true,
+  "note": "the last line is cut mid-record; the intact prefix verifies (Q27: exit 7)",
+  "signature_result": "unsigned",
+  "truncated_tail": 33
+}

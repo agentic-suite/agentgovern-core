@@ -1,0 +1,510 @@
+{
+  "$id": "agentgovern.verify.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `agentgovern verify --json`. Intact, complete and leak_free are three separate verdicts; signature_result is the weakest result of every checkpoint, segment seal and key rotation, never the strongest. Holds seq, type, hashes, key ids and counts: no payload.",
+  "properties": {
+    "breaks": {
+      "items": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "properties": {
+                  "after_seq": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "through_seq": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "after_seq",
+                  "through_seq"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "detail",
+          "kind",
+          "seq",
+          "window"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "checkpoints": {
+      "items": {
+        "properties": {
+          "alg": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attestation": {
+            "enum": [
+              "keyed",
+              "self"
+            ]
+          },
+          "key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "enum": [
+              "bad_signature",
+              "key_unavailable",
+              "keyed",
+              "self",
+              "unsigned",
+              "untrusted_key"
+            ]
+          },
+          "matches_chain": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "integrity only (self-attested)",
+              "invalid",
+              "key unavailable",
+              "unsigned",
+              "untrusted key",
+              "verified (keyed)"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "trust_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "alg",
+          "attestation",
+          "key_id",
+          "label",
+          "matches_chain",
+          "reason",
+          "result",
+          "seq",
+          "trust_file"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "exit": {
+      "enum": [
+        0,
+        4,
+        6,
+        7
+      ]
+    },
+    "first_bad_seq": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "forensic_statement": {
+      "type": "string"
+    },
+    "format": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "gaps": {
+      "items": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "head_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ledger_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "not_covered": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "purges": {
+      "items": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "range": {
+      "properties": {
+        "first_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_seq": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "first_seq",
+        "last_seq"
+      ],
+      "type": "object"
+    },
+    "recorder_state": {
+      "items": {
+        "properties": {
+          "config_digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "config_digest",
+          "key",
+          "kind",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "records": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rotations": {
+      "items": {
+        "properties": {
+          "label": {
+            "enum": [
+              "bad_signature",
+              "key_unavailable",
+              "keyed",
+              "self",
+              "unsigned",
+              "untrusted_key"
+            ]
+          },
+          "new_key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "integrity only (self-attested)",
+              "invalid",
+              "key unavailable",
+              "unsigned",
+              "untrusted key",
+              "verified (keyed)"
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "new_key_id",
+          "old_key_id",
+          "reason",
+          "result",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "run": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": "agentgovern.verify.v1"
+    },
+    "segments": {
+      "items": {
+        "properties": {
+          "alg": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attestation": {
+            "enum": [
+              "keyed",
+              "self"
+            ]
+          },
+          "first_seq": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "enum": [
+              "bad_signature",
+              "key_unavailable",
+              "keyed",
+              "self",
+              "unsigned",
+              "untrusted_key"
+            ]
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "matches_chain": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "integrity only (self-attested)",
+              "invalid",
+              "key unavailable",
+              "unsigned",
+              "untrusted key",
+              "verified (keyed)"
+            ]
+          },
+          "trust_file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "alg",
+          "attestation",
+          "first_seq",
+          "id",
+          "key_id",
+          "label",
+          "last_seq",
+          "matches_chain",
+          "reason",
+          "result",
+          "trust_file"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "signature_result": {
+      "enum": [
+        "integrity only (self-attested)",
+        "invalid",
+        "key unavailable",
+        "unsigned",
+        "untrusted key",
+        "verified (keyed)"
+      ]
+    },
+    "tombstones": {
+      "items": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "truncated_tail": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "properties": {
+            "after_seq": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "after_seq",
+            "bytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "verdicts": {
+      "properties": {
+        "checkpoints": {
+          "enum": [
+            "yes",
+            "no",
+            "none"
+          ]
+        },
+        "complete": {
+          "enum": [
+            "yes",
+            "no",
+            "unknown"
+          ]
+        },
+        "intact": {
+          "enum": [
+            "yes",
+            "no"
+          ]
+        },
+        "leak_free": {
+          "const": "not_checked"
+        }
+      },
+      "required": [
+        "checkpoints",
+        "complete",
+        "intact",
+        "leak_free"
+      ],
+      "type": "object"
+    },
+    "warnings": {
+      "items": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "detail",
+          "kind",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "breaks",
+    "checkpoints",
+    "exit",
+    "first_bad_seq",
+    "forensic_statement",
+    "format",
+    "gaps",
+    "head_hash",
+    "ledger_id",
+    "not_covered",
+    "purges",
+    "range",
+    "recorder_state",
+    "records",
+    "rotations",
+    "run",
+    "schema",
+    "segments",
+    "signature_result",
+    "tombstones",
+    "truncated_tail",
+    "verdicts",
+    "warnings"
+  ],
+  "title": "Verify report",
+  "type": "object"
+}

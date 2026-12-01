@@ -1,0 +1,16 @@
+{
+  "breaks": [
+    [
+      11,
+      "chain_shorter_than_checkpoint",
+      null
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 11,
+  "intact": false,
+  "note": "the chain ends at seq 8 but a checkpoint names seq 11",
+  "signature_result": "invalid",
+  "truncated_tail": null
+}
