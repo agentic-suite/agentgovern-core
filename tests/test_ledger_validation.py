@@ -26,7 +26,14 @@ START = datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
 DECISION = "agentgovern.decision.evaluated.v1"
 STORE_ACCESS = "agentgovern.store-access.v1"
 TOMBSTONED = "agentgovern.ledger.tombstoned.v1"
-CTX = {"run_id": "01JVALIDATIONRUN0000000001", "parent_run_id": None, "agent": "a"}
+CTX = {
+    "run_id": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+    "session_id": "s-1",
+    "agent_id": "a",
+    "parent_run_id": None,
+    "harness": {"name": "raw"},
+    "project": "/p",
+}
 
 
 def _open(path: Path, sink: Sink | None = None) -> Ledger:

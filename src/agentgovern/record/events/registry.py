@@ -2,8 +2,9 @@
 
 An entry is ``{type, event, version, schema, since, ctx_nullable}``. The grammar is
 ``agentgovern.<event>.v<N>``. Entries are immutable: registering an existing type again with a
-different schema or ctx rule fails (RE-30). A schema that permits a non-integer number fails the
-registry check, because the canonical encoder rejects floats (design §3.2).
+different schema, ctx rule, ``since`` or model fails (RE-30). A schema that permits a non-integer
+number fails the registry check, because the canonical encoder rejects floats (design §3.2); open
+schemas keep unknown fields, so a float *value* in a ``ctx`` or payload is refused at validation too.
 
 The default registry is built lazily from the ``definitions_*`` modules, so importing this module
 stays cheap and ``definitions_*`` can import :class:`EventPayload` from here without a cycle.
@@ -22,6 +23,7 @@ from pydantic import ValidationError
 
 from agentgovern._model import Model
 from agentgovern.canonical import sorted_json
+from agentgovern.context import RunContext
 from agentgovern.errors import AgentgovernError
 
 #: ``agentgovern.<event>.v<N>``; ``<event>`` is dot-separated lowercase segments (design §12.1).
@@ -73,6 +75,26 @@ def non_integer_numbers(schema: Any, path: str = "#") -> list[str]:  # noqa: ANN
     return found
 
 
+def _float_paths(value: Any, path: str = "#") -> list[str]:  # noqa: ANN401 - any value
+    """Where ``value`` holds a float (NaN and infinity included): not canonical (design §3.2)."""
+    if isinstance(value, float):
+        return [path]
+    if isinstance(value, Mapping):
+        return [p for key, item in value.items() for p in _float_paths(item, f"{path}/{key}")]
+    if isinstance(value, list | tuple):
+        return [p for index, item in enumerate(value) for p in _float_paths(item, f"{path}/{index}")]
+    return []
+
+
+def _refuse_floats(event_type: str, part: str, value: Mapping[str, Any]) -> None:
+    found = _float_paths(value)
+    if found:
+        raise EventValidationError(
+            f"{event_type}: {part} holds a float at {', '.join(found[:5])}; "
+            "use an integer or a decimal string"
+        )
+
+
 PayloadModel = type[EventPayload]
 
 
@@ -89,8 +111,8 @@ class Entry:
     model: PayloadModel | None = None
 
 
-def _fingerprint(schema: Mapping[str, Any], ctx_nullable: bool) -> str:
-    return sorted_json({"schema": schema, "ctx_nullable": ctx_nullable})
+def _fingerprint(schema: Mapping[str, Any], ctx_nullable: bool, since: str) -> str:
+    return sorted_json({"schema": schema, "ctx_nullable": ctx_nullable, "since": since})
 
 
 class Registry:
@@ -125,9 +147,14 @@ class Registry:
             )
         existing = self._entries.get(event_type)
         if existing is not None:
-            if _fingerprint(existing.schema, existing.ctx_nullable) != _fingerprint(doc, ctx_nullable):
+            # The model is part of the entry: its validators can be tighter than its JSON schema.
+            same = _fingerprint(existing.schema, existing.ctx_nullable, existing.since) == _fingerprint(
+                doc, ctx_nullable, since
+            )
+            if not same or existing.model is not model:
                 raise SchemaPolicyError(
-                    f"{event_type} is immutable: a different schema needs a new version, not an edit"
+                    f"{event_type} is immutable: a different schema, ctx rule, since or model "
+                    "needs a new version, not an edit"
                 )
             return existing
         match = _VERSION_RE.search(event_type)
@@ -192,19 +219,35 @@ class Registry:
     # --- checks the writer runs before it appends ---------------------------------------------
 
     def check_ctx(self, event_type: str, ctx: Mapping[str, Any] | None) -> None:
-        """``ctx: null`` only for types that opted in (Q4). Unregistered types raise first."""
+        """``ctx`` is a RunContext object, or null for a type that opted in (Q4).
+
+        Anything else is refused before it is written: the verifier reads such a record as invalid, so
+        writing it would break the chain. Unregistered types raise first.
+        """
         entry = self.resolve(event_type)
-        if ctx is None and not entry.ctx_nullable:
-            raise EventValidationError(f"{event_type} requires a RunContext; ctx may not be null")
+        if ctx is None:
+            if not entry.ctx_nullable:
+                raise EventValidationError(f"{event_type} requires a RunContext; ctx may not be null")
+            return
+        if not isinstance(ctx, Mapping):
+            raise EventValidationError(f"{event_type}: ctx must be a RunContext object")
+        _refuse_floats(event_type, "ctx", ctx)
+        try:
+            RunContext.model_validate(dict(ctx))
+        except ValidationError as err:
+            raise EventValidationError(
+                f"{event_type}: ctx is not a RunContext, {err.error_count()} invalid field(s): {err}"
+            ) from err
 
     def validate_payload(self, event_type: str, payload: Mapping[str, Any]) -> None:
         """Check ``payload`` against the type's model. Unknown fields are kept (PRD 16 §2).
 
-        A schema-only entry (no model) is checked for being an object only.
+        A schema-only entry (no model) is checked for being an object without floats only.
         """
         entry = self.resolve(event_type)
         if not isinstance(payload, Mapping):
             raise EventValidationError(f"{event_type}: payload must be an object")
+        _refuse_floats(event_type, "payload", payload)
         if entry.model is None:
             return
         try:
