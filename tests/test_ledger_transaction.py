@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,6 @@ def _child(dirs: tuple[Path, Path], combo: tuple[str, str], crash: str, ident: s
 def test_commit_appends_then_finalizes(tmp_path: Path, sink: str, part: str) -> None:
     participant = PARTS[part](tmp_path / "p")
     with open_ledger(tmp_path / "l", sink) as ledger:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
         with ledger.transaction(participant, key=(TYPE, "a1")) as tx:
             tx.stage((TYPE, "a1"))
             assert participant.states() == {"a1": "pending"}
@@ -84,7 +84,6 @@ def test_commit_appends_then_finalizes(tmp_path: Path, sink: str, part: str) -> 
 def test_multi_record_transaction_is_one_batch_with_the_last_record_as_marker(tmp_path: Path) -> None:
     participant = FilePart(tmp_path / "p")
     with open_ledger(tmp_path / "l", "jsonl") as ledger:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
         with ledger.transaction(participant, key=(TYPE, "m1")) as tx:
             tx.stage((TYPE, "m1"))
             tx.append(OTHER, {"step": "first"})
@@ -117,7 +116,8 @@ def test_exception_in_the_body_aborts_and_writes_nothing(tmp_path: Path) -> None
     with open_ledger(tmp_path / "l", "jsonl") as ledger:
         with pytest.raises(ZeroDivisionError):
             _tx(ledger, participant, "x", [(TYPE, {"id": "x"})], boom=True)
-        assert ledger.tip is None
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0  # only the genesis
     assert participant.states() == {"x": "aborted"}
 
 
@@ -139,7 +139,8 @@ def test_refused_ledger_append_aborts_the_participant(tmp_path: Path) -> None:
         with pytest.raises(AgentgovernError) as err:
             _tx(ledger, participant, "u", records)
         assert err.value.reason == "event_type_unregistered"
-        assert ledger.tip is None
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0  # only the genesis
     assert participant.states() == {"u": "aborted"}
 
 
@@ -159,7 +160,8 @@ def test_marker_must_be_last_record_with_the_key_type_and_id(tmp_path: Path) -> 
             _tx(ledger, participant, "k2", [(OTHER, {"id": "k2"})])
         with pytest.raises(ValueError, match="distinct"):
             _tx(ledger, participant, "k3", [(TYPE, {"id": "k3"}), (TYPE, {"id": "k3"})])
-        assert ledger.tip is None
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0  # only the genesis
     assert set(participant.states().values()) == {"aborted"}
 
 
@@ -217,16 +219,22 @@ def test_finalize_failure_after_commit_is_reported_and_left_for_recovery(tmp_pat
 
 
 class _AppendBreaks(MemorySink):
-    def append(self, lines: object, *, sync: bool) -> None:
-        raise OSError(28, "No space left on device")
+    armed = False  # the ledger's own genesis is written at open, before the disk "fills"
+
+    def append(self, lines: Sequence[bytes], *, sync: bool) -> None:
+        if self.armed:
+            raise OSError(28, "No space left on device")
+        super().append(lines, sync=sync)
 
 
 def test_failed_sink_write_aborts_the_participant(tmp_path: Path) -> None:
     participant = FilePart(tmp_path / "p")
     (tmp_path / "l").mkdir()
+    sink = _AppendBreaks()
     ledger = Ledger.open(
-        tmp_path / "l", sink=_AppendBreaks(), guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True
+        tmp_path / "l", sink=sink, guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True
     )
+    sink.armed = True
     with ledger, pytest.raises(AgentgovernError) as err:
         _tx(ledger, participant, "w", [(TYPE, {"id": "w"})])
     assert err.value.reason == "store_full"
@@ -291,7 +299,6 @@ def test_torn_prefix_of_a_multi_record_transaction_aborts(tmp_path: Path) -> Non
     participant = FilePart(tmp_path / "p")
     ledger_dir = tmp_path / "l"
     with open_ledger(ledger_dir, "jsonl") as ledger:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
         participant.prepare("tx", (TYPE, "m"))
         ledger.append_batch([NewRecord(OTHER, {"step": 1}), NewRecord(TYPE, {"id": "m"})])
     segment = next(ledger_dir.glob("seg-*.jsonl"))

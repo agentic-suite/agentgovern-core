@@ -34,8 +34,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("AGENTGOVERN_HOME", raising=False)
     store = tmp_path / "store"
     store.mkdir(mode=0o700)
-    with open_ledger(store, Config(), guard=_guard()) as ledger:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
+    with open_ledger(store, Config(), guard=_guard()):  # opening an empty ledger writes its genesis
+        pass
     return store
 
 

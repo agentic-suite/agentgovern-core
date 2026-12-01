@@ -1,8 +1,8 @@
 """Child process for the recording-gap crash tests: hold the ledger open, say READY, wait for kill -9.
 
-``python -m tests.ledger_gap_child <dir> <sink> <records> [offset]`` opens the ledger, appends genesis
-plus ``records`` records when it is empty, prints ``READY`` and sleeps until the parent kills it. The pid
-it had is the one the next writer reads from the stale lock.
+``python -m tests.ledger_gap_child <dir> <sink> <records> [offset]`` opens the ledger, appends ``records``
+records after the genesis the ledger wrote when the store is new, prints ``READY`` and sleeps until the
+parent kills it. The pid it had is the one the next writer reads from the stale lock.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ def hold(ledger_dir: str, sink_name: str, records: int, offset: float = 0.0) -> 
     from datetime import datetime, timedelta  # noqa: PLC0415
 
     from agentgovern.clock import SystemClock, TimeGuard  # noqa: PLC0415
-    from agentgovern.record.ledger.envelope import GENESIS_TYPE  # noqa: PLC0415
     from agentgovern.record.ledger.sink import get_sink  # noqa: PLC0415
     from agentgovern.record.ledger.writer import Ledger  # noqa: PLC0415
 
@@ -31,8 +30,7 @@ def hold(ledger_dir: str, sink_name: str, records: int, offset: float = 0.0) -> 
         guard=TimeGuard(Shifted()),
         is_registered=lambda _t: True,
     )
-    if ledger.tip is None:
-        ledger.append(GENESIS_TYPE, {"format": 1})
+    if ledger.tip is not None and ledger.tip.seq == 0:  # a new store: only the ledger's own genesis
         for i in range(records):
             ledger.append("test.event.v1", {"i": i})
     sys.stdout.write("READY\n")

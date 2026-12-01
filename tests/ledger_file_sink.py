@@ -127,16 +127,14 @@ def _half_writing_jsonl(healthy: int) -> Sink:
 
 
 def crash_child(ledger_dir: str, complete: int, kind: str = "file") -> None:
-    """Open a ledger, write genesis plus ``complete`` records, then die half way through the next."""
+    """Open a ledger, write ``complete`` records after its own genesis, then die half way through the next."""
     from agentgovern.clock import SystemClock, TimeGuard  # noqa: PLC0415
-    from agentgovern.record.ledger.envelope import GENESIS_TYPE  # noqa: PLC0415
     from agentgovern.record.ledger.writer import Ledger  # noqa: PLC0415
 
     sink = HalfWritingSink(healthy=1 + complete) if kind == "file" else _half_writing_jsonl(1 + complete)
     ledger = Ledger.open(
         Path(ledger_dir), sink=sink, guard=TimeGuard(SystemClock()), is_registered=lambda _t: True
     )
-    ledger.append(GENESIS_TYPE, {"format": 1})
     for i in range(complete):
         ledger.append("test.event.v1", {"i": i})
     ledger.append("test.event.v1", {"i": complete, "pad": "x" * 200})

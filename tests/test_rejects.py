@@ -30,18 +30,15 @@ def _guard() -> TimeGuard:
     return TimeGuard(FakeClock(START))
 
 
-def _ledger(tmp_path: Path, sink: MemorySink | None = None, *, genesis: bool = True) -> Ledger:
+def _ledger(tmp_path: Path, sink: MemorySink | None = None) -> Ledger:
     lock_dir = tmp_path / "ledger-lock"
     lock_dir.mkdir(mode=0o700, exist_ok=True)
-    ledger = Ledger.open(
+    return Ledger.open(
         lock_dir,
         sink=sink if sink is not None else MemorySink(),
         guard=_guard(),
         is_registered=registry.is_registered,
     )
-    if genesis:
-        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
-    return ledger
 
 
 @pytest.fixture
@@ -107,11 +104,15 @@ def test_a_refused_append_leaves_no_files(store: Path, tmp_path: Path) -> None:
     assert list((store / "rejects").iterdir()) == []
 
 
-def test_a_ledger_without_genesis_is_refused(store: Path, tmp_path: Path) -> None:
-    with _ledger(tmp_path, genesis=False) as ledger, pytest.raises(AgentgovernError) as err:
-        rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r")
-    assert err.value.reason == "store_unreadable"
-    assert not (store / "rejects").exists()
+def test_a_reject_on_a_fresh_ledger_chains_right_after_the_ledgers_own_genesis(
+    store: Path, tmp_path: Path
+) -> None:
+    with _ledger(tmp_path) as ledger:
+        assert ledger.tip is not None
+        assert ledger.tip.seq == 0
+        entry = rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r")
+        assert ledger.tip.seq == 1
+    assert (store / "rejects" / f"{entry.id}.bin").read_bytes() == BAD
 
 
 def test_entries_are_listed_oldest_first_and_unknown_ids_are_not_found(store: Path, tmp_path: Path) -> None:

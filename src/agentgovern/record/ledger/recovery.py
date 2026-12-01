@@ -1,7 +1,8 @@
 """Writer start-up recovery (design/ledger.md §5.4 and §7).
 
 1.2 put the torn-tail handling here, 1.4 the recovery of pending transactions (``recover_pending``)
-and 1.7 the recording-gap record (``record_gap``, §7.1).
+1.7 the recording-gap record (``record_gap``, §7.1) and the finishing of a half-done tombstone
+(``finish_tombstones``, §3.6).
 
 Q8: the writer truncates an incomplete final line and nothing else, always after the sink has saved the
 fragment aside. Any other damage (a complete line that does not parse, a hash mismatch, a ``seq`` gap)
@@ -12,14 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agentgovern import canonical
 from agentgovern.errors import AgentgovernError
-from agentgovern.record.ledger.envelope import GAP_TYPE
+from agentgovern.record.ledger.envelope import GAP_TYPE, GENESIS_TYPE, PURGED_TYPE, TOMBSTONED_TYPE
 from agentgovern.record.ledger.lock import LockOwner
 from agentgovern.record.ledger.sink import RecoveryReport, Sink, Tip
 
@@ -140,3 +141,78 @@ def record_gap(
         },
     )
     return True
+
+
+# ------------------------------------------------------------------------------------------ tombstones
+
+
+def _naming(event: Mapping[str, Any]) -> tuple[int, str, bool] | None:
+    """``(seq, reason, hold_checked)`` of a well-formed ``ledger.tombstoned`` event, else ``None``."""
+    payload = event.get("payload")
+    if event.get("type") != TOMBSTONED_TYPE or not isinstance(payload, dict):
+        return None
+    seq, why, held = payload.get("seq"), payload.get("reason"), payload.get("hold_checked")
+    if not isinstance(seq, int) or isinstance(seq, bool) or not isinstance(why, str):
+        return None
+    if not isinstance(held, bool):
+        return None
+    return seq, why, held
+
+
+def why_not_tombstonable(target: Mapping[str, Any] | None, seq: int) -> str | None:
+    """Why record ``seq`` may not be tombstoned, or ``None`` when it may (design §3.6).
+
+    The genesis keeps its payload (the verifier reads the format from it). An event that names other
+    records keeps its payload too: a verifier reads ``seq`` and ``seqs`` from it, and nulling it would
+    leave the records it names tombstones with no event. A record is tombstoned once.
+    """
+    if target is None:
+        return f"there is no record {seq}"
+    if target.get("type") == GENESIS_TYPE:
+        return "the genesis record holds the store format and is never tombstoned"
+    if target.get("type") in {TOMBSTONED_TYPE, PURGED_TYPE}:
+        return "an event that names tombstoned records keeps its payload"
+    if target.get("tombstone") is not None or target.get("payload") is None:
+        return f"record {seq} is already tombstoned"
+    return None
+
+
+def null_target(sink: Sink, event: Mapping[str, Any]) -> bool:
+    """Null the payload of the record a stored ``ledger.tombstoned`` ``event`` names. Idempotent.
+
+    Sets ``tombstone = {reason, at, hold_checked}`` with ``at`` the event's ``ts``, so the result is the
+    same whether the writer or a later start does it. True when the sink was changed; False when the
+    event is malformed, names a record at or after itself, or the target is already done or not allowed.
+    """
+    named = _naming(event)
+    if named is None:
+        return False
+    seq, why, held = named
+    if not 0 <= seq < event["seq"]:
+        return False
+    stored = next(iter(sink.read(seq, seq)), None)
+    record = None if stored is None else json.loads(stored)
+    if record is None or why_not_tombstonable(record, seq) is not None:
+        return False
+    record["payload"] = None
+    record["tombstone"] = {"reason": why, "at": event["ts"], "hold_checked": held}
+    sink.replace_line(seq, canonical.canonical_bytes(record) + b"\n")
+    return True
+
+
+def finish_tombstones(sink: Sink) -> list[int]:
+    """Finish every tombstone a crash left half done (design §3.6): event stored, payload not yet nulled.
+
+    Run once at start-up with the lock held. Reads the ledger once; the first event that names a record
+    decides ``reason``, ``at`` and ``hold_checked``. Returns the ``seq`` of each record it nulled.
+    """
+    marker = TOMBSTONED_TYPE.encode()
+    events: dict[int, dict[str, Any]] = {}
+    for line in sink.read():
+        if marker not in line:
+            continue
+        event = json.loads(line)
+        named = _naming(event)
+        if named is not None:
+            events.setdefault(named[0], event)
+    return [seq for seq in sorted(events) if null_target(sink, events[seq])]

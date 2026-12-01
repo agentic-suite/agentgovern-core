@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from agentgovern.clock import FakeClock, TimeGuard
-from agentgovern.record.ledger.envelope import GENESIS_TYPE
 from agentgovern.record.ledger.jsonl import JsonlSink
 from agentgovern.record.ledger.sink import Sink
 from agentgovern.record.ledger.sqlite import DB_NAME, SqliteSink
@@ -49,13 +48,10 @@ def open_ledger(  # noqa: PLR0913 - one keyword per knob a test turns
 
 
 def fill(ledger: Ledger, total: int) -> None:
-    """Append records until the ledger holds ``total`` (genesis first)."""
-    start = 0 if ledger.tip is None else ledger.tip.seq + 1
-    for seq in range(start, total):
-        if seq == 0:
-            ledger.append(GENESIS_TYPE, {"format": 1})
-        else:
-            ledger.append(TYPE, {"n": seq})
+    """Append records until the ledger holds ``total`` (the ledger wrote the genesis itself)."""
+    assert ledger.tip is not None
+    for seq in range(ledger.tip.seq + 1, total):
+        ledger.append(TYPE, {"n": seq})
 
 
 def segment_file(root: Path, n: int = 1) -> Path:

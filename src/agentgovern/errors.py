@@ -306,6 +306,9 @@ ledger_unsupported | FAIL_CLOSED | The configured sink cannot guarantee a requir
 store_format_unsupported | FAIL_CLOSED | The ledger format version is unknown to this build
 store_unreadable | FAIL_CLOSED | The ledger could not be read
 event_type_unregistered | USAGE | The event type is not in the registry
+event_invalid | USAGE | An event's payload or ctx does not satisfy its registered schema
+genesis_reserved | USAGE | The genesis record is written by the ledger itself; a caller may not append it
+tombstone_refused | USAGE | The record cannot be tombstoned (missing, already tombstoned, or not allowed)
 record_too_large | FAIL_CLOSED | A record exceeds the hard size ceiling
 signing_key_missing | FAIL_CLOSED | A key needed to sign is not present
 verify_incomplete | INCOMPLETE | Verification ran but is partial: gaps, a truncated tail or an unavailable key

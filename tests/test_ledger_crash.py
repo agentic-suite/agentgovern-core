@@ -18,7 +18,6 @@ import pytest
 from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.chain import verify_chain
-from agentgovern.record.ledger.envelope import GENESIS_TYPE
 from agentgovern.record.ledger.jsonl import JsonlSink
 from agentgovern.record.ledger.sink import Sink
 from agentgovern.record.ledger.writer import Ledger
@@ -97,7 +96,6 @@ def test_kill_9_mid_write_verifies_to_the_last_complete_record(tmp_path: Path, k
 
 def test_a_cut_at_every_byte_of_the_last_line_recovers(tmp_path: Path) -> None:
     with _reopen(tmp_path) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         ledger.append(TYPE, {"i": 1})
         last = ledger.append(TYPE, {"i": 2, "pad": "x" * 40})
     path = tmp_path / NAME
@@ -115,8 +113,8 @@ def test_a_cut_at_every_byte_of_the_last_line_recovers(tmp_path: Path) -> None:
 
 
 def test_a_complete_but_damaged_last_line_is_never_repaired(tmp_path: Path) -> None:
-    with _reopen(tmp_path) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
+    with _reopen(tmp_path):  # opening an empty store writes the genesis
+        pass
     path = tmp_path / NAME
     path.write_bytes(path.read_bytes() + b"this is not json\n")
     before = path.read_bytes()

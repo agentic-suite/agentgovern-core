@@ -55,11 +55,12 @@ A stored line is `canonical_bytes(record)` followed by `\n`. A verifier parses t
 ### Genesis
 
 - `seq` 0 must be a record of type `agentgovern.ledger.genesis.v1`.
+- The ledger writes it. `Ledger.open` appends it when it opens an empty store, before any caller record, so every opener (`open_ledger` included) gets the same record 0. It carries the clock reading of that open and is not asked of the registry hook. A caller that appends the genesis type is refused with `genesis_reserved` and nothing is written.
 - `prev_hash` is `sha256:` followed by 64 zeros (`GENESIS_PREV`).
 - `payload` is exactly `{"format": N}` with `N` an integer. Any other key is a break. `tombstone` must be `null`.
 - `ctx` is `null` in every shipped fixture (the genesis type allows it).
 
-Chain break kinds for a bad genesis: `genesis_invalid` (wrong type, `prev_hash`, payload shape or non-integer format) and `store_format_unsupported` (unknown `format`). Nothing in `src/` appends the genesis record by itself today. See [CONFIRM 1](#confirm).
+Chain break kinds for a bad genesis: `genesis_invalid` (wrong type, `prev_hash`, payload shape or non-integer format) and `store_format_unsupported` (unknown `format`).
 
 ### ts text
 
@@ -71,17 +72,22 @@ The writer reads the clock once per append and stamps every record in a batch wi
 
 `ctx` is a RunContext object, or `null`. The registry decides which event types may use `null` (`ctx_nullable`, the "`ctx` may be null" column in [events.md](events.md)). The ledger's own events (genesis, tombstoned, purged, recording gap, hook error, store access, key rotated) all allow `null`.
 
-What the code enforces today:
+What the code enforces:
 
 | Where | Check |
 |---|---|
 | Verifier (`chain.py`) | `ctx` is an object or `null`. It does not look at the event type. |
 | Registry (`Registry.check_ctx`) | `null` is refused for a type that did not opt in. |
-| Writer (`Ledger.append`) | Does not call `check_ctx`. See [CONFIRM 2](#confirm). |
+| Writer (`Ledger.append`, `append_batch`) | Calls `check_ctx` when the ledger uses the default registry. A refusal is `event_invalid` and nothing is written. |
+
+The writer checks only that `ctx` is not `null` where the type forbids it. It does not check the shape of a RunContext.
 
 ### Writer rules that shape the bytes
 
 - The type must be registered, or the append fails with `event_type_unregistered` and writes nothing.
+- The genesis type is refused (`genesis_reserved`): the ledger writes it, not the caller.
+- With the default registry (what `open_ledger` uses unless the caller injects an `is_registered` hook), the `ctx` rule and the payload are checked before anything is written. `Registry.check_ctx` and `Registry.normalize_payload` run first; an invalid event is refused with `event_invalid`, naming the type. Unknown payload fields are kept. With an injected `is_registered` hook (tests with ad-hoc types) only the type name is checked.
+- A decision record (the six types in `DECISION_EVENT_TYPES`) is normalized, not refused, when it lacks `record_phase` or `enforced_by`: it is stored with `unknown` for each missing one, so the stored payload and its digest carry them. A value the producer did give is never changed, and a wrong value is refused. No other default is added to any payload.
 - The redactor runs over the payload, and over `ctx.labels`, before the digest is taken. The digest is of what is stored.
 - A line longer than `4 x max_record_bytes` bytes is refused with `record_too_large`. `[capture] max_record_bytes` defaults to 65536, so the ceiling is 262144.
 - A batch is one sink write. If any record in it is refused, none is written.
@@ -101,7 +107,20 @@ A tombstone is valid only if a later event names it:
 
 The naming event must have a higher `seq` than the record it names. A tombstone with no such event is `tombstone_without_event`, an integrity break: otherwise anyone with disk access could null a payload and set the field.
 
-The sink side is one operation, `replace_line(seq, line)`, atomic on both sinks. JSON Lines rewrites the segment through a temp file and rename. SQLite runs one `UPDATE` in a transaction. A `Ledger.tombstone(...)` operation does not exist yet. See [Differs from the design](#differs-from-the-design).
+The sink side is one operation, `replace_line(seq, line)`, atomic on both sinks. JSON Lines rewrites the segment through a temp file and rename. SQLite runs one `UPDATE` in a transaction.
+
+### `Ledger.tombstone(seq, reason, hold_checked)`
+
+Two steps, in this order, under the writer lock:
+
+1. Append `agentgovern.ledger.tombstoned.v1` with payload `{seq, reason, hold_checked}` (`ctx` null). It is a normal hashed record.
+2. Replace record `seq` in the sink: `payload` becomes `null` and `tombstone` becomes `{reason, at, hold_checked}`, where `reason` and `hold_checked` are the event's and `at` is the event's `ts`.
+
+A crash between the two leaves the event and a live payload, which verifies as intact. The next `Ledger.open` finishes the nulling: it reads the ledger once, and for each `tombstoned` event whose target is not yet tombstoned it writes the same bytes step 2 would. Running it again changes nothing. The reverse order could leave a tombstone with no event, which verify reports as `tombstone_without_event`. The writer's own replace does not trip the tripwire: the monitor takes its baseline again after the replace, while an edit made by anyone else still changes it.
+
+Refused with `tombstone_refused` (exit 2, nothing written): a `seq` that does not exist, the genesis (verify reads the store format from its payload), an event that names other records (`ledger.tombstoned`, `session.purged`: verify reads `seq` and `seqs` from the payload), and a record that is already tombstoned. Recovery skips an event that is malformed, that names a record at or after itself, or whose target is one of those.
+
+`session.purged` is not written by the ledger in 0.1.0. The event type and the `purged` vector exist; the purge, retention and hold logic that applies tombstones in bulk arrives in 0.1.1 (design §3.6).
 
 ## Store layout
 
@@ -287,7 +306,7 @@ Chained records:
 | `agentgovern.hook-error.v1` | `{reject_id, size, digest, reason}` | a reject is stored |
 | `agentgovern.store-access.v1` | `{reject_id, action}` | `evicted`, `raw-inspect`, `requeue`, or `clear: <reason>` |
 
-A reject cannot be stored until the ledger has a record (`store_unreadable` otherwise). Requeue is idempotent: the entry keeps its `requeued_seq`, and a second call returns it and appends nothing.
+Requeue is idempotent: the entry keeps its `requeued_seq`, and a second call returns it and appends nothing.
 
 ## Dedup index
 
@@ -337,24 +356,17 @@ Exit codes: 0 `OK`, 4 `FAIL_CLOSED`, 6 `INTEGRITY`, 7 `INCOMPLETE` ([exit-codes.
 
 Not built yet: vectors for checkpoints, signatures, trust and a torn tail. They arrive with 1.9b, 1.13 and 1.14.
 
-## CONFIRM
-
-1. **Who appends the genesis record.** The writer gives `seq` 0 to whatever is appended first, and the chain refuses a non-genesis record at 0. Tests append the genesis by hand. `rejects.py` tells the user to "start the recorder once so it writes the genesis record". `[CONFIRM]` which component does this, and when.
-2. **Writer enforcement of the `ctx` rule and payload models.** `Registry.check_ctx` and `Registry.validate_payload` exist, but no code under `src/` calls them. `[CONFIRM]` whether `Ledger.append` or intake is meant to.
-
 ## Differs from the design
 
 [design/ledger.md](../design/ledger.md) is background. Where the code departs from it, this page follows the code.
 
 | Topic | Design | Code |
 |---|---|---|
-| `Ledger.tombstone(seq, reason, hold_checked)` | Appends the event, then nulls the payload; a crash is finished at the next start | Not built. Only the sink's `replace_line` exists. |
-| Genesis | Written at ledger start | Nothing writes it automatically ([CONFIRM 1](#confirm)) |
 | Torn file name | `torn/<after_seq>-<unix>.bin` | `torn/<after_seq or none>-<16 hex of digest>.bin` |
 | `RecoveryReport` | `(torn_bytes, torn_digest, after_seq)` | `(torn_bytes, saved_to)`; the digest is computed when the gap is written |
 | Gap on torn tail | A stale lock with a torn tail | A torn tail alone is enough |
 | Checkpoint and seal fields | Seal: `sig?`, `key_id?` | Both bodies also carry `alg?` and `attestation` (`self` default) |
-| `ctx: null` rule | Registry says which types; the writer refuses others | Registry method exists; the writer does not call it ([CONFIRM 2](#confirm)) |
+| Tombstone targets | Not stated | The genesis and the events that name tombstoned records are refused (`tombstone_refused`), because the verifier reads their payloads |
 | Dedup fallback opt-in | Registry flag `idempotent_fallback` on the type | The caller passes a list of types when it opens intake |
 | Rejects bounds | Config keys "added when built" | Constants in `rejects.py`; no config keys |
 | `valid` vector | 2500 records, 2 checkpoints | 12 records, no checkpoints |

@@ -648,6 +648,16 @@ class Monitor:
             "a ledger file changed behind the writer but the chain still verifies",
         )
 
+    def rebaseline(self) -> None:
+        """Take the tripwire's baseline again after the writer itself replaced a stored line (§3.6, §8.4).
+
+        A tombstone changes a segment file or a row the monitor did not write through ``append``, and
+        the tripwire would read that as an edit behind the writer. The caller has just checked the
+        ledger (``before_append`` ran as part of the append that named the tombstone) and replaces only
+        unhashed fields, so there is nothing to forgive; an outside edit made later still moves the token.
+        """
+        self._token = self._store.tripwire()
+
     def after_append(self, built: Sequence[Envelope], lines: Sequence[bytes]) -> Finding | None:
         """Record check, then checkpoints, rotation and the periodic full verify; one finding at most."""
         found = self._record_check(built[-1], lines[-1])

@@ -30,6 +30,9 @@ _VERSION_RE = re.compile(r"\.v([1-9][0-9]*)\Z")
 
 JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
+#: Payload fields the writer stores with the model's default when the producer left them out (RE-13a).
+STORED_DEFAULT_FIELDS: tuple[str, ...] = ("record_phase", "enforced_by")
+
 
 class SchemaPolicyError(ValueError):
     """A registration breaks the registry rules (grammar, ``$id``, no floats, immutability)."""
@@ -208,6 +211,23 @@ class Registry:
             entry.model.model_validate(dict(payload))
         except ValidationError as err:
             raise EventValidationError(f"{event_type}: {err.error_count()} invalid field(s): {err}") from err
+
+    def normalize_payload(self, event_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """The payload to store: validated, with the observed-or-``unknown`` fields filled in.
+
+        Design §7.3, RE-13a: ``record_phase`` and ``enforced_by`` are stored on every decision record,
+        ``unknown`` when the producer did not observe them. A missing one gets the model's default; one
+        that is present is never touched, and no other default is added (a payload is stored as given).
+        """
+        self.validate_payload(event_type, payload)
+        out = dict(payload)
+        model = self.resolve(event_type).model
+        if model is not None:
+            for name in STORED_DEFAULT_FIELDS:
+                field = model.model_fields.get(name)
+                if field is not None and name not in out:
+                    out[name] = getattr(field.default, "value", field.default)
+        return out
 
 
 @lru_cache(maxsize=1)

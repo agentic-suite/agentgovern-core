@@ -151,8 +151,6 @@ def main(argv: list[str]) -> None:
     ledger_dir, part_dir, sink, part, crash, ident = argv
     part_obj = PARTS[part](Path(part_dir))
     with open_ledger(Path(ledger_dir), sink) as ledger:
-        if ledger.tip is None:
-            ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
         key = (TYPE, ident)
         with ledger.transaction(_Crashing(part_obj, crash), key=key) as tx:
             tx.stage(key)
