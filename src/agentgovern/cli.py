@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from agentgovern._version import OTEL_GENAI_SEMCONV, __version__
+from agentgovern.errors import ExitCode, exit_code_doc
 
 #: Command groups, in the order of PRD 19 §1.
 GROUPS: tuple[str, ...] = (
@@ -35,9 +36,6 @@ GROUPS: tuple[str, ...] = (
 
 #: Groups where ``--yes`` may appear (PRD 19 §1: setup and destructive record operations only).
 _YES_GROUPS = frozenset({"Setup", "Record"})
-
-EXIT_OK = 0
-EXIT_USAGE = 2  # replaced by the exit-code registry in 0.3
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -311,7 +309,7 @@ def _not_built(cmd: Command) -> int:
         "See docs/prd/09-roadmap.md for the release that ships it.",
         file=sys.stderr,
     )
-    return EXIT_USAGE
+    return ExitCode.USAGE
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -323,11 +321,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         group: tuple[str, ...] = getattr(args, "_group", ())
         if not group:
             parser.print_help()
-            return EXIT_OK
+            return ExitCode.OK
         # a group name without a subcommand: show that group's help, then fail as usage
         with contextlib.suppress(SystemExit):
             parser.parse_args([*group, "--help"])
-        return EXIT_USAGE
+        return ExitCode.USAGE
     if cmd.handler is None:
         return _not_built(cmd)
     if extra:  # pragma: no cover - no built command takes free arguments yet
@@ -427,12 +425,13 @@ def manpage() -> str:
 
 
 def generated_assets() -> dict[str, str]:
-    """Files committed to the repo that are generated from the registry."""
+    """Files committed to the repo that are generated from the registries."""
     return {
         "share/completions/agentgovern.bash": completion("bash"),
         "share/completions/_agentgovern": completion("zsh"),
         "share/completions/agentgovern.fish": completion("fish"),
         "share/man/man1/agentgovern.1": manpage(),
+        "docs/reference/exit-codes.md": exit_code_doc(),
     }
 
 
