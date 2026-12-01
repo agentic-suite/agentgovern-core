@@ -14,7 +14,7 @@ import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from agentgovern.record.ledger.sink import Capabilities, Fingerprint, RecoveryReport, Tip
+from agentgovern.record.ledger.sink import Capabilities, Fingerprint, RecoveryReport, Sink, Tip
 
 NAME = "ledger.jsonl"
 
@@ -101,13 +101,38 @@ class HalfWritingSink(FileSink):
         time.sleep(120)
 
 
-def crash_child(ledger_dir: str, complete: int) -> None:
+def _half_writing_jsonl(healthy: int) -> Sink:
+    """The real JSON Lines sink (1.3), dying half way through a line like ``HalfWritingSink``."""
+    from agentgovern.record.ledger.jsonl import JsonlSink  # noqa: PLC0415
+
+    class HalfWritingJsonl(JsonlSink):
+        def __init__(self) -> None:
+            super().__init__()
+            self.healthy = healthy
+
+        def append(self, lines: Sequence[bytes], *, sync: bool) -> None:
+            if self.healthy > 0:
+                self.healthy -= 1
+                super().append(lines, sync=sync)
+                return
+            fd, _path = self._live()
+            line = b"".join(lines)
+            os.write(fd, line[: len(line) // 2])
+            os.fsync(fd)
+            sys.stdout.write("READY\n")
+            sys.stdout.flush()
+            time.sleep(120)
+
+    return HalfWritingJsonl()
+
+
+def crash_child(ledger_dir: str, complete: int, kind: str = "file") -> None:
     """Open a ledger, write genesis plus ``complete`` records, then die half way through the next."""
     from agentgovern.clock import SystemClock, TimeGuard  # noqa: PLC0415
     from agentgovern.record.ledger.envelope import GENESIS_TYPE  # noqa: PLC0415
     from agentgovern.record.ledger.writer import Ledger  # noqa: PLC0415
 
-    sink = HalfWritingSink(healthy=1 + complete)
+    sink = HalfWritingSink(healthy=1 + complete) if kind == "file" else _half_writing_jsonl(1 + complete)
     ledger = Ledger.open(
         Path(ledger_dir), sink=sink, guard=TimeGuard(SystemClock()), is_registered=lambda _t: True
     )
@@ -118,4 +143,4 @@ def crash_child(ledger_dir: str, complete: int) -> None:
 
 
 if __name__ == "__main__":
-    crash_child(sys.argv[1], int(sys.argv[2]))
+    crash_child(sys.argv[1], int(sys.argv[2]), *sys.argv[3:4])
