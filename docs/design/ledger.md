@@ -717,4 +717,4 @@ Each is a choice the PRDs leave open or a PRD-visible change. **Decided 2026-11-
 
 ## 18. Docs this milestone produces (1.D)
 
-[`docs/reference/ledger-format.md`](../reference/ledger-format.md) · [`docs/reference/schema-policy.md`](../reference/schema-policy.md) · `docs/reference/verify.md` (to come) · `docs/reference/keys-and-trust.md` (to come) · [`docs/reference/events.md`](../reference/events.md) (generated from the registry) · `schemas/` · traceability rows in [PRD 11](../prd/11-traceability.md). Tests name the requirement ids they cover (`@pytest.mark.req("RE-1")`).
+[`docs/reference/ledger-format.md`](../reference/ledger-format.md) · [`docs/reference/schema-policy.md`](../reference/schema-policy.md) · [`docs/reference/verify.md`](../reference/verify.md) · [`docs/reference/keys-and-trust.md`](../reference/keys-and-trust.md) · [`docs/reference/events.md`](../reference/events.md) (generated from the registry) · `schemas/` · traceability rows in [PRD 11](../prd/11-traceability.md). Tests name the requirement ids they cover (`@pytest.mark.req("RE-1")`).

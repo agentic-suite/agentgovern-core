@@ -2,7 +2,7 @@
 
 > **BLUF:** the ledger is one hash chain of records. Every record is one envelope, `agentgovern.event.v1`, stored as one line of canonical JSON. The hash covers six fields and never the payload, so a payload can be nulled (a tombstone) without breaking the chain. JSON Lines and SQLite store the same bytes, so one verifier and one set of vectors serve both. This page is checked against the code in `src/agentgovern/record/ledger/`, not against the design. Where they differ, see [Differs from the design](#differs-from-the-design).
 
-Scope: the on-disk format as built. How `verify` reports it is in `verify.md`, and keys, signatures and the trust store are in `keys-and-trust.md`. Neither is written yet (WBS 1.D, waiting on 1.9b, 1.13 and 1.14). Background and reasons: [design/ledger.md](../design/ledger.md). Event types: [events.md](events.md). Schema rules: [schema-policy.md](schema-policy.md).
+Scope: the on-disk format as built. How `verify` reports it is in [verify.md](verify.md), and keys, signatures and the trust store are in [keys-and-trust.md](keys-and-trust.md). Background and reasons: [design/ledger.md](../design/ledger.md). Event types: [events.md](events.md). Schema rules: [schema-policy.md](schema-policy.md).
 
 ## Envelope
 
@@ -225,7 +225,7 @@ Written when the open segment holds `[ledger] segment_checkpoints` checkpoints (
 
 Where it is stored: `seg-<id>.seal.json` next to the segment (JSON Lines), or a `segments` row (SQLite).
 
-The signed subject, key rules and results are in `keys-and-trust.md` (not yet written).
+The signed subject, key rules and results are in [keys-and-trust.md](keys-and-trust.md).
 
 ### What the cross-check can break
 
@@ -354,7 +354,7 @@ Published under `schemas/vectors/ledger/<name>/`. Each directory holds two files
 
 Exit codes: 0 `OK`, 4 `FAIL_CLOSED`, 6 `INTEGRITY`, 7 `INCOMPLETE` ([exit-codes.md](exit-codes.md)). A break never stops the scan: one edit reports one break, and later gaps and tombstones are still listed. Both sinks must give the same verdict for every vector.
 
-Not built yet: vectors for checkpoints, signatures, trust and a torn tail. They arrive with 1.9b, 1.13 and 1.14.
+The checkpoint, torn-tail, truncation and signature vectors are listed in [verify.md](verify.md#conformance-vectors).
 
 ## Differs from the design
 
@@ -370,5 +370,5 @@ Not built yet: vectors for checkpoints, signatures, trust and a torn tail. They 
 | Dedup fallback opt-in | Registry flag `idempotent_fallback` on the type | The caller passes a list of types when it opens intake |
 | Rejects bounds | Config keys "added when built" | Constants in `rejects.py`; no config keys |
 | `valid` vector | 2500 records, 2 checkpoints | 12 records, no checkpoints |
-| Vector directory | `ledger.jsonl`, optional `checkpoints/`, `keys/`, `trust.toml`, `expected.json` | `ledger.jsonl` and `expected.json` only |
-| Vectors | 19 listed, including `tampered-rewrite`, `truncated-vs-checkpoint`, signature and `torn-tail` vectors | 11 built (the table above) |
+| Vector directory | `ledger.jsonl`, optional `checkpoints/`, `keys/`, `trust.toml`, `expected.json` | `ledger.jsonl` and `expected.json`; `tampered-rewrite` and the signature vectors also carry `checkpoints/`, `keys/` and `trust.toml` |
+| Vectors | 19 listed, including `tampered-rewrite`, `truncated-vs-checkpoint`, signature and `torn-tail` vectors | 14 ledger vectors and 10 signature vectors; this page lists the 11 first built, [verify.md](verify.md#conformance-vectors) lists all |
