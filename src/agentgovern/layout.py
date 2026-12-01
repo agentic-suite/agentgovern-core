@@ -91,8 +91,13 @@ def resolve_store(*, flag: Path | None, env: Mapping[str, str], cwd: Path, home:
     return StoreResolution(home / ".agentgovern", "user")
 
 
+def is_safe_identifier(value: str) -> bool:
+    """True when ``value`` matches ``[a-zA-Z0-9_-]+`` (the one identifier rule, PRD 14 §11)."""
+    return _IDENT.fullmatch(value) is not None
+
+
 def safe_identifier(value: str) -> str:
-    if _IDENT.fullmatch(value) is None:
+    if not is_safe_identifier(value):
         raise AgentgovernError(
             "identifier_invalid",
             what="An identifier used in a store path is not valid",

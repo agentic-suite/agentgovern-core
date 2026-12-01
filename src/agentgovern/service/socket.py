@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import signal
 import socket as _socket
 import stat
@@ -23,13 +22,14 @@ from typing import Any
 
 from agentgovern.canonical import sorted_json
 from agentgovern.clock import SystemClock
+from agentgovern.errors import AgentgovernError
+from agentgovern.layout import is_safe_identifier, make_private_dir
 
 MAX_FRAME = 1024 * 1024
 PROTOCOL_VERSION = 1
 PHASES = frozenset({"pre", "post", "event", "ask", "ping"})
 REASON_PROTOCOL = "socket_protocol_error"
 REASON_TOO_LARGE = "socket_frame_too_large"
-_RUN_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 _MAX_PATH = 100  # macOS caps AF_UNIX paths at 104 bytes including the terminator
 _CONN_TIMEOUT = 5.0
 _CONN_DEADLINE = 10.0  # total time allowed to read one frame (drip-feed defence)
@@ -61,12 +61,12 @@ def runtime_dir(env: dict[str, str] | None = None) -> Path:
     """Return the per-user runtime directory, creating it 0700 and verifying owner and mode."""
     uid = os.getuid()
     path = runtime_dir_path(env)
-    try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        raise ServiceError(f"cannot create runtime directory {path}: {exc.strerror}") from exc
+    if not os.path.lexists(path):
+        try:
+            make_private_dir(path)
+        except AgentgovernError as exc:
+            if not os.path.lexists(path):  # lost a race to another process: that is fine
+                raise ServiceError(f"cannot create runtime directory {path}") from exc
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode):
         raise ServiceError(f"runtime path is not a directory: {path}")
@@ -79,7 +79,7 @@ def runtime_dir(env: dict[str, str] | None = None) -> Path:
 
 def socket_path(name: str, env: dict[str, str] | None = None) -> Path:
     """Path for ``daemon``, ``credentials`` or ``sup-<run_id>`` under the runtime directory."""
-    valid = name in ("daemon", "credentials") or (name.startswith("sup-") and _RUN_ID.fullmatch(name[4:]))
+    valid = name in ("daemon", "credentials") or (name.startswith("sup-") and is_safe_identifier(name[4:]))
     if not valid:
         raise ServiceError(f"invalid socket name: {name!r}")
     path = runtime_dir(env) / f"{name}.sock"
@@ -90,7 +90,7 @@ def socket_path(name: str, env: dict[str, str] | None = None) -> Path:
 
 def supervisor_socket_name(run_id: str) -> str:
     """Socket name for a run id; rejects ids outside ``^[a-zA-Z0-9_-]+$``."""
-    if not _RUN_ID.fullmatch(run_id):
+    if not is_safe_identifier(run_id):
         raise ServiceError(f"invalid run_id: {run_id!r}")
     return f"sup-{run_id}"
 

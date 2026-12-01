@@ -165,7 +165,10 @@ class TimeGuard:
             return
         value = self._high
         path = self._path
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not os.path.lexists(path.parent):
+            from agentgovern.layout import make_private_dir  # noqa: PLC0415 - avoid import at module load
+
+            make_private_dir(path.parent)
         if path.is_symlink():
             raise OSError(f"refusing symlinked high-water path: {path}")
         # mkstemp creates the temp file O_EXCL with mode 0600 and an unpredictable name.

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError
 from agentgovern.canonical import digest
 from agentgovern.decision import Criticality
 from agentgovern.errors import AgentgovernError, ExitCode
-from agentgovern.layout import resolve_store
+from agentgovern.layout import is_safe_identifier, resolve_store
 from agentgovern.redact import DEFAULT
 
 
@@ -232,7 +232,6 @@ _NOT_STARTED = "Nothing was started, because a config that cannot be trusted is 
 
 # ---------------------------------------------------------------------------- locator
 
-_BARE = re.compile(r"[A-Za-z0-9_-]+")
 _PART = re.compile(r"\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_-]+)")
 _HEADER = re.compile(r"^\s*\[(?!\[)(.+?)\]\s*(?:#.*)?$")
 _ARRAY_HEADER = re.compile(r"^\s*\[\[")
@@ -253,7 +252,7 @@ def format_key(path: KeyPath) -> str:
     """
     out = []
     for seg in path:
-        if _BARE.fullmatch(seg):
+        if is_safe_identifier(seg):
             out.append(seg)
         elif '"' in seg and "'" not in seg:
             out.append(f"'{seg}'")
