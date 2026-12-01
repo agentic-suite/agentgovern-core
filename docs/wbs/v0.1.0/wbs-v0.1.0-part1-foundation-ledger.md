@@ -48,7 +48,7 @@
 - [ ] Exit-code precedence and the per-capability table are tested; invalid config fails closed
 - [ ] The duplicate-piece check is live in CI (gate G20)
 
-**Docs (0.D, planned):** `docs/design/base.md` · `docs/reference/cli.md` · `docs/reference/exit-codes.md` · `docs/reference/reason-codes.md` · `docs/reference/configuration.md` · `docs/reference/state-layout.md` · `docs/guides/development.md`
+**Docs (0.D, planned):** [`docs/design/base.md`](../../design/base.md) · [`docs/reference/cli.md`](../../reference/cli.md) · [`docs/reference/exit-codes.md`](../../reference/exit-codes.md) · [`docs/reference/reason-codes.md`](../../reference/reason-codes.md) · [`docs/reference/configuration.md`](../../reference/configuration.md) · [`docs/reference/state-layout.md`](../../reference/state-layout.md) · [`docs/guides/development.md`](../../guides/development.md)
 
 ---
 

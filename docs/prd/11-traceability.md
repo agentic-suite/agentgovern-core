@@ -56,6 +56,30 @@
 | G40 Signed policy | DE-85 | Signing fixtures |
 | G31 Not-enforced honesty | IN-12a, RE-13a | `enforced_by` fixtures |
 
+## Requirement to test, 0.1.0-M0
+
+Built from the `pytest.mark.req(...)` markers in `tests/`. "M0 part" means the requirement is only partly delivered in M0; the rest arrives in the milestone named in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05).
+
+| Requirement | Test files | Scope in M0 |
+|---|---|---|
+| X-1 | `test_cli_registry.py`, `test_config.py`, `test_exit_codes.py`, `test_reason_codes.py`, `test_service_sockets.py` | M0 part: command registry, exit codes, reason codes, layered config; commands are built in later milestones |
+| X-2 | `test_cli_init.py`, `test_install.py` | M0 part: consent, plan, backup, byte-for-byte uninstall; harness hook install is M2 |
+| X-3 | `test_doctor.py` | M0 part: the nine M0 checks; hooks, daemon, chain and redaction self-test come later |
+| X-5 | `test_scaffold.py` | M0 part: version, entry points, typed package |
+| X-6 | `test_clock.py` | M0 part: the clock and time guard only; performance budgets and the CI gate come later |
+| X-9 | `test_cli_init.py`, `test_cli_registry.py`, `test_log.py`, `test_reason_codes.py` | M0 part: three-sentence errors for the M0 reason codes, structured log |
+| X-13 | `test_one_of_each.py`, `test_scaffold.py` | M0 part: duplicate-piece check and scaffold; the conformance runner comes later |
+| IN-1 | `test_canonical.py`, `test_models.py` | M0 part: Action model and canonical digest; intake paths come later |
+| IN-2 | `test_vocabulary.py` | M0 part: normalization data and vocabulary |
+| IN-4 | `test_vocabulary.py` | M0 part: canonical vocabulary with baseline risk |
+| IN-6 | `test_models.py` | M0 part: producer on the Action model |
+| IN-7 | `test_models.py` | M0 part: limits on the model |
+| IN-9 | `test_registry.py` | M0 part: agent registry |
+| IN-9a | `test_registry.py` | M0 part: session model |
+| RE-6 | `test_layout.py` | M0 part: modes at creation and loose-mode reporting; ledger, rejects and spool files come with their milestones |
+| RE-40 | `test_redact.py` | M0 part: the redactor core |
+| AP-5 | `test_clock.py` | M0 part: clock and deadline primitives; the persisted approval timers come with approvals |
+
 The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).
 
 Which release each journey passes in is in [PRD 04 §2](04-users-and-cujs.md#journeys-by-release); which release each requirement and gate ships in is the Release column of [PRD 05](05-features.md) and [PRD 07](07-success-metrics.md).
