@@ -16,9 +16,10 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from agentgovern._version import OTEL_GENAI_SEMCONV, __version__
-from agentgovern.errors import ExitCode, exit_code_doc, reason, reason_code_doc
+from agentgovern.errors import AgentgovernError, ExitCode, envelope, exit_code_doc, reason, reason_code_doc
 
 #: Command groups, in the order of PRD 19 §1.
 GROUPS: tuple[str, ...] = (
@@ -58,6 +59,7 @@ class Command:
     destructive: bool = False
     handler: Handler | None = None
     options: tuple[tuple[str, str], ...] = ()  # command-specific store_true flags: (flag, help)
+    values: tuple[tuple[str, str, bool], ...] = ()  # command-specific value flags: (flag, help, repeatable)
 
     def __post_init__(self) -> None:
         if self.yes and self.group not in _YES_GROUPS:
@@ -124,23 +126,105 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return doctor.exit_code(results)
 
 
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm(question: str) -> bool:
+    return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
+
+
+def _parse_set(items: Sequence[str]) -> dict[str, Any]:
+    """``--set KEY=VALUE`` pairs; values parse as TOML scalars, else stay strings."""
+    from agentgovern.config import parse_toml  # noqa: PLC0415
+
+    out: dict[str, Any] = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise AgentgovernError(
+                "config_invalid",
+                what=f"--set needs key=value, got {item!r}",
+                now="Nothing was written",
+                next_step="Use --set section.key=value, for example --set log.level=DEBUG",
+            )
+        try:
+            out[key.strip()] = parse_toml(f"v = {raw.strip()}")["v"]
+        except ValueError:
+            out[key.strip()] = raw.strip()
+    return out
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from agentgovern import install  # noqa: PLC0415
+
+    overrides = _parse_set(args.set or [])
+    if args.enforce:
+        overrides["capture.enforce"] = True
+    plan = install.plan_init(
+        project_dir=Path.cwd(), profile=args.profile or "solo", posture=args.posture, overrides=overrides
+    )
+    print(install.render_plan(plan))
+    install.apply_init(plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm)
+    return ExitCode.OK
+
+
+def _cmd_uninstall(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from agentgovern import install  # noqa: PLC0415
+
+    plan = install.plan_uninstall(Path.cwd())
+    print(install.render_plan(plan))
+    install.apply_uninstall(
+        plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm
+    )
+    return ExitCode.OK
+
+
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
     reg = CommandRegistry()
 
-    def add(
+    def add(  # noqa: PLR0913 - mirrors the Command fields
         path: str,
         group: str,
         summary: str,
         *,
         handler: Handler | None = None,
         options: tuple[tuple[str, str], ...] = (),
+        values: tuple[tuple[str, str, bool], ...] = (),
         **kw: bool,
     ) -> None:
-        reg.add(Command(tuple(path.split()), group, summary, handler=handler, options=options, **kw))
+        cmd = Command(
+            tuple(path.split()), group, summary, handler=handler, options=options, values=values, **kw
+        )
+        reg.add(cmd)
 
     # Setup
-    add("init", "Setup", "Install agentgovern for this project (consent-first).", writes=True, yes=True)
-    add("uninstall", "Setup", "Restore every file init changed.", writes=True, yes=True)
+    add(
+        "init",
+        "Setup",
+        "Install agentgovern for this project (consent-first).",
+        writes=True,
+        yes=True,
+        handler=_cmd_init,
+        options=(("--enforce", "turn on enforcement (capture.enforce = true)"),),
+        values=(
+            ("--profile", "install profile: solo, team, compliance, ci (default solo)", False),
+            ("--posture", "policy posture: strict, balanced, permissive", False),
+            ("--set", "set a config key, KEY=VALUE (repeatable)", True),
+        ),
+    )
+    add(
+        "uninstall",
+        "Setup",
+        "Restore every file init changed.",
+        writes=True,
+        yes=True,
+        handler=_cmd_uninstall,
+    )
     add(
         "doctor",
         "Setup",
@@ -343,6 +427,8 @@ def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, .
             parser.add_argument(flag, action="store_true", help=_FLAG_HELP[flag])
         for flag, text in node.command.options:
             parser.add_argument(flag, action="store_true", help=text)
+        for flag, text, repeatable in node.command.values:
+            parser.add_argument(flag, action="append" if repeatable else "store", help=text)
     else:
         parser.set_defaults(_command=None, _group=prefix)
     if node.children:
@@ -393,7 +479,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _not_built(cmd)
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
-    return cmd.handler(args)
+    try:
+        return cmd.handler(args)
+    except AgentgovernError as err:
+        print(envelope(err) if getattr(args, "json", False) else err.message, file=sys.stderr)
+        return err.code
 
 
 def run() -> None:

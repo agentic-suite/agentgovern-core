@@ -1,0 +1,118 @@
+"""`agentgovern init` / `uninstall` wired to agentgovern.install (X-2), and error handling in main()."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from agentgovern import cli, doctor
+from agentgovern.cli import main
+from agentgovern.errors import AgentgovernError
+
+pytestmark = pytest.mark.req("X-2", "X-9")
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: False)
+    return tmp_path
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {
+        str(p.relative_to(root)): (p.stat().st_mode, p.read_bytes() if p.is_file() else b"")
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def test_init_dry_run_prints_plan_and_writes_nothing(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = snapshot(project)
+    assert main(["init", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert ".agentgovern/config.toml" in out
+    assert snapshot(project) == before
+
+
+def test_init_without_tty_or_yes_writes_nothing_and_fails_closed(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = snapshot(project)
+    assert main(["init"]) == 4
+    captured = capsys.readouterr()
+    assert ".agentgovern/config.toml" in captured.out  # the plan is still shown
+    assert "agentgovern init --yes" in captured.err or "--yes" in captured.err
+    assert snapshot(project) == before
+
+
+def test_init_yes_writes_then_uninstall_restores(project: Path) -> None:
+    (project / "keep.txt").write_text("untouched")
+    before = snapshot(project)
+    assert main(["init", "--yes", "--profile", "compliance", "--set", "log.level=DEBUG"]) == 0
+    config = (project / ".agentgovern" / "config.toml").read_text()
+    assert 'posture = "strict"' in config
+    assert 'level = "DEBUG"' in config
+    assert main(["uninstall", "--yes"]) == 0
+    assert snapshot(project) == before
+
+
+def test_init_posture_and_enforce(project: Path) -> None:
+    assert main(["init", "--yes", "--posture", "permissive", "--enforce"]) == 0
+    config = (project / ".agentgovern" / "config.toml").read_text()
+    assert 'posture = "permissive"' in config
+    assert "enforce = true" in config
+
+
+def test_tty_confirmation_declined_writes_nothing(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    before = snapshot(project)
+    assert main(["init"]) == 0
+    assert snapshot(project) == before
+
+
+def test_tty_confirmation_accepted_writes(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert main(["init"]) == 0
+    assert (project / ".agentgovern" / "config.toml").is_file()
+
+
+def test_uninstall_with_nothing_installed(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["uninstall", "--yes"])
+    assert code != 0
+    assert capsys.readouterr().err.count(".") >= 3  # three-sentence message
+
+
+def test_bad_set_value_is_usage_error(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["init", "--yes", "--set", "nonsense"]) == 2
+    assert "key=value" in capsys.readouterr().err
+    assert main(["init", "--yes", "--set", "policy.nope=1"]) == 2
+    assert "policy.nope" in capsys.readouterr().err
+
+
+def test_errors_print_the_json_envelope_when_json_is_set(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(**_kw: object) -> object:
+        raise AgentgovernError("config_invalid", what="Bad", now="Nothing ran", next_step="Fix it")
+
+    monkeypatch.setattr(doctor, "build_context", boom)
+    assert main(["doctor", "--json"]) == 2
+    doc = json.loads(capsys.readouterr().err)
+    assert doc["error"]["reason"] == "config_invalid"
+    assert main(["doctor"]) == 2
+    assert capsys.readouterr().err.strip() == "Bad. Nothing ran. Fix it."
+
+
+def test_set_values_parse_as_toml_scalars() -> None:
+    assert cli._parse_set(["a.b=1", "a.c=true", "a.d=x y", 'a.e="q"']) == {
+        "a.b": 1,
+        "a.c": True,
+        "a.d": "x y",
+        "a.e": "q",
+    }
