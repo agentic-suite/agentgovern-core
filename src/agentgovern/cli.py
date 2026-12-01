@@ -63,6 +63,7 @@ class Command:
     handler: Handler | None = None
     options: tuple[tuple[str, str], ...] = ()  # command-specific store_true flags: (flag, help)
     values: tuple[tuple[str, str, bool], ...] = ()  # command-specific value flags: (flag, help, repeatable)
+    positionals: tuple[tuple[str, str], ...] = ()  # required positional arguments: (name, help)
 
     def __post_init__(self) -> None:
         if self.yes and self.group not in _YES_GROUPS:
@@ -222,6 +223,30 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     return _declined_or_ok(result, args)
 
 
+def _cmd_rejects_list(args: argparse.Namespace) -> int:
+    from agentgovern.record import rejects  # noqa: PLC0415
+
+    return rejects.cmd_list(args)
+
+
+def _cmd_rejects_inspect(args: argparse.Namespace) -> int:
+    from agentgovern.record import rejects  # noqa: PLC0415
+
+    return rejects.cmd_inspect(args)
+
+
+def _cmd_rejects_requeue(args: argparse.Namespace) -> int:
+    from agentgovern.record import rejects  # noqa: PLC0415
+
+    return rejects.cmd_requeue(args)
+
+
+def _cmd_rejects_clear(args: argparse.Namespace) -> int:
+    from agentgovern.record import rejects  # noqa: PLC0415
+
+    return rejects.cmd_clear(args)
+
+
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
     reg = CommandRegistry()
 
@@ -233,10 +258,18 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
         handler: Handler | None = None,
         options: tuple[tuple[str, str], ...] = (),
         values: tuple[tuple[str, str, bool], ...] = (),
+        positionals: tuple[tuple[str, str], ...] = (),
         **kw: bool,
     ) -> None:
         cmd = Command(
-            tuple(path.split()), group, summary, handler=handler, options=options, values=values, **kw
+            tuple(path.split()),
+            group,
+            summary,
+            handler=handler,
+            options=options,
+            values=values,
+            positionals=positionals,
+            **kw,
         )
         reg.add(cmd)
 
@@ -359,10 +392,36 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
         handler=_cmd_redact,
         options=(("--preview", "list what would be redacted (classes and counts, never values)"),),
     )
-    for sub in ("list", "inspect"):
-        add(f"rejects {sub}", "Record", f"Rejected input: {sub}.", read=True)
-    add("rejects requeue", "Record", "Requeue rejected input.", writes=True)
-    add("rejects clear", "Record", "Clear rejected input.", writes=True, yes=True, destructive=True)
+    add("rejects list", "Record", "List rejected input.", read=True, handler=_cmd_rejects_list)
+    add(
+        "rejects inspect",
+        "Record",
+        "Show one rejected input (redacted).",
+        read=True,
+        handler=_cmd_rejects_inspect,
+        options=(("--raw", "show the unredacted bytes after confirmation; recorded as store-access"),),
+        positionals=(("id", "the rejects id"),),
+    )
+    add(
+        "rejects requeue",
+        "Record",
+        "Requeue rejected input (once; repeats return the same seq).",
+        read=True,
+        writes=True,
+        handler=_cmd_rejects_requeue,
+        positionals=(("id", "the rejects id"),),
+    )
+    add(
+        "rejects clear",
+        "Record",
+        "Clear rejected input.",
+        read=True,
+        writes=True,
+        yes=True,
+        destructive=True,
+        handler=_cmd_rejects_clear,
+        values=(("--reason", "why the rejects are cleared (required; recorded in the ledger)", False),),
+    )
     add("purge", "Record", "Purge records.", writes=True, yes=True, destructive=True)
     add("hold", "Record", "Manage legal holds.", writes=True)
     add("retention apply", "Record", "Apply retention.", writes=True, yes=True, destructive=True)
@@ -482,6 +541,8 @@ def _populate(parser: argparse.ArgumentParser, node: _Node, prefix: tuple[str, .
         parser.add_argument("--home", default=argparse.SUPPRESS, metavar="PATH", help=_HOME_HELP)
         for flag, text, repeatable in node.command.values:
             parser.add_argument(flag, action="append" if repeatable else "store", help=text)
+        for name, text in node.command.positionals:
+            parser.add_argument(name, help=text)
     else:
         parser.set_defaults(_command=None, _group=prefix)
     if node.children:

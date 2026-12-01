@@ -1,0 +1,298 @@
+"""The rejects store: bounded, owner-only, chained, never exported (design/ledger.md §9, WBS 1.8)."""
+
+from __future__ import annotations
+
+import json
+import re
+import stat
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from agentgovern.clock import FakeClock, TimeGuard
+from agentgovern.context import ULID_PATTERN
+from agentgovern.errors import AgentgovernError
+from agentgovern.record import rejects
+from agentgovern.record.events import registry
+from agentgovern.record.ledger.chain import verify_chain
+from agentgovern.record.ledger.sink import MemorySink
+from agentgovern.record.ledger.writer import Ledger
+from tests.canary import CANARIES
+
+pytestmark = pytest.mark.req("RE-9")
+
+START = datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
+BAD = b"\xff\xfe not json at all"
+
+
+def _guard() -> TimeGuard:
+    return TimeGuard(FakeClock(START))
+
+
+def _ledger(tmp_path: Path, sink: MemorySink | None = None, *, genesis: bool = True) -> Ledger:
+    lock_dir = tmp_path / "ledger-lock"
+    lock_dir.mkdir(mode=0o700, exist_ok=True)
+    ledger = Ledger.open(
+        lock_dir,
+        sink=sink if sink is not None else MemorySink(),
+        guard=_guard(),
+        is_registered=registry.is_registered,
+    )
+    if genesis:
+        ledger.append("agentgovern.ledger.genesis.v1", {"format": 1})
+    return ledger
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Path:
+    path = tmp_path / "store"
+    path.mkdir(mode=0o700)
+    return path
+
+
+def _records(sink: MemorySink) -> list[dict[str, object]]:
+    return [json.loads(line) for line in sink.lines]
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_put_stores_owner_only_and_chains_a_hook_error(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        entry = rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="hook", reason="not_json")
+    assert re.fullmatch(ULID_PATTERN, entry.id)
+    folder = store / "rejects"
+    assert _mode(folder) == 0o700
+    assert _mode(folder / f"{entry.id}.bin") == 0o600
+    assert _mode(folder / f"{entry.id}.json") == 0o600
+    assert (folder / f"{entry.id}.bin").read_bytes() == BAD
+    last = _records(sink)[-1]
+    assert last["type"] == "agentgovern.hook-error.v1"
+    assert last["payload"] == {
+        "reject_id": entry.id,
+        "size": len(BAD),
+        "digest": entry.digest,
+        "reason": "not_json",
+    }
+    assert verify_chain(sink.lines).intact
+
+
+def test_the_ledger_never_holds_the_raw_bytes(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rejects.RejectsStore(store, _guard()).put(ledger, BAD + b"UNIQUE-RAW-MARK", source="s", reason="r")
+    assert all(b"UNIQUE-RAW-MARK" not in line for line in sink.lines)
+
+
+def test_metadata_is_redacted_but_bytes_are_kept_raw(store: Path, tmp_path: Path) -> None:
+    secret = CANARIES[0].text
+    marker = CANARIES[0].marker
+    with _ledger(tmp_path) as ledger:
+        entry = rejects.RejectsStore(store, _guard()).put(
+            ledger, secret.encode(), source=f"hook {secret}", reason=f"bad {secret}"
+        )
+    meta = (store / "rejects" / f"{entry.id}.json").read_text()
+    assert marker not in meta
+    assert (store / "rejects" / f"{entry.id}.bin").read_bytes() == secret.encode()
+
+
+def test_a_refused_append_leaves_no_files(store: Path, tmp_path: Path) -> None:
+    ledger = _ledger(tmp_path)
+    ledger.close()
+    with pytest.raises(RuntimeError):
+        rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r")
+    assert list((store / "rejects").iterdir()) == []
+
+
+def test_a_ledger_without_genesis_is_refused(store: Path, tmp_path: Path) -> None:
+    with _ledger(tmp_path, genesis=False) as ledger, pytest.raises(AgentgovernError) as err:
+        rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r")
+    assert err.value.reason == "store_unreadable"
+    assert not (store / "rejects").exists()
+
+
+def test_entries_are_listed_oldest_first_and_unknown_ids_are_not_found(store: Path, tmp_path: Path) -> None:
+    clock = FakeClock(START)
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, TimeGuard(clock))
+        first = rs.put(ledger, b"a", source="s", reason="r")
+        clock.advance(1)
+        second = rs.put(ledger, b"b", source="s", reason="r")
+    assert [e.id for e in rs.entries()] == [first.id, second.id]
+    assert rs.get(first.id) == first
+    for bad in ("../../etc/passwd", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "", "x" * 40):
+        with pytest.raises(AgentgovernError) as err:
+            rs.get(bad)
+        assert err.value.reason == "reject_not_found"
+
+
+def test_a_store_without_rejects_lists_nothing(store: Path) -> None:
+    assert rejects.RejectsStore(store, _guard()).entries() == []
+
+
+def test_corrupt_metadata_fails_closed(store: Path, tmp_path: Path) -> None:
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, b"a", source="s", reason="r")
+    (store / "rejects" / f"{entry.id}.json").write_text("{not json")
+    with pytest.raises(AgentgovernError) as err:
+        rs.entries()
+    assert err.value.reason == "store_unreadable"
+
+
+def test_the_count_bound_evicts_the_oldest_and_says_so(store: Path, tmp_path: Path) -> None:
+    clock = FakeClock(START)
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, TimeGuard(clock), max_entries=2)
+        ids = []
+        for i in range(3):
+            clock.advance(1)
+            ids.append(rs.put(ledger, f"x{i}".encode(), source="s", reason="r").id)
+    entries = {e.id: e for e in rs.entries()}
+    assert entries[ids[0]].dropped
+    assert not (store / "rejects" / f"{ids[0]}.bin").exists()
+    assert not entries[ids[1]].dropped
+    assert not entries[ids[2]].dropped
+    marker = [r["payload"] for r in _records(sink) if r["type"] == "agentgovern.store-access.v1"]
+    assert marker == [{"reject_id": ids[0], "action": "evicted"}]
+    assert verify_chain(sink.lines).intact
+
+
+def test_the_byte_bound_evicts_until_the_new_entry_fits(store: Path, tmp_path: Path) -> None:
+    clock = FakeClock(START)
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, TimeGuard(clock), max_bytes=10)
+        a = rs.put(ledger, b"1234", source="s", reason="r")
+        clock.advance(1)
+        b = rs.put(ledger, b"1234", source="s", reason="r")
+        clock.advance(1)
+        c = rs.put(ledger, b"123456", source="s", reason="r")
+    by_id = {e.id: e for e in rs.entries()}
+    assert by_id[a.id].dropped
+    assert not by_id[c.id].dropped
+    assert sum(e.size for e in by_id.values() if not e.dropped) <= 10
+    assert b.id in by_id
+
+
+def test_an_input_over_the_byte_cap_keeps_only_its_stub(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard(), max_bytes=8)
+        entry = rs.put(ledger, b"0123456789", source="s", reason="r")
+        assert entry.dropped
+        assert not (store / "rejects" / f"{entry.id}.bin").exists()
+        assert _records(sink)[-1]["type"] == "agentgovern.hook-error.v1"
+        with pytest.raises(AgentgovernError) as err:
+            rs.read_raw(ledger, entry.id)
+    assert err.value.reason == "reject_not_found"
+
+
+def test_the_preview_is_redacted_and_bounded(store: Path, tmp_path: Path) -> None:
+    secret = CANARIES[0].text
+    marker = CANARIES[0].marker
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, (secret + "z" * 5000).encode(), source="s", reason="r")
+    text = rs.preview(entry.id)
+    assert marker not in text
+    assert len(text) <= rejects.PREVIEW_CHARS + 64
+
+
+def test_a_raw_read_is_chained_and_returns_the_bytes(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, BAD, source="s", reason="r")
+        assert rs.read_raw(ledger, entry.id) == BAD
+    last = _records(sink)[-1]
+    assert last["type"] == "agentgovern.store-access.v1"
+    assert last["payload"] == {"reject_id": entry.id, "action": "raw-inspect"}
+
+
+def test_a_raw_read_of_an_unknown_id_records_nothing(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        before = len(sink.lines)
+        with pytest.raises(AgentgovernError):
+            rejects.RejectsStore(store, _guard()).read_raw(ledger, "0" * 26)
+        assert len(sink.lines) == before
+
+
+def test_requeue_is_idempotent(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, BAD, source="s", reason="r")
+        first = rs.requeue(ledger, entry.id)
+        count = len(sink.lines)
+        second = rs.requeue(ledger, entry.id)
+        third = rs.requeue(ledger, entry.id)
+    assert first == rejects.Requeued(seq=count - 1, already=False)
+    assert second == rejects.Requeued(seq=first.seq, already=True) == third
+    assert len(sink.lines) == count
+    assert rs.get(entry.id).requeued_seq == first.seq
+    assert _mode(store / "rejects" / f"{entry.id}.json") == 0o600
+
+
+def test_requeue_uses_the_intake_hook_when_given(store: Path, tmp_path: Path) -> None:
+    seen: list[bytes] = []
+
+    def intake(data: bytes) -> int:
+        seen.append(data)
+        return 42
+
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, BAD, source="s", reason="r")
+        out = rs.requeue(ledger, entry.id, resubmit=intake)
+        again = rs.requeue(ledger, entry.id, resubmit=intake)
+    assert out == rejects.Requeued(seq=42, already=False)
+    assert again == rejects.Requeued(seq=42, already=True)
+    assert seen == [BAD]
+
+
+def test_requeue_of_a_dropped_entry_is_refused(store: Path, tmp_path: Path) -> None:
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard(), max_bytes=1)
+        entry = rs.put(ledger, b"abc", source="s", reason="r")
+        with pytest.raises(AgentgovernError) as err:
+            rs.requeue(ledger, entry.id)
+    assert err.value.reason == "reject_not_found"
+
+
+def test_clear_removes_files_and_chains_one_record_per_entry(store: Path, tmp_path: Path) -> None:
+    sink = MemorySink()
+    with _ledger(tmp_path, sink) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        ids = [rs.put(ledger, f"b{i}".encode(), source="s", reason="r").id for i in range(3)]
+        cleared = rs.clear(ledger, reason="tidy up")
+        assert rs.clear(ledger, reason="again") == []
+    assert [e.id for e in cleared] == sorted(ids)
+    assert list((store / "rejects").iterdir()) == []
+    tail = [r["payload"] for r in _records(sink)[-3:]]
+    assert tail == [{"reject_id": i, "action": "clear: tidy up"} for i in sorted(ids)]
+    assert verify_chain(sink.lines).intact
+
+
+def test_nothing_under_rejects_is_exportable(store: Path, tmp_path: Path) -> None:
+    with _ledger(tmp_path) as ledger:
+        entry = rejects.RejectsStore(store, _guard()).put(ledger, BAD, source="s", reason="r")
+    assert not rejects.is_exportable(store, store / "rejects")
+    assert not rejects.is_exportable(store, store / "rejects" / f"{entry.id}.bin")
+    assert not rejects.is_exportable(store, store / "rejects" / ".." / "rejects" / "x")
+    assert rejects.is_exportable(store, store / "ledger" / "seg-00000001.jsonl")
+
+
+def test_only_the_rejects_module_names_the_rejects_directory() -> None:
+    root = Path(rejects.__file__).resolve().parents[1]
+    allowed = {"rejects.py", "layout.py", "cli.py"}
+    offenders = [
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if p.name not in allowed and re.search(r"""["']rejects["']""", p.read_text())
+    ]
+    assert offenders == []
