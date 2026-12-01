@@ -108,6 +108,16 @@ class Approval(_Section):
 class Ledger(_Section):
     checkpoint_every: PosInt = 1000
     durability: Literal["per-record"] = "per-record"
+    #: Sink name in the sink registry (design/ledger.md §5.6); ``jsonl`` is the default store.
+    sink: str = "jsonl"
+    #: Segment rotation after this many checkpoints (Q6).
+    segment_checkpoints: PosInt = 10
+    #: A silence longer than this, with a stale lock, is a recording gap (Q7).
+    gap_threshold_seconds: PosInt = 5
+    #: Full chain verify every this many records, as well as at start (Q13).
+    full_verify_every: PosInt = 100_000
+    #: How long an idempotent intake key is remembered (Q15).
+    dedup_window_seconds: PosInt = 86_400
 
 
 class Retention(_Section):
