@@ -74,6 +74,7 @@ class WriterLock:
         self._clock = clock
         self._fd: int | None = None
         self._started_at = ""
+        self._previous_raw = b""
         self.stale = False
         self.previous: LockOwner | None = None
 
@@ -97,6 +98,7 @@ class WriterLock:
             os.close(fd)
             raise _locked(owner) from None
         self._fd = fd
+        self._previous_raw = os.pread(fd, 4096, 0)
         self.previous = _read_owner(self.path)
         self.stale = (
             self.previous is not None and self.previous.state == RUNNING and not _pid_alive(self.previous.pid)
@@ -109,6 +111,18 @@ class WriterLock:
         if self._fd is None:
             return
         self._write(STOPPED)
+        fcntl.flock(self._fd, fcntl.LOCK_UN)
+        os.close(self._fd)
+        self._fd = None
+
+    def abandon(self) -> None:
+        """Drop the lock and put back what the previous owner left: a start that failed after recovery
+        is not a clean stop, so the next start must still see the stale lock (design §7.1)."""
+        if self._fd is None:
+            return
+        os.ftruncate(self._fd, 0)
+        os.pwrite(self._fd, self._previous_raw, 0)
+        os.fsync(self._fd)
         fcntl.flock(self._fd, fcntl.LOCK_UN)
         os.close(self._fd)
         self._fd = None

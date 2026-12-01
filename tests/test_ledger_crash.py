@@ -89,7 +89,7 @@ def test_kill_9_mid_write_verifies_to_the_last_complete_record(tmp_path: Path, k
         assert ledger.recovery.saved_to is not None
         assert ledger.recovery.saved_to.read_bytes() == fragment
         env = ledger.append(TYPE, {"after": "crash"})
-        assert env.seq == complete + 1
+        assert env.seq == complete + 2  # a torn tail is always a recording gap (1.7): seq complete + 1
     final = (tmp_path / name).read_bytes()
     assert final.endswith(b"\n")
     assert verify_chain(final.splitlines()).intact
@@ -108,9 +108,9 @@ def test_a_cut_at_every_byte_of_the_last_line_recovers(tmp_path: Path) -> None:
         path.write_bytes(prefix + last_line[:cut])
         with _reopen(tmp_path) as ledger:
             assert ledger.tip is not None
-            assert ledger.tip.seq == 1
+            assert ledger.tip.seq == (2 if cut > 0 else 1)  # a torn tail is followed by a gap record (1.7)
             assert (ledger.health.state == "degraded") == (cut > 0)
-            assert ledger.append(TYPE, {"i": 2}).seq == 2
+            assert ledger.append(TYPE, {"i": 2}).seq == (3 if cut > 0 else 2)
         assert verify_chain(path.read_bytes().splitlines()).intact
 
 

@@ -302,7 +302,8 @@ def test_torn_prefix_of_a_multi_record_transaction_aborts(tmp_path: Path) -> Non
     with open_ledger(ledger_dir, "jsonl") as ledger:
         assert ledger.recovery.torn_bytes > 0
         recover_transactions(ledger, participant)
-        assert [json.loads(x)["type"] for x in ledger.sink.read()][-1] == OTHER
+        types = [json.loads(x)["type"] for x in ledger.sink.read()]
+        assert types[-2:] == [OTHER, "agentgovern.recording-gap.v1"]  # the torn tail is a gap (1.7)
     assert participant.states() == {"m": "aborted"}
 
 
