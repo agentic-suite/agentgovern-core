@@ -1,4 +1,4 @@
-.PHONY: setup lint typecheck test cov generate
+.PHONY: setup lint typecheck test cov generate check-schemas
 
 PYTHON ?= 3.11
 
@@ -25,3 +25,8 @@ generate:
 .PHONY: check
 check:
 	uv run python scripts/check_one_of_each.py
+
+# Schema stewardship (1.17, RE-35): shipped schemas are immutable; a change is a new .vN file plus a
+# changelog entry. BASE defaults to the integration branch, then main.
+check-schemas:
+	uv run python scripts/check_schema_changes.py $(if $(BASE),--base $(BASE),)

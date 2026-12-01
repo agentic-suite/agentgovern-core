@@ -44,6 +44,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run mypy
       - run: uv run mypy scripts/check_one_of_each.py
+      - run: uv run mypy scripts/check_schema_changes.py
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.os }})
@@ -95,6 +96,30 @@ jobs:
             echo "$untracked"
             exit 1
           fi
+
+  schema-stewardship:
+    # A shipped schema is immutable: a change is a new .vN file plus a changelog entry (1.17, RE-35).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check schema changes against the base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            base="origin/$BASE_REF"
+          elif [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            base="origin/main"
+          else
+            base="$PUSH_BEFORE"
+          fi
+          python3 scripts/check_schema_changes.py --base "$base"
 
   dco:
     runs-on: ubuntu-latest
