@@ -23,11 +23,11 @@ from agentgovern.record.ledger.envelope import (
     GENESIS_TYPE,
     PURGED_TYPE,
     REQUIRED_FIELDS,
-    SUPPORTED_FORMATS,
     TOMBSTONED_TYPE,
     TS_RE,
     hash_of_record,
 )
+from agentgovern.record.ledger.format import is_supported, unsupported_text
 
 #: Break kinds (design §13.2) and the registered reason code each one reports under.
 BREAK_REASONS: dict[str, str] = {
@@ -228,8 +228,8 @@ class _Scan:
             self.break_(seq, "genesis_invalid", 'genesis payload must be exactly {"format": N}')
         elif not _is_int(payload["format"]):
             self.break_(seq, "genesis_invalid", "genesis format is not an integer")
-        elif payload["format"] not in SUPPORTED_FORMATS:
-            self.break_(seq, "store_format_unsupported", f"store format {payload['format']} is not supported")
+        elif not is_supported(payload["format"]):
+            self.break_(seq, "store_format_unsupported", unsupported_text(payload["format"]))
 
     def _collect(self, rec: Mapping[str, Any], seq: int) -> None:
         res = self.result
