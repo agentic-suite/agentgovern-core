@@ -14,7 +14,6 @@ from agentgovern.clock import FakeClock
 from agentgovern.errors import AgentgovernError
 from agentgovern.layout import ensure_dir, ensure_store
 from agentgovern.record.events import registry
-from agentgovern.record.ledger.envelope import GENESIS_TYPE
 from agentgovern.record.ledger.writer import Ledger
 from agentgovern.record.sign import PurposeError, create_signer, sign_subject
 from agentgovern.record.sign.checkpoints import ledger_checkpoint_signer
@@ -68,7 +67,6 @@ def rotate_n(store: Path, times: int) -> tuple[Any, list[dict[str, Any]], FakeCl
     first = create_signer(store, "ledger", clock)
     payloads: list[dict[str, Any]] = []
     with ledger_of(store) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         for _ in range(times):
             clock.advance(60)
             payloads.append(dict(rotate_key(store, ledger, clock).payload))
@@ -95,7 +93,6 @@ def test_rotation_appends_one_key_rotated_record_with_the_design_fields(store: P
     old = create_signer(store, "ledger", clock)
     clock.advance(60)
     with ledger_of(store) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         rot = rotate_key(store, ledger, clock)
         assert ledger.tip is not None
         assert ledger.tip.seq == 1
@@ -123,7 +120,6 @@ def test_both_keys_are_published_and_nothing_old_is_deleted(store: Path) -> None
     before = pem.read_bytes()
     clock.advance(60)
     with ledger_of(store) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         rot = rotate_key(store, ledger, clock)
     assert pem.read_bytes() == before
     assert {r.key_id for r in list_keys(store, "ledger")} == {old.key_id, rot.new_signer.key_id}
@@ -146,14 +142,12 @@ def test_the_old_key_is_named_explicitly_when_there_are_several(store: Path) -> 
     create_signer(store, "ledger", clock)
     clock.advance(1)
     with ledger_of(store) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         rot = rotate_key(store, ledger, clock, old_key_id=first.key_id)
     assert rot.payload["old_key_id"] == first.key_id
 
 
 def test_rotation_with_no_key_to_rotate_fails_closed(store: Path) -> None:
     with ledger_of(store) as ledger:
-        ledger.append(GENESIS_TYPE, {"format": 1})
         with pytest.raises(AgentgovernError) as err:
             rotate_key(store, ledger, FakeClock(START))
         assert err.value.reason == "signing_key_missing"
