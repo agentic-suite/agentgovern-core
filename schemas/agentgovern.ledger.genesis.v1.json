@@ -1,0 +1,22 @@
+{
+  "$id": "agentgovern.ledger.genesis.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Record 0: the store format version. The payload is exactly ``{\"format\": N}``.",
+  "properties": {
+    "format": {
+      "minimum": 1,
+      "title": "Format",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "format"
+  ],
+  "title": "LedgerGenesis",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

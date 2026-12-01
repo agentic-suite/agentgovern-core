@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "EnforcedBy": {
+      "enum": [
+        "hook",
+        "proxy",
+        "credentials",
+        "stop",
+        "none",
+        "unknown"
+      ],
+      "title": "EnforcedBy",
+      "type": "string"
+    },
+    "RecordPhase": {
+      "enum": [
+        "pre",
+        "post",
+        "unknown"
+      ],
+      "title": "RecordPhase",
+      "type": "string"
+    }
+  },
+  "$id": "agentgovern.decision.evaluated.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A Decision was reached for an action. Carries phase and enforcer (RE-13a).",
+  "properties": {
+    "enforced_by": {
+      "$ref": "#/$defs/EnforcedBy",
+      "default": "unknown"
+    },
+    "record_phase": {
+      "$ref": "#/$defs/RecordPhase",
+      "default": "unknown"
+    }
+  },
+  "title": "DecisionEvaluated",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

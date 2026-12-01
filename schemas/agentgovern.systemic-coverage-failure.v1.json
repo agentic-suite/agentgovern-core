@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.systemic-coverage-failure.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A coverage failure affecting the whole system.",
+  "properties": {},
+  "title": "SystemicCoverageFailure",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

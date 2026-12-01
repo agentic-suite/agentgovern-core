@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.grant.used.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A standing grant was used.",
+  "properties": {},
+  "title": "GrantUsed",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

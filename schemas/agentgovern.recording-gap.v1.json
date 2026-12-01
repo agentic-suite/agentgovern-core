@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "TornTail": {
+      "additionalProperties": true,
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "digest"
+      ],
+      "title": "TornTail",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.recording-gap.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A span in which nothing was recorded (an unclean stop). One per outage.",
+  "properties": {
+    "cause": {
+      "title": "Cause",
+      "type": "string"
+    },
+    "from": {
+      "title": "From",
+      "type": "string"
+    },
+    "last_seq": {
+      "minimum": 0,
+      "title": "Last Seq",
+      "type": "integer"
+    },
+    "previous_pid": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Previous Pid"
+    },
+    "to": {
+      "title": "To",
+      "type": "string"
+    },
+    "torn_tail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TornTail"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "last_seq",
+    "cause"
+  ],
+  "title": "RecordingGap",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

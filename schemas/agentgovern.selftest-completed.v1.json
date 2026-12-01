@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.selftest-completed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A self-test finished.",
+  "properties": {},
+  "title": "SelftestCompleted",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

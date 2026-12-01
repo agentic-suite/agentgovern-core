@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.halted.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A run, agent or the whole system was halted.",
+  "properties": {},
+  "title": "Halted",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

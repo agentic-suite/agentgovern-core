@@ -1,0 +1,34 @@
+{
+  "$id": "agentgovern.retention-changed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A retention setting changed.",
+  "properties": {
+    "key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Key"
+    },
+    "new": {
+      "default": null,
+      "title": "New"
+    },
+    "old": {
+      "default": null,
+      "title": "Old"
+    }
+  },
+  "title": "RetentionChanged",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

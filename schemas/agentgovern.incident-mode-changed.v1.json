@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.incident-mode-changed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Incident mode was entered or left.",
+  "properties": {},
+  "title": "IncidentModeChanged",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "$id": "agentgovern.hook-error.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Undecodable input was saved to the rejects store; the bytes are not in the ledger.",
+  "properties": {
+    "digest": {
+      "title": "Digest",
+      "type": "string"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "reject_id": {
+      "title": "Reject Id",
+      "type": "string"
+    },
+    "size": {
+      "minimum": 0,
+      "title": "Size",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "reject_id",
+    "size",
+    "digest",
+    "reason"
+  ],
+  "title": "HookError",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "$id": "agentgovern.approval.expired.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "An approval timed out; timeout means deny (I6).",
+  "properties": {},
+  "title": "ApprovalExpired",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}
