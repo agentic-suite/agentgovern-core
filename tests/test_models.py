@@ -241,6 +241,7 @@ def test_committed_schemas_equal_generated() -> None:
         "schemas/agentgovern.context.v1.json",
         "schemas/agentgovern.action.v1.json",
         "schemas/agentgovern.decision.v1.json",
+        "schemas/agentgovern.agent.v1.json",
     }
     for rel, text in generated.items():
         assert (ROOT / rel).read_text(encoding="utf-8") == text, f"{rel} is stale: run make generate"

@@ -1,0 +1,80 @@
+{
+  "$id": "agentgovern.agent.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "One registry entry, PRD 14 \u00a71a. ``runs`` and ``credential_sessions`` stay empty in 0.1.0.",
+  "properties": {
+    "agent_class": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Agent Class"
+    },
+    "agent_id": {
+      "pattern": "^[a-zA-Z0-9_.:-]{1,128}$",
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "credential_sessions": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Credential Sessions",
+      "type": "array"
+    },
+    "first_seen": {
+      "format": "date-time",
+      "title": "First Seen",
+      "type": "string"
+    },
+    "identity": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Identity"
+    },
+    "last_seen": {
+      "format": "date-time",
+      "title": "Last Seen",
+      "type": "string"
+    },
+    "runs": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Runs",
+      "type": "array"
+    },
+    "status": {
+      "default": "probation",
+      "enum": [
+        "probation",
+        "classified",
+        "retired"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agent_id",
+    "first_seen",
+    "last_seen"
+  ],
+  "title": "AgentEntry",
+  "type": "object"
+}

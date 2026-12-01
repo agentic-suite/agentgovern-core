@@ -1,0 +1,285 @@
+"""Agent registry and session model (``agentgovern.agent.v1``, design/base.md §5, WBS 0.8).
+
+Agent ids (D-59): an explicit name always wins; otherwise
+``"<harness>:" + sha256(canonical_bytes([harness, realpath(project), realpath(executable)]))[:16]``.
+Since agent ids persist in every ledger, this encoding is tier 0 once 0.1.0 ships.
+
+The registry is SQLite (stdlib, WAL) at ``<store>/registry/registry.db``, mode 0600. Store
+internals are tier 3: only this module reads or writes the file. ``AgentRegistry.get_or_create``
+is the only creation path, so two intake paths that see one agent produce one entry.
+
+Session model (IN-9a): there is one session type, the :class:`~agentgovern.context.RunContext`.
+Approvals, credential sessions and stops take ``session_id`` and ``run_id`` from the RunContext
+and from nowhere else; :func:`new_run_context` is how a RunContext is made.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import re
+import shlex
+import sqlite3
+import stat
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field, field_validator
+
+from agentgovern._model import Model
+from agentgovern.canonical import canonical_bytes, digest
+from agentgovern.clock import Clock, SystemClock
+from agentgovern.context import Harness, HarnessName, RandomSource, RunContext, new_ulid
+from agentgovern.errors import AgentgovernError
+from agentgovern.layout import FILE_MODE, ensure_dir, ensure_store, store_subpath
+
+__all__ = [
+    "AgentEntry",
+    "AgentRegistry",
+    "agent_id_for",
+    "derive_agent_id",
+    "new_run_context",
+]
+
+AGENT_ID_PATTERN = r"^[a-zA-Z0-9_.:-]{1,128}$"
+_AGENT_ID = re.compile(AGENT_ID_PATTERN, re.ASCII)
+_CLASS = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$", re.ASCII)
+
+AgentStatus = Literal["probation", "classified", "retired"]
+
+
+def _invalid(what: str) -> AgentgovernError:
+    return AgentgovernError(
+        "identifier_invalid",
+        what=what,
+        now="Nothing was changed",
+        next_step="Use 1 to 128 characters from letters, digits and _ . : -",
+    )
+
+
+def derive_agent_id(harness: str, project: str | os.PathLike[str], executable: str | os.PathLike[str]) -> str:
+    """Deterministic agent id (D-59). Paths are resolved with ``realpath`` first."""
+    payload = [harness, os.path.realpath(project), os.path.realpath(executable)]
+    return f"{harness}:{hashlib.sha256(canonical_bytes(payload)).hexdigest()[:16]}"
+
+
+def agent_id_for(
+    explicit_name: str | None,
+    harness: str,
+    project: str | os.PathLike[str],
+    executable: str | os.PathLike[str],
+) -> str:
+    """An explicit name wins (validated); otherwise the derived id."""
+    if explicit_name is None:
+        return derive_agent_id(harness, project, executable)
+    if not _AGENT_ID.fullmatch(explicit_name):
+        raise _invalid("The agent name is not a valid identifier")
+    return explicit_name
+
+
+class AgentEntry(Model):
+    """One registry entry, PRD 14 §1a. ``runs`` and ``credential_sessions`` stay empty in 0.1.0."""
+
+    SCHEMA_ID = "agentgovern.agent.v1"
+
+    agent_id: str = Field(pattern=AGENT_ID_PATTERN)
+    agent_class: str | None = None
+    status: AgentStatus = "probation"
+    first_seen: datetime
+    last_seen: datetime
+    runs: list[dict[str, Any]] = Field(default_factory=list)
+    credential_sessions: list[dict[str, Any]] = Field(default_factory=list)
+    #: Under ``metadata-only`` only a ``sha256:`` digest of the identity reference is kept.
+    identity: str | None = None
+
+    @field_validator("first_seen", "last_seen")
+    @classmethod
+    def _aware_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("an aware datetime is required")
+        return value.astimezone(UTC)
+
+    @classmethod
+    def with_identity(cls, agent_id: str, now: datetime, identity: Any) -> AgentEntry:  # noqa: ANN401
+        """Build an entry whose identity reference is stored as a digest only."""
+        return cls(agent_id=agent_id, first_seen=now, last_seen=now, identity=digest(identity))
+
+
+_SCHEMA = "CREATE TABLE IF NOT EXISTS agents (agent_id TEXT PRIMARY KEY, doc TEXT NOT NULL) WITHOUT ROWID"
+
+
+def _create_db_file(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
+    except FileExistsError:
+        return
+    except OSError as exc:
+        raise _unwritable(path, exc.strerror or "create failed") from exc
+    try:
+        os.fchmod(fd, FILE_MODE)
+    finally:
+        os.close(fd)
+
+
+def _unwritable(path: Path, why: str) -> AgentgovernError:
+    return AgentgovernError(
+        "store_unwritable",
+        what=f"The registry at {path} cannot be used ({why})",
+        now="Nothing was changed",
+        next_step="Check the store with `agentgovern doctor`",
+    )
+
+
+class AgentRegistry:
+    """SQLite-backed agent registry. Each call opens its own connection, so it is thread safe."""
+
+    def __init__(self, store_path: Path, clock: Clock | None = None) -> None:
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        ensure_store(store_path)
+        ensure_dir(store_path, "registry")
+        self._path = store_subpath(store_path, "registry") / "registry.db"
+        _create_db_file(self._path)
+        mode = stat.S_IMODE(self._path.stat().st_mode)
+        if mode != FILE_MODE:
+            raise AgentgovernError(
+                "store_mode_loose",
+                what=f"{self._path} has mode {mode:o}, not {FILE_MODE:o}",
+                now="The registry was not opened and nothing was changed",
+                next_step=f"Run chmod {FILE_MODE:o} {shlex.quote(str(self._path))} and try again",
+            )
+        self._init_db()
+
+    def _init_db(self) -> None:
+        try:
+            con = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+            try:
+                con.execute("PRAGMA journal_mode=WAL").fetchone()  # persistent, cannot run in a tx
+                con.execute(_SCHEMA)
+            finally:
+                con.close()
+        except sqlite3.Error as exc:
+            raise _unwritable(self._path, exc.__class__.__name__) from exc
+
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                yield con
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+            con.execute("COMMIT")
+        except sqlite3.Error as exc:
+            raise _unwritable(self._path, exc.__class__.__name__) from exc
+        finally:
+            if con is not None:
+                con.close()
+
+    def _decode(self, text: str) -> AgentEntry:
+        try:
+            entry = AgentEntry.model_validate_json(text)
+        except ValueError as exc:
+            raise _unwritable(self._path, "a stored entry is not valid") from exc
+        assert isinstance(entry, AgentEntry)  # noqa: S101 - narrows model_validate's Any
+        return entry
+
+    @staticmethod
+    def _store(con: sqlite3.Connection, entry: AgentEntry) -> None:
+        con.execute(
+            "INSERT OR REPLACE INTO agents (agent_id, doc) VALUES (?, ?)",
+            (entry.agent_id, entry.model_dump_json()),
+        )
+
+    def _require(self, con: sqlite3.Connection, agent_id: str) -> AgentEntry:
+        row = con.execute("SELECT doc FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        if row is None:
+            raise _invalid(f"No agent named {agent_id!r} is registered")
+        return self._decode(row[0])
+
+    def get_or_create(self, agent_id: str, *, harness: str, now: datetime | None = None) -> AgentEntry:
+        """The only creation path. Creates a probation entry or moves ``last_seen`` forward."""
+        if not _AGENT_ID.fullmatch(agent_id):
+            raise _invalid("The agent id is not a valid identifier")
+        HarnessName(harness)  # unknown harness names fail here, before anything is written
+        seen = (now if now is not None else self._clock.now()).astimezone(UTC)
+        with self._tx() as con:
+            fresh = AgentEntry(agent_id=agent_id, first_seen=seen, last_seen=seen)
+            cur = con.execute(
+                "INSERT OR IGNORE INTO agents (agent_id, doc) VALUES (?, ?)",
+                (agent_id, fresh.model_dump_json()),
+            )
+            if cur.rowcount == 1:
+                return fresh
+            current = self._require(con, agent_id)
+            if seen <= current.last_seen:  # last_seen never moves backward
+                return current
+            updated = current.model_copy(update={"last_seen": seen})
+            self._store(con, updated)
+            return updated
+
+    def get(self, agent_id: str) -> AgentEntry | None:
+        with self._tx() as con:
+            row = con.execute("SELECT doc FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        return None if row is None else self._decode(row[0])
+
+    def list(self) -> list[AgentEntry]:
+        with self._tx() as con:
+            rows = con.execute("SELECT doc FROM agents ORDER BY agent_id").fetchall()
+        return [self._decode(r[0]) for r in rows]
+
+    def set_class(self, agent_id: str, agent_class: str) -> AgentEntry:
+        """A human sets the class; a probation agent becomes ``classified``."""
+        if not _CLASS.fullmatch(agent_class):
+            raise _invalid("The agent class is not a valid identifier")
+        with self._tx() as con:
+            current = self._require(con, agent_id)
+            status = current.status if current.status == "retired" else "classified"
+            updated = current.model_copy(update={"agent_class": agent_class, "status": status})
+            self._store(con, updated)
+        return updated
+
+    def retire(self, agent_id: str) -> AgentEntry:
+        with self._tx() as con:
+            updated = self._require(con, agent_id).model_copy(update={"status": "retired"})
+            self._store(con, updated)
+        return updated
+
+
+def new_run_context(  # noqa: PLR0913 - one keyword per RunContext input
+    *,
+    agent_id: str,
+    harness: str,
+    project: str,
+    harness_version: str | None = None,
+    session_id: str | None = None,
+    parent_run_id: str | None = None,
+    labels: dict[str, str] | None = None,
+    traceparent: str | None = None,
+    now_ms: int | None = None,
+    rng: RandomSource | None = None,
+) -> RunContext:
+    """Build the one session record. ``run_id`` is a new ULID (D-37).
+
+    ``session_id`` is the harness's own id when given (never rewritten), else a generated ULID.
+    ``parent_run_id`` links a subagent run to its parent. ``now_ms`` and ``rng`` make ids
+    reproducible; by default the system clock and the OS CSPRNG are used.
+    """
+    if now_ms is None:
+        now_ms = int(SystemClock().now().timestamp() * 1000)
+    run_id = new_ulid(now_ms, rng)
+    return RunContext(
+        run_id=run_id,
+        session_id=session_id if session_id is not None else new_ulid(now_ms, rng),
+        agent_id=agent_id,
+        parent_run_id=parent_run_id,
+        harness=Harness(name=HarnessName(harness), version=harness_version),
+        project=project,
+        labels=labels if labels is not None else {},
+        traceparent=traceparent,
+    )

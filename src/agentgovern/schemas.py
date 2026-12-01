@@ -9,8 +9,9 @@ from agentgovern._model import Model
 from agentgovern.action import Action
 from agentgovern.context import RunContext
 from agentgovern.decision import Decision
+from agentgovern.registry import AgentEntry
 
-_MODELS: tuple[type[Model], ...] = (RunContext, Action, Decision)
+_MODELS: tuple[type[Model], ...] = (RunContext, Action, Decision, AgentEntry)
 
 
 def generated_schemas() -> dict[str, str]:
