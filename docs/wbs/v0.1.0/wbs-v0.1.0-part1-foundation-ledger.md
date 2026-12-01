@@ -98,7 +98,7 @@
 - [ ] Every signing result in PRD 20 §4 is produced by a fixture; self-attested never reads as attribution
 - [ ] Every event type in RE-31/RE-32 is registered with a schema and changelog
 
-**Docs (1.D, planned):** `docs/design/ledger.md` · `docs/reference/ledger-format.md` · `docs/reference/verify.md` · `docs/reference/keys-and-trust.md` · `docs/reference/events.md` · `schemas/`
+**Docs (1.D, planned):** [`docs/design/ledger.md`](../../design/ledger.md) · `docs/reference/ledger-format.md` · `docs/reference/verify.md` · `docs/reference/keys-and-trust.md` · `docs/reference/events.md` · `schemas/`
 
 ---
 
