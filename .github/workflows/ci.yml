@@ -11,8 +11,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Only a newer push to the same pull request cancels the old run; a push to main never does.
+  # A pull request has one group, so a newer push to it cancels the old run. Every push to a branch
+  # gets its own group (the SHA): the schema-stewardship and DCO jobs check only that push's range,
+  # and GitHub drops a pending run from a shared group even with cancel-in-progress off.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
