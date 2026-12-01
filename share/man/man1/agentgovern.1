@@ -254,15 +254,15 @@ Check that no content leaked under the privacy mode.
 Redact stdin to stdout.
 .TP
 .B rejects list [\-\-plain] [\-\-no\-color] [\-\-json]
-Rejected input: list.
+List rejected input.
 .TP
 .B rejects inspect [\-\-plain] [\-\-no\-color] [\-\-json]
-Rejected input: inspect.
+Show one rejected input (redacted).
 .TP
-.B rejects requeue [\-\-plain] [\-\-no\-color] [\-\-dry\-run]
-Requeue rejected input.
+.B rejects requeue [\-\-plain] [\-\-no\-color] [\-\-json] [\-\-dry\-run]
+Requeue rejected input (once; repeats return the same seq).
 .TP
-.B rejects clear [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
+.B rejects clear [\-\-plain] [\-\-no\-color] [\-\-json] [\-\-dry\-run] [\-\-yes]
 Clear rejected input.
 .TP
 .B purge [\-\-plain] [\-\-no\-color] [\-\-dry\-run] [\-\-yes]
