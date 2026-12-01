@@ -3,12 +3,13 @@
 One ``Ledger`` per store holds the writer lock for its whole life. ``append`` is the only way a record
 reaches a sink: redact (I9), digest, seal against the in-memory tip, check the size ceiling, then write
 with the configured durability. Transactions live in ``transaction.py`` (1.4; ``Ledger.transaction``
-only starts one) and gap records in ``recovery.py`` (1.7).
+only starts one), gap records and tombstone completion in ``recovery.py`` (1.7, §3.6).
 """
 
 from __future__ import annotations
 
 import errno
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ from agentgovern.record.ledger.envelope import (
     GENESIS_PREV,
     GENESIS_TYPE,
     STORE_FORMAT,
+    TOMBSTONED_TYPE,
     Envelope,
     check_size,
     ts_text,
@@ -152,6 +154,8 @@ class Ledger:
                 )
             if ledger._monitor is not None:  # full verify of the whole ledger, then finish what a crash left
                 ledger._apply(ledger._monitor.start())
+            if recovery.finish_tombstones(sink) and ledger._monitor is not None:  # §3.6, our own replace
+                ledger._monitor.rebaseline()
         except BaseException:
             sink.close()
             lock.release()
@@ -269,6 +273,58 @@ class Ledger:
         if self._monitor is not None:  # record check, checkpoint, rotation, periodic full verify (§8.3)
             self._apply(self._monitor.after_append(built, lines))
         return built
+
+    # ------------------------------------------------------------------ tombstone (design §3.6)
+
+    def tombstone(self, seq: int, reason: str, hold_checked: bool) -> Envelope:
+        """Null the payload of record ``seq`` and say so in the chain; returns the naming event.
+
+        Two steps under the writer lock, in this order (PRD 21 §2 rule 4): append the
+        ``ledger.tombstoned`` event, then replace the stored line with ``payload`` null and
+        ``tombstone = {reason, at, hold_checked}`` (``at`` is the event's ``ts``). A crash between them
+        leaves the event and a live payload; the next :meth:`open` finishes the nulling, and it does the
+        same thing twice. The reverse order could leave a tombstone with no event, which verify reports
+        as an integrity break. Refused with ``tombstone_refused`` (nothing written) for a record that
+        does not exist, the genesis, a record that names others, or one already tombstoned.
+        """
+        if not self._open:
+            raise RuntimeError("the ledger is closed")
+        if self._health.state == "stopped":
+            raise _stopped(self._health)
+        problem = self._why_not_tombstonable(seq)
+        if problem is not None:
+            raise AgentgovernError(
+                "tombstone_refused",
+                what=f"Record {seq} cannot be tombstoned: {problem}.",
+                now="Nothing was written.",
+                next_step="Name a live record that exists, other than the genesis.",
+            )
+        event = self.append(TOMBSTONED_TYPE, {"seq": seq, "reason": reason, "hold_checked": hold_checked})
+        try:
+            recovery.null_target(self.sink, event.to_dict())
+        except OSError as exc:
+            reason_code = "store_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "audit_sink_error"
+            self._health = Health("degraded", reason_code, f"a tombstone was not applied ({exc.strerror})")
+            raise AgentgovernError(
+                reason_code,
+                what=f"The ledger sink could not null record {seq} ({exc.strerror or 'I/O error'}).",
+                now=f"The tombstone event is recorded at seq {event.seq}; the payload is still stored.",
+                next_step="Fix the store and start the writer again; start-up finishes the nulling.",
+            ) from exc
+        if self._monitor is not None:  # our own replace is not an edit behind the writer (§8.4)
+            self._monitor.rebaseline()
+        return event
+
+    def _why_not_tombstonable(self, seq: int) -> str | None:
+        if (
+            isinstance(seq, bool)
+            or not isinstance(seq, int)
+            or self._tip is None
+            or not 0 <= seq <= self._tip.seq
+        ):
+            return f"there is no record {seq}"
+        stored = next(iter(self.sink.read(seq, seq)), None)
+        return recovery.why_not_tombstonable(None if stored is None else json.loads(stored), seq)
 
     # ------------------------------------------------------------------ transactions (1.4)
 
