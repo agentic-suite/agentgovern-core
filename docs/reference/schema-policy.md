@@ -16,7 +16,25 @@
 
 A new version is a new type. Old types stay readable, and a verifier never needs the registry to check a hash. A stored type this build does not know is a warning (`unregistered_type`), never a break, so an old binary still verifies a newer ledger.
 
-The shared records (`context`, `action`, `decision`, `agent`) and the envelope `agentgovern.event.v1` follow the same naming and the same rules. The envelope schema is built from the constants in `envelope.py`, never copied by hand.
+The shared records (`context`, `action`, `decision`, `agent`) and the envelope follow the same naming and the same rules. The envelope schemas are built from the constants in `envelope.py`, never copied by hand.
+
+## The envelope: validate against v2
+
+| Schema | Status |
+|---|---|
+| `agentgovern.event.v2` | current |
+| `agentgovern.event.v1` | superseded; shipped and unchanged. Its `pattern` values use Python anchors (`\A`, `\Z`), which ECMA-262 validators reject |
+
+Both describe the same record. The hash rule, the stored bytes and a record's `type` do not change, and nothing is migrated.
+
+A published `pattern` is an ECMA-262 regex: `^...$`, `[0-9]` rather than `\d`, no Python-only syntax. A test checks every published schema (`tests/test_event_schemas.py`). The writer's own Python regexes are not changed.
+
+## `ctx` and values
+
+| Rule | Detail |
+|---|---|
+| `ctx` | A RunContext object (`agentgovern.context.v1`). `null` only for a type that opted in. Anything else is `event_invalid` and nothing is written |
+| Floats | A float anywhere in `ctx` or a payload, unknown fields included, is `event_invalid` |
 
 ## `$id`
 
@@ -26,7 +44,7 @@ The shared records (`context`, `action`, `decision`, `agent`) and the envelope `
 
 A registered schema never changes.
 
-- The registry refuses to register an existing type again with a different schema or a different `ctx` rule (`SchemaPolicyError`). Registering the same thing again is a no-op.
+- The registry refuses to register an existing type again with a different schema, `ctx` rule, `since` or payload model (`SchemaPolicyError`). Registering the same thing again is a no-op.
 - A correction to recorded data is a new event that points at the `seq` it corrects, never an edit.
 
 ## Shipped means committed at the merge base
@@ -41,8 +59,10 @@ The rule is strict. A schema is **shipped** as soon as its file is committed at 
 
 A schema that is new in your branch is not shipped yet, and you may still change it before the merge.
 
-`scripts/check_schema_changes.py` compares `schemas/*.json` in the tree with the same files at the merge base, byte for byte. It also checks:
+`scripts/check_schema_changes.py` compares `schemas/*.json` and every file under `schemas/vectors/` in the tree with the same files at the merge base, byte for byte (a line-ending change is an edit). New vector files are free. It also checks:
 
+- A schema's `$id` equals its file name without `.json`.
+- `v<N>` differs from `v<N-1>` in more than `$id`.
 - Every schema has a `CHANGELOG.<type>.md` with an entry for its own version.
 - A changelog with no schema fails.
 - `v3` without `v2` is a gap and fails.
@@ -60,8 +80,21 @@ The base it uses:
 | Where | Base |
 |---|---|
 | CI, pull request | `origin/<target branch>` |
-| CI, push | the commit before the push (`origin/main` for a new branch) |
+| CI, push | the commit before the push (`origin/main` for a new branch). Each push has its own concurrency group, so no push run is cancelled or replaced and every pushed range is checked |
 | Local default | the first that exists of `origin/feat-v0.1.0`, `feat-v0.1.0`, `origin/main`, `main` |
+
+## Decision records: the default is the contract
+
+Design §7.3 says every decision record carries `record_phase` and `enforced_by`. The shipped v1 schemas of the decision events give both a default of `unknown` but do not list them under `required`:
+
+`agentgovern.decision.evaluated.v1`, `agentgovern.denied.v1`, `agentgovern.decision-rejected.v1`, `agentgovern.standing-rule-applied.v1`, `agentgovern.approval.decided.v1`, `agentgovern.approval.expired.v1`
+
+| Side | Contract |
+|---|---|
+| Writer | A writer opened with the event registry (the default) stores both fields on every decision record, `unknown` when the producer did not observe them |
+| Reader | A missing field means `unknown`. Never infer another value |
+
+No v2 was published for this. A new version is a new `type` in stored records: six types would be replaced while v1 stays registered and readable, so readers would still need the rule above, and the stored bytes would be no different. A later v2 of any of these events, published for another reason, lists both under `required`.
 
 ## Add a new event type
 
@@ -110,7 +143,7 @@ Two sides, both in the repository.
 | Emitters | Every registered type has a schema that accepts a minimal valid payload built from the schema alone, and rejects a payload that is not an object, lacks a required field, or has a float where an integer is required | `tests/test_schema_conformance.py` |
 | Consumers | Unknown fields are tolerated and kept | `tests/test_schema_conformance.py` |
 | Verifiers | Each ledger vector gives its expected verdict | `schemas/vectors/ledger/`, see [ledger-format.md](ledger-format.md#conformance-vectors) |
-| Stewardship | Edits, removals, gaps and missing changelogs are caught | `tests/test_schema_stewardship.py` |
+| Stewardship | Edits, removals, gaps, wrong `$id`, unchanged new versions and missing changelogs are caught | `tests/test_schema_stewardship.py` |
 
 Payload schemas are open by default: unknown fields are kept. A closed schema must be listed on purpose in the test, with the reason. Today that is only `agentgovern.ledger.genesis.v1`.
 

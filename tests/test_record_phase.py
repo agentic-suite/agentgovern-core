@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from agentgovern.decision import EnforcedBy, RecordPhase
@@ -15,6 +17,8 @@ from agentgovern.record.events.phase import (
 )
 
 pytestmark = pytest.mark.req("RE-13a")
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_denial_without_phase_evidence_is_unknown() -> None:
@@ -63,3 +67,16 @@ def test_no_other_event_declares_decision_fields_without_being_listed() -> None:
         e.type for e in default_registry().entries() if "record_phase" in e.schema.get("properties", {})
     }
     assert declared == set(DECISION_EVENT_TYPES)
+
+
+@pytest.mark.parametrize("event_type", DECISION_EVENT_TYPES)
+def test_the_published_contract_is_a_default_the_writer_stores(event_type: str) -> None:
+    """M1-CR-EVT-25: the shipped v1 schemas do not list the two fields as required (see
+    ``docs/reference/schema-policy.md``): the default is the contract, and the writer stores it
+    (``test_ledger_validation``)."""
+    schema = default_registry().resolve(event_type).schema
+    for name in ("record_phase", "enforced_by"):
+        assert schema["properties"][name]["default"] == "unknown"
+        assert name not in schema.get("required", [])
+    policy = (ROOT / "docs" / "reference" / "schema-policy.md").read_text(encoding="utf-8")
+    assert f"`{event_type}`" in policy
