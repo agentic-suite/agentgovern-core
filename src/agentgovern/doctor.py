@@ -305,11 +305,18 @@ def check_ledger_chain(ctx: DoctorContext) -> Outcome:
     folder = ctx.store.path / "ledger"
     if not folder.is_dir():
         return "ok", "no ledger yet", None
+    for name in (checkpoint.CHECKPOINT_DIR, "torn"):
+        if (folder / name).is_symlink():
+            return (
+                "fail",
+                f"ledger/{name} is a symbolic link, which the writer refuses",
+                f"Replace {_quote(folder / name)} with a real 0700 directory",
+            )
     found = checkpoint.check_directory(folder)
     if found.unreadable:
         return (
             "fail",
-            f"the ledger database cannot be read ({found.unreadable})",
+            f"the ledger cannot be read ({found.unreadable})",
             f"Check the files under {_quote(folder)}; agentgovern never repairs a ledger",
         )
     if found.breaks:

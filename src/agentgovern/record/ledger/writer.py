@@ -9,7 +9,6 @@ only starts one), gap records and tombstone completion in ``recovery.py`` (1.7, 
 from __future__ import annotations
 
 import errno
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,8 +22,10 @@ from agentgovern.errors import AgentgovernError
 from agentgovern.record.events.registry import EventValidationError, Registry
 from agentgovern.record.ledger import checkpoint, recovery
 from agentgovern.record.ledger.envelope import (
+    GAP_TYPE,
     GENESIS_PREV,
     GENESIS_TYPE,
+    PURGED_TYPE,
     STORE_FORMAT,
     TOMBSTONED_TYPE,
     Envelope,
@@ -48,6 +49,12 @@ if TYPE_CHECKING:
 LOCK_NAME = "writer.lock"
 DEFAULT_MAX_RECORD_BYTES = 65536
 DEFAULT_GAP_THRESHOLD_SECONDS = 5
+#: Types the ledger's own code writes (``append_reserved``); a caller's ``append`` refuses them.
+RESERVED_TYPES = frozenset({TOMBSTONED_TYPE, PURGED_TYPE, GAP_TYPE})
+#: ``record/sign/rotation.py`` appends this one through ``append``: only a signed record is accepted.
+KEY_ROTATED_TYPE = "agentgovern.key.rotated.v1"
+#: Sink errors that mean "this write failed": the writer is degraded, not stopped.
+_SINK_FAILURES = frozenset({"store_full", "audit_sink_error"})
 
 HealthState = Literal["recording", "degraded", "stopped"]
 
@@ -171,9 +178,9 @@ class Ledger:
                 ledger._apply(ledger._monitor.start())
             if recovery.finish_tombstones(sink) and ledger._monitor is not None:  # §3.6, our own replace
                 ledger._monitor.rebaseline()
-        except BaseException:
+        except BaseException:  # not a clean stop: the next start must still see a stale lock
             sink.close()
-            lock.release()
+            lock.abandon()
             raise
         ledger._open = True
         ledger._first_appends(lock, gap_threshold_seconds)
@@ -243,24 +250,33 @@ class Ledger:
 
         The batch shares one timestamp. Nothing is written when any record is refused.
         """
-        if not self._open:
-            raise RuntimeError("the ledger is closed")
-        if self._health.state == "stopped":
-            raise _stopped(self._health)
+        self._require_writable()
         if not records:
             return []
         checked: list[NewRecord] = []
         for record in records:
             self._require_registered(record.type)
-            if record.type == GENESIS_TYPE:
-                raise AgentgovernError(
-                    "genesis_reserved",
-                    what="The ledger writes the genesis record itself, once, when it creates the store.",
-                    now="Nothing was written.",
-                    next_step="Append the caller's own event types; never the genesis type.",
-                )
+            _require_not_reserved(record)
             checked.append(self._validated(record))
         return self._commit(checked)
+
+    def append_reserved(self, type: str, payload: Mapping[str, Any]) -> Envelope:
+        """Append one of the ledger's own records (``RESERVED_TYPES``). For ledger internals only.
+
+        Tombstoning, gap recording and purging do their own checks first. The genesis is never written
+        this way.
+        """
+        if type not in RESERVED_TYPES:
+            raise ValueError(f"{type} is not a reserved ledger type")
+        self._require_writable()
+        self._require_registered(type)
+        return self._commit([self._validated(NewRecord(type, payload))])[0]
+
+    def _require_writable(self) -> None:
+        if not self._open:
+            raise RuntimeError("the ledger is closed")
+        if self._health.state == "stopped":
+            raise _stopped(self._health)
 
     def _commit(self, records: Sequence[NewRecord]) -> list[Envelope]:
         """Seal ``records`` against the tip and write them as one batch (the checks are the caller's)."""
@@ -304,10 +320,7 @@ class Ledger:
         as an integrity break. Refused with ``tombstone_refused`` (nothing written) for a record that
         does not exist, the genesis, a record that names others, or one already tombstoned.
         """
-        if not self._open:
-            raise RuntimeError("the ledger is closed")
-        if self._health.state == "stopped":
-            raise _stopped(self._health)
+        self._require_writable()
         problem = self._why_not_tombstonable(seq)
         if problem is not None:
             raise AgentgovernError(
@@ -316,15 +329,19 @@ class Ledger:
                 now="Nothing was written.",
                 next_step="Name a live record that exists, other than the genesis.",
             )
-        event = self.append(TOMBSTONED_TYPE, {"seq": seq, "reason": reason, "hold_checked": hold_checked})
+        event = self.append_reserved(
+            TOMBSTONED_TYPE, {"seq": seq, "reason": reason, "hold_checked": hold_checked}
+        )
         try:
             recovery.null_target(self.sink, event.to_dict())
-        except OSError as exc:
-            reason_code = "store_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "audit_sink_error"
-            self._health = Health("degraded", reason_code, f"a tombstone was not applied ({exc.strerror})")
+        except (OSError, AgentgovernError) as exc:
+            if isinstance(exc, AgentgovernError) and exc.reason not in _SINK_FAILURES:
+                raise
+            reason_code, why = _sink_failure(exc)
+            self._degrade(reason_code, f"a tombstone was not applied ({why})")
             raise AgentgovernError(
                 reason_code,
-                what=f"The ledger sink could not null record {seq} ({exc.strerror or 'I/O error'}).",
+                what=f"The ledger sink could not null record {seq} ({why}).",
                 now=f"The tombstone event is recorded at seq {event.seq}; the payload is still stored.",
                 next_step="Fix the store and start the writer again; start-up finishes the nulling.",
             ) from exc
@@ -341,7 +358,7 @@ class Ledger:
         ):
             return f"there is no record {seq}"
         stored = next(iter(self.sink.read(seq, seq)), None)
-        return recovery.why_not_tombstonable(None if stored is None else json.loads(stored), seq)
+        return recovery.why_not_tombstonable(None if stored is None else recovery.load_record(stored), seq)
 
     # ------------------------------------------------------------------ transactions (1.4)
 
@@ -415,18 +432,67 @@ class Ledger:
             return
         self._health = Health(finding.state, finding.reason, finding.detail)
 
+    def _degrade(self, reason: str, detail: str) -> None:
+        if self._health.state != "stopped":
+            self._health = Health("degraded", reason, detail)
+
     def _write(self, lines: list[bytes]) -> None:
         try:
             self.sink.append(lines, sync=self._sync)
+        except AgentgovernError as exc:  # the built sinks raise these, not OSError
+            if exc.reason in _SINK_FAILURES:
+                reason, why = _sink_failure(exc)
+                self._degrade(reason, f"an append failed ({why})")
+            raise
         except OSError as exc:
-            reason = "store_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "audit_sink_error"
-            self._health = Health("degraded", reason, f"an append failed ({exc.strerror or 'I/O error'})")
+            reason, why = _sink_failure(exc)
+            self._degrade(reason, f"an append failed ({why})")
             raise AgentgovernError(
                 reason,
-                what=f"The ledger sink could not write ({exc.strerror or 'I/O error'}).",
+                what=f"The ledger sink could not write ({why}).",
                 now="The record was not written and the chain did not advance.",
                 next_step="Fix the store (disk space, permissions) and try again.",
             ) from exc
+
+
+def _sink_failure(exc: OSError | AgentgovernError) -> tuple[str, str]:
+    """``(reason code, short cause)`` of a failed sink write, from either kind of exception."""
+    cause = exc.__cause__ if isinstance(exc, AgentgovernError) else exc
+    why = (cause.strerror if isinstance(cause, OSError) else None) or "I/O error"
+    if isinstance(exc, AgentgovernError):
+        return exc.reason, why
+    return ("store_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "audit_sink_error"), why
+
+
+def _require_not_reserved(record: NewRecord) -> None:
+    if record.type == GENESIS_TYPE:
+        raise AgentgovernError(
+            "genesis_reserved",
+            what="The ledger writes the genesis record itself, once, when it creates the store.",
+            now="Nothing was written.",
+            next_step="Append the caller's own event types; never the genesis type.",
+        )
+    forged = record.type == KEY_ROTATED_TYPE and not _is_signed_rotation(record.payload)
+    if record.type in RESERVED_TYPES or forged:
+        raise AgentgovernError(
+            "event_type_reserved",
+            what=f"The ledger writes {record.type} records itself; a caller may not append one.",
+            now="Nothing was written.",
+            next_step="Use the operation that writes it (tombstone, key rotation).",
+        )
+
+
+def _is_signed_rotation(payload: Mapping[str, Any]) -> bool:
+    """A well-formed rotation record that the new key signed (the old key is verify's check)."""
+    from agentgovern.record.sign import rotation  # noqa: PLC0415 - lazy: signing is not needed to record
+    from agentgovern.record.sign.keys import b64u_decode  # noqa: PLC0415
+
+    if rotation._shape_problem(payload) is not None:
+        return False
+    subject = {name: payload[name] for name in rotation._SUBJECT_FIELDS}
+    new_key = b64u_decode(str(payload["new_public_key"]))
+    data = rotation.rotation_signing_input(subject)
+    return rotation._check(new_key, data, payload["sig_new"])
 
 
 def _stopped(health: Health) -> AgentgovernError:

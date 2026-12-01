@@ -12,11 +12,14 @@ can still be read and reported on.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import re
+import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Literal
 
 from agentgovern import canonical, layout
 from agentgovern.errors import AgentgovernError
@@ -34,6 +37,10 @@ from agentgovern.record.ledger.sink import (
 _SEGMENT = re.compile(r"seg-(\d{8})\.jsonl")
 _CHUNK = 64 * 1024
 _TORN_DIR = "torn"
+#: An incomplete final line longer than this is not a torn append (the record ceiling is far below).
+_MAX_FRAGMENT = 16 * 1024 * 1024
+#: Temp files of an interrupted atomic write; one of a segment rewrite can hold an erased payload.
+_TEMP = re.compile(r"\.(?:seg-\d{8}(?:\.jsonl|\.seal\.json)|cp-\d{12}\.json)\.[a-z0-9_]{8}")
 
 _Stat = tuple[int, int, int]  # size, mtime_ns, inode: a cache key for a per-file line count
 
@@ -59,6 +66,28 @@ def _broken(what: str) -> AgentgovernError:
         now="The sink did not write.",
         next_step="Run agentgovern verify; the writer repairs only an incomplete final line.",
     )
+
+
+def _remove_stale_temps(folder: Path) -> None:
+    removed = False
+    for path in folder.iterdir():
+        if _TEMP.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
+            removed = True
+    if removed:
+        layout.fsync_dir(folder)
+
+
+def _last_newline(fd: int, size: int) -> int:
+    """Offset of the last newline, or -1; looks back no further than just past ``_MAX_FRAGMENT``."""
+    pos = size
+    while pos > 0 and size - pos <= _MAX_FRAGMENT:
+        step = min(_CHUNK, pos)
+        pos -= step
+        at = os.pread(fd, step, pos).rfind(b"\n")
+        if at != -1:
+            return pos + at
+    return -1
 
 
 def _last_complete_line(path: Path) -> bytes | None:
@@ -96,6 +125,19 @@ class JsonlSink:
         if not ledger_dir.is_dir():
             layout.make_private_dir(ledger_dir)
         self._dir = ledger_dir
+        if os.path.lexists(ledger_dir / cp.DB_NAME):
+            raise AgentgovernError(
+                "ledger_unsupported",
+                what=f"The store holds a SQLite ledger ({cp.DB_NAME}), not JSON Lines segments.",
+                now="The ledger did not start and nothing was changed.",
+                next_step='Set [ledger] sink = "sqlite", or move the other ledger out of the store.',
+            )
+        for name in (cp.CHECKPOINT_DIR, _TORN_DIR):  # refuse a link or a loose mode before anything
+            if os.path.lexists(ledger_dir / name):
+                layout.ensure_private_subdir(ledger_dir / name)
+        _remove_stale_temps(ledger_dir)
+        if (ledger_dir / cp.CHECKPOINT_DIR).is_dir():
+            _remove_stale_temps(ledger_dir / cp.CHECKPOINT_DIR)
         segments = self._segments()
         if segments:
             with segments[0].open("rb") as handle:
@@ -121,7 +163,11 @@ class JsonlSink:
 
     def _segments(self) -> list[Path]:
         root = self._root()
-        return sorted(p for p in root.iterdir() if _SEGMENT.fullmatch(p.name))
+        found = sorted(p for p in root.iterdir() if _SEGMENT.fullmatch(p.name))
+        for path in found:
+            if not stat.S_ISREG(path.lstat().st_mode):  # a link, directory or FIFO is never opened
+                raise _broken(f"{path.name} is not a regular file.")
+        return found
 
     def _open_active(self, path: Path) -> None:
         self.close()
@@ -132,11 +178,7 @@ class JsonlSink:
         self._active = path
 
     def _fsync_dir(self) -> None:
-        fd = os.open(self._root(), os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        layout.fsync_dir(self._root())
 
     def _live(self) -> tuple[int, Path]:
         if self._fd is None or self._active is None:
@@ -221,6 +263,11 @@ class JsonlSink:
             if sync:
                 os.fsync(fd)
         except OSError as exc:
+            # Nothing was recorded: cut back to the last complete line, so a full disk stays a full disk
+            # and not a torn ledger. If even this fails, the next append refuses and start-up recovers.
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, size)
+                os.fsync(fd)
             raise _sink_error(exc, path) from exc
 
     def recover(self) -> RecoveryReport:
@@ -229,9 +276,10 @@ class JsonlSink:
         size = os.fstat(fd).st_size
         if size == 0 or os.pread(fd, 1, size - 1) == b"\n":
             return RecoveryReport()
-        data = path.read_bytes()
-        keep = data.rfind(b"\n") + 1
-        fragment = data[keep:]
+        keep = _last_newline(fd, size) + 1
+        if size - keep > _MAX_FRAGMENT:
+            raise _broken(f"{path.name} ends in an incomplete line longer than {_MAX_FRAGMENT} bytes.")
+        fragment = os.pread(fd, size - keep, keep)
         tip = self.tip()
         saved = self._save_fragment(fragment, "none" if tip is None else str(tip.seq))
         os.ftruncate(fd, keep)
@@ -239,12 +287,14 @@ class JsonlSink:
         return RecoveryReport(torn_bytes=len(fragment), saved_to=saved)
 
     def _save_fragment(self, fragment: bytes, after: str) -> Path:
-        torn = self._root() / _TORN_DIR
-        if not torn.is_dir():
-            layout.make_private_dir(torn)
+        torn = layout.ensure_private_subdir(self._root() / _TORN_DIR)
         target = torn / f"{after}-{canonical.digest(fragment.hex())[7:23]}.bin"
-        if not target.exists():  # the same fragment after the same record is the same file
-            layout.create_file(target, fragment)
+        try:
+            layout.create_file_atomic(target, fragment)
+        except FileExistsError:
+            pass  # the same fragment after the same record is the same file
+        except OSError as exc:
+            raise _sink_error(exc, target) from exc
         return target
 
     def replace_line(self, seq: int, line: bytes) -> None:
@@ -256,7 +306,12 @@ class JsonlSink:
             complete = len(parts) - 1
             if 0 <= seq - base < complete:
                 parts[seq - base] = line.rstrip(b"\n")
-                layout.write_file_atomic(path, b"\n".join(parts))
+                try:
+                    layout.write_file_atomic(path, b"\n".join(parts))
+                except AgentgovernError as exc:
+                    if isinstance(exc.__cause__, OSError):  # keep a full disk a full disk
+                        raise _sink_error(exc.__cause__, path) from exc
+                    raise
                 if path == self._active:
                     self._open_active(path)  # the old descriptor points at the replaced inode
                 return
@@ -282,7 +337,7 @@ class JsonlSink:
                     )
         folder = root / cp.CHECKPOINT_DIR
         try:
-            held = folder.stat()
+            held = folder.lstat()
             marks = (held.st_mtime_ns, held.st_ctime_ns, held.st_ino)
         except FileNotFoundError:
             marks = (0, 0, 0)
@@ -296,30 +351,47 @@ class JsonlSink:
         return None
 
     def put_checkpoint(self, seq: int, body: bytes) -> bytes | None:
-        folder = self._root() / cp.CHECKPOINT_DIR
-        if not folder.is_dir():
-            layout.make_private_dir(folder)
+        folder = layout.ensure_private_subdir(self._root() / cp.CHECKPOINT_DIR)
         return self._put_once(folder / cp.checkpoint_name(seq), body)
 
     def put_seal(self, ident: str, body: bytes) -> bytes | None:
         return self._put_once(self._root() / cp.seal_name(ident), body)
 
     def _put_once(self, path: Path, body: bytes) -> bytes | None:
-        """Write-once (``O_EXCL``): the body already stored is returned, never replaced."""
+        """Write-once and atomic: the body already stored is returned, never replaced."""
         try:
-            layout.create_file(path, body)
-        except AgentgovernError:
-            if path.is_file():
-                return path.read_bytes()
-            raise
-        self._fsync_dir()
+            layout.create_file_atomic(path, body)
+        except FileExistsError:
+            try:
+                return cp.read_sidecar_file(path)
+            except ValueError as exc:
+                raise _broken(f"{path.name} is {exc}.") from exc
+        except OSError as exc:
+            raise _sink_error(exc, path) from exc
         return None
 
+    def discard_torn(self, kind: Literal["checkpoint", "segment"], key: int | str) -> bool:
+        """Copy a torn sidecar into ``torn/``, then remove it so the writer can write it again."""
+        if kind == "checkpoint":
+            path = self._root() / cp.CHECKPOINT_DIR / cp.checkpoint_name(int(key))
+        else:
+            path = self._root() / cp.seal_name(str(key))
+        self._save_fragment(cp.read_sidecar_file(path), f"sidecar-{path.name}")
+        path.unlink()
+        layout.fsync_dir(path.parent)
+        return True
+
+    def _sidecars(self) -> tuple[list[tuple[int, bytes]], list[tuple[str, bytes]]]:
+        checkpoints, seals, problems = cp.scan_jsonl(self._root())
+        if problems:
+            raise _broken(f"A sidecar cannot be read: {problems[0]}.")
+        return checkpoints, seals
+
     def checkpoint_bodies(self) -> list[tuple[int, bytes]]:
-        return cp.jsonl_bodies(self._root())[0]
+        return self._sidecars()[0]
 
     def seal_bodies(self) -> list[tuple[str, bytes]]:
-        return cp.jsonl_bodies(self._root())[1]
+        return self._sidecars()[1]
 
     def segment_files(self) -> list[tuple[str, int]]:
         return [

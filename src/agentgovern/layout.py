@@ -208,6 +208,32 @@ def ensure_dir(store: Path, name: str) -> Path:
     return path
 
 
+def fsync_dir(path: Path) -> None:
+    """Make the entries of one directory (a create, link or rename) durable."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def ensure_private_subdir(path: Path) -> Path:
+    """A real 0700 directory at ``path``, made if missing; a link, a file or a loose mode is refused."""
+    if not _require_dir(path):
+        make_private_dir(path)
+        fsync_dir(path.parent)
+        return path
+    mode = stat.S_IMODE(path.lstat().st_mode)
+    if mode != DIR_MODE:
+        raise AgentgovernError(
+            "store_mode_loose",
+            what=f"{path} has mode {mode:o}, not {DIR_MODE:o}",
+            now="Nothing was written into it",
+            next_step=f"Run chmod {DIR_MODE:o} {shlex.quote(str(path))} and try again",
+        )
+    return path
+
+
 def create_file(path: Path, data: bytes) -> None:
     """Create a new 0600 file; never overwrites (O_EXCL) and never follows a link (O_NOFOLLOW)."""
     old = os.umask(_UMASK)
@@ -215,11 +241,38 @@ def create_file(path: Path, data: bytes) -> None:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         _verify(path, FILE_MODE)
     except OSError as exc:
         raise _unwritable(path, exc.strerror or "create failed") from exc
     finally:
         os.umask(old)
+
+
+def create_file_atomic(path: Path, data: bytes) -> None:
+    """Publish a new 0600 file that is either absent or whole; never overwrites.
+
+    The bytes go to a temp file in the same directory, are fsynced, and the temp file is hard-linked to
+    ``path`` (a link fails when ``path`` exists, a rename would replace it); then the directory is
+    fsynced. Raises ``FileExistsError`` when ``path`` exists and ``OSError`` (``errno`` kept, so the
+    caller can tell a full disk) when the write fails. A kill can leave only a ``.<name>.*`` temp file.
+    """
+    old = os.umask(_UMASK)
+    tmp_name = ""
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(tmp_name, path)
+        _verify(path, FILE_MODE)
+    finally:
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        os.umask(old)
+    fsync_dir(path.parent)
 
 
 def write_file_atomic(path: Path, data: bytes) -> None:
@@ -237,6 +290,7 @@ def write_file_atomic(path: Path, data: bytes) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp_name, path)
         _verify(path, FILE_MODE)
+        fsync_dir(path.parent)
     except OSError as exc:
         if tmp_name:
             Path(tmp_name).unlink(missing_ok=True)

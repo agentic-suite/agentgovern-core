@@ -175,12 +175,11 @@ def test_recovery_ignores_events_that_name_nothing_it_may_null(tmp_path: Path) -
     sink = MemorySink()
     with open_ledger(tmp_path, sink=sink) as ledger:  # MemorySink: no monitor, same recovery
         fill(ledger, 4)
-        ledger.append(TOMBSTONED_TYPE, {"seq": 0, "reason": "x", "hold_checked": True})  # the genesis
-        ledger.append(TOMBSTONED_TYPE, {"seq": 40, "reason": "x", "hold_checked": True})  # no such record
-        ledger.append(
-            TOMBSTONED_TYPE, {"seq": 7, "reason": "x", "hold_checked": True}
-        )  # it names itself later
-        ledger.append(TOMBSTONED_TYPE, {"seq": "2", "reason": "x", "hold_checked": True})  # not an integer
+        name = ledger.append_reserved
+        name(TOMBSTONED_TYPE, {"seq": 0, "reason": "x", "hold_checked": True})  # the genesis
+        name(TOMBSTONED_TYPE, {"seq": 40, "reason": "x", "hold_checked": True})  # no such record
+        name(TOMBSTONED_TYPE, {"seq": 7, "reason": "x", "hold_checked": True})  # it names itself later
+        name(TOMBSTONED_TYPE, {"seq": "2", "reason": "x", "hold_checked": True})  # not an integer
     with open_ledger(tmp_path, sink=sink) as again:
         assert [r["tombstone"] for r in _records(again.sink)] == [None] * len(sink.lines)
 

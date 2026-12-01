@@ -200,6 +200,7 @@ def test_a_stale_lock_on_an_empty_ledger_writes_no_gap(tmp_path: Path) -> None:
     """A writer that died before it wrote anything (a stale lock, no record) has no span to name."""
     lock = {"pid": 999999, "started_at": "", "state": "running", "host": ""}
     (tmp_path / "writer.lock").write_text(json.dumps(lock))
+    (tmp_path / "writer.lock").chmod(0o600)
     with _open(tmp_path, "jsonl") as ledger:
         assert ledger.stale_lock
         assert ledger.tip is not None

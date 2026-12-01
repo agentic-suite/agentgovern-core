@@ -30,8 +30,11 @@ is ``degraded``.
 from __future__ import annotations
 
 import errno
+import json
+import os
 import re
 import sqlite3
+import stat
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,6 +68,11 @@ SEGMENT_MAX_BYTES = 64 * 1024 * 1024
 #: Q13: a full verify at start, then every hour (``full_verify_every`` records is the other trigger).
 FULL_VERIFY_SECONDS = 3600
 _NS = 1_000_000_000
+
+#: A checkpoint or seal body is a few hundred bytes; anything bigger is not one.
+MAX_SIDECAR_BYTES = 64 * 1024
+#: What a SQLite value that is not a BLOB reads as: not JSON, so every reader reports it as damage.
+BAD_BLOB = b"\xff"
 
 Attestation = Literal["keyed", "self"]
 
@@ -245,20 +253,82 @@ def parse_sidecars(checkpoints: Iterable[tuple[int, bytes]], seals: Iterable[tup
     return out
 
 
-def jsonl_bodies(ledger_dir: Path) -> tuple[list[tuple[int, bytes]], list[tuple[str, bytes]]]:
-    """Raw checkpoint and seal bodies of a JSON Lines ledger directory, in name order."""
+def as_blob(value: object) -> bytes:
+    """A stored SQLite value as bytes; TEXT, NULL or a number (an edit) reads as ``BAD_BLOB``."""
+    return value if isinstance(value, bytes) else BAD_BLOB
+
+
+def lenient_text(raw: bytes) -> str:
+    """``text_factory`` for ledger connections: a TEXT value that is not UTF-8 must not raise."""
+    return raw.decode("utf-8", "replace")
+
+
+def read_sidecar_file(path: Path) -> bytes:
+    """One sidecar body, without ever blocking or reading without a bound.
+
+    ``ValueError`` says why it is not readable: a link, a directory, a FIFO or device, too big, or an
+    operating-system error.
+    """
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("not a regular file")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("not a regular file")
+            body = handle.read(MAX_SIDECAR_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"cannot be read ({exc.strerror or exc.__class__.__name__})") from None
+    if len(body) > MAX_SIDECAR_BYTES:
+        raise ValueError(f"larger than {MAX_SIDECAR_BYTES} bytes")
+    return body
+
+
+def _list_dir(folder: Path, kind: str, problems: list[str]) -> list[Path]:
+    """The entries of a real directory in name order; ``[]`` when missing; anything else is a problem."""
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            problems.append(f"{kind}: {folder.name} is not a real directory")
+            return []
+        return sorted(folder.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        problems.append(f"{kind}: {folder.name}: cannot be read ({exc.strerror})")
+        return []
+
+
+def scan_jsonl(ledger_dir: Path) -> tuple[list[tuple[int, bytes]], list[tuple[str, bytes]], list[str]]:
+    """Raw checkpoint and seal bodies of a JSON Lines ledger directory, and what could not be read."""
     checkpoints: list[tuple[int, bytes]] = []
     seals: list[tuple[str, bytes]] = []
-    folder = ledger_dir / CHECKPOINT_DIR
-    if folder.is_dir():
-        for path in sorted(folder.iterdir()):
-            if match := _CHECKPOINT_FILE.fullmatch(path.name):
-                checkpoints.append((int(match.group(1)), path.read_bytes()))
-    if ledger_dir.is_dir():
-        for path in sorted(ledger_dir.iterdir()):
-            if match := _SEAL_FILE.fullmatch(path.name):
-                seals.append((match.group(1), path.read_bytes()))
-    return checkpoints, seals
+    problems: list[str] = []
+    for path in _list_dir(ledger_dir / CHECKPOINT_DIR, "checkpoint_invalid", problems):
+        if match := _CHECKPOINT_FILE.fullmatch(path.name):
+            try:
+                checkpoints.append((int(match.group(1)), read_sidecar_file(path)))
+            except ValueError as exc:
+                problems.append(f"checkpoint_invalid: {path.name}: {exc}")
+    # the ledger directory itself may be reached through a link; only what is inside it is checked
+    for path in sorted(ledger_dir.iterdir()) if ledger_dir.is_dir() else []:
+        if match := _SEAL_FILE.fullmatch(path.name):
+            try:
+                seals.append((match.group(1), read_sidecar_file(path)))
+            except ValueError as exc:
+                problems.append(f"segment_invalid: {path.name}: {exc}")
+    return checkpoints, seals, problems
+
+
+def segment_paths(ledger_dir: Path) -> list[Path]:
+    """Every entry named like a segment file, in name order (it may not be a regular file)."""
+    if not ledger_dir.is_dir():
+        return []
+    return sorted(p for p in ledger_dir.iterdir() if _SEGMENT_FILE.fullmatch(p.name))
+
+
+def is_mixed_store(ledger_dir: Path) -> bool:
+    """True when a directory holds both a SQLite ledger and JSON Lines segments."""
+    return os.path.lexists(ledger_dir / DB_NAME) and bool(segment_paths(ledger_dir))
 
 
 def _sqlite_ro(path: Path) -> sqlite3.Connection:
@@ -270,30 +340,39 @@ def _sqlite_ro(path: Path) -> sqlite3.Connection:
     """
     wal = path.with_name(path.name + "-wal")
     mode = "mode=ro" if wal.exists() else "immutable=1"
-    return sqlite3.connect(f"{path.absolute().as_uri()}?{mode}", uri=True, timeout=5)
+    con = sqlite3.connect(f"{path.absolute().as_uri()}?{mode}", uri=True, timeout=5)
+    con.text_factory = lenient_text
+    return con
 
 
 def read_sidecars(ledger_dir: Path) -> Sidecars:
     """THE READER for 1.9b and 1.13: checkpoints and seals of a store directory, never the writer's lock.
 
-    Works on a JSON Lines or a SQLite ledger directory (``ledger.db`` wins when present), writes nothing,
-    and does not raise on a missing directory, a damaged file or an unreadable database: each is listed
-    in ``problems``. Checkpoints come back ordered by ``seq`` and seals by ``id``.
+    Works on a JSON Lines or a SQLite ledger directory, writes nothing, and does not raise or block on a
+    missing directory, a damaged or special file or an unreadable database: each is listed in
+    ``problems``, as is a store holding both kinds (the database is then the one read). Checkpoints come
+    back ordered by ``seq`` and seals by ``id``.
     """
     db = ledger_dir / DB_NAME
-    if db.is_file():
-        try:
+    mixed: list[str] = []
+    try:
+        if is_mixed_store(ledger_dir):
+            mixed = [f"store_mixed: {DB_NAME} and seg-*.jsonl are both present; one sink writes a store"]
+        if db.is_file():
             con = _sqlite_ro(db)
             try:
-                cps = [(int(s), bytes(b)) for s, b in con.execute("SELECT seq, body FROM checkpoints")]
-                segs = [(str(i), bytes(b)) for i, b in con.execute("SELECT id, body FROM segments")]
+                cps = [(int(s), as_blob(b)) for s, b in con.execute("SELECT seq, body FROM checkpoints")]
+                segs = [(str(i), as_blob(b)) for i, b in con.execute("SELECT id, body FROM segments")]
             finally:
                 con.close()
-        except sqlite3.Error as exc:
-            return Sidecars(problems=[f"store_unreadable: {exc.__class__.__name__}"])
-        return parse_sidecars(cps, segs)
-    cps_raw, segs_raw = jsonl_bodies(ledger_dir)
-    return parse_sidecars(cps_raw, segs_raw)
+            unread: list[str] = []
+        else:
+            cps, segs, unread = scan_jsonl(ledger_dir)
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        return Sidecars(problems=[*mixed, f"store_unreadable: {exc.__class__.__name__}"])
+    side = parse_sidecars(cps, segs)
+    side.problems += [*unread, *mixed]
+    return side
 
 
 # ------------------------------------------------------------------------------------------ the cross-check
@@ -459,30 +538,33 @@ class DirectoryCheck:
 
 
 def check_directory(ledger_dir: Path) -> DirectoryCheck:
-    """Verify a ledger directory without the writer, its lock, or any write (design §2.2, doctor)."""
+    """Verify a ledger directory without the writer, its lock, or any write (design §2.2, doctor).
+
+    Never blocks or raises on a special or unreadable entry: it is a break or ``unreadable``.
+    """
     db = ledger_dir / DB_NAME
-    side = read_sidecars(ledger_dir)
-    if db.is_file():
-        try:
+    kind: Literal["jsonl", "sqlite"] = "sqlite" if os.path.isfile(db) else "jsonl"  # never raises
+    try:
+        side = read_sidecars(ledger_dir)
+        if kind == "sqlite":
             con = _sqlite_ro(db)
             try:
-                rows = [bytes(r[0]) for r in con.execute("SELECT line FROM records ORDER BY seq")]
+                rows = [as_blob(r[0]) for r in con.execute("SELECT line FROM records ORDER BY seq")]
             finally:
                 con.close()
-        except sqlite3.Error as exc:
-            return DirectoryCheck("sqlite", unreadable=exc.__class__.__name__)
-        found = audit(rows, side)
-        return _summary("sqlite", found, side)
-    paths = (
-        sorted(p for p in ledger_dir.iterdir() if _SEGMENT_FILE.fullmatch(p.name))
-        if ledger_dir.is_dir()
-        else []
-    )
-    if not paths:
-        return DirectoryCheck("none")
-    files = [(p.name[len("seg-") : -len(".jsonl")], _count_complete(p)) for p in paths]
-    found = audit(_jsonl_lines(paths), side, files)
-    return _summary("jsonl", found, side)
+            return _summary(kind, audit(rows, side), side)
+        paths = segment_paths(ledger_dir)
+        special = [p.name for p in paths if not stat.S_ISREG(p.lstat().st_mode)]
+        if special:
+            return DirectoryCheck(kind, unreadable=f"{special[0]} is not a regular file")
+        if not paths:
+            if side.problems:
+                return DirectoryCheck(kind, breaks=tuple(_sidecar_break(p) for p in side.problems))
+            return DirectoryCheck("none")
+        files = [(p.name[len("seg-") : -len(".jsonl")], _count_complete(p)) for p in paths]
+        return _summary(kind, audit(_jsonl_lines(paths), side, files), side)
+    except (sqlite3.Error, OSError) as exc:
+        return DirectoryCheck(kind, unreadable=exc.__class__.__name__)
 
 
 def _summary(kind: Literal["jsonl", "sqlite"], found: Audit, side: Sidecars) -> DirectoryCheck:
@@ -526,6 +608,9 @@ class CheckpointStore(Protocol):
 
     def put_seal(self, ident: str, body: bytes) -> bytes | None:
         """Write-once, like ``put_checkpoint``."""
+
+    def discard_torn(self, kind: Literal["checkpoint", "segment"], key: int | str) -> bool:
+        """Save a torn sidecar aside and remove it so it can be written again; False when not possible."""
 
     def checkpoint_bodies(self) -> list[tuple[int, bytes]]: ...
     def seal_bodies(self) -> list[tuple[str, bytes]]: ...
@@ -600,6 +685,7 @@ class Monitor:
         self._since_full = 0
         self._full_at = guard.clock.monotonic_ns()
         self._due = False
+        self._pending: Segment | None = None  # rotated, but its seal is not stored yet: retried
 
     @classmethod
     def attach(  # noqa: PLR0913 - one keyword per setting
@@ -684,16 +770,21 @@ class Monitor:
     def _boundaries(self, built: Sequence[Envelope]) -> Finding | None:
         found: Finding | None = None
         try:
+            self._flush_seal()
+        except _Broken as exc:
+            return exc.finding
+        except (OSError, AgentgovernError) as exc:
+            found = _not_written(exc)
+        try:
             for env in built:
                 if (env.seq + 1) % self._every == 0:
                     self._checkpoint(env)
-            if self._due:
+            if self._due and self._pending is None:  # one seal in flight at a time
                 self._rotate_at(built[-1].seq, built[-1].hash)
         except _Broken as exc:
             return exc.finding
         except (OSError, AgentgovernError) as exc:
-            reason = exc.reason if isinstance(exc, AgentgovernError) else _os_reason(exc)
-            found = Finding("degraded", reason, "a checkpoint or segment seal could not be written")
+            found = _not_written(exc)
         return found
 
     def _checkpoint(self, env: Envelope) -> None:
@@ -732,7 +823,6 @@ class Monitor:
     def _seal(self, seg: Segment) -> None:
         if self._signer is not None:
             seg = self._signer.sign_segment(seg)
-        self._store.rotate(segment_id(int(seg.id) + 1))
         existing = self._store.put_seal(seg.id, seg.to_body())
         if existing is not None:
             try:
@@ -744,28 +834,74 @@ class Monitor:
                     Finding("stopped", "chain_broken", f"segment_head_mismatch at seq {seg.last_seq}")
                 )
 
+    def _flush_seal(self) -> None:
+        """Store the seal of the segment already rotated away from; kept for a retry when it fails."""
+        if self._pending is None:
+            return
+        try:
+            self._seal(self._pending)
+        except _Broken:
+            self._pending = None
+            raise
+        self._pending = None
+
     # -- the full verify ----------------------------------------------------------------------
 
     def _full(self, *, catch_up: bool) -> Finding | None:
         """Verify the whole ledger against its checkpoints and seals; with ``catch_up``, finish a crash."""
         self._since_full = 0
         self._full_at = self._guard.clock.monotonic_ns()
-        side = parse_sidecars(self._store.checkpoint_bodies(), self._store.seal_bodies())
+        try:
+            return self._verify_all(catch_up=catch_up)
+        except AgentgovernError as exc:  # a segment or sidecar that cannot be read at all
+            return Finding("stopped", exc.reason, exc.message)
+
+    def _verify_all(self, *, catch_up: bool) -> Finding | None:
+        checkpoints = self._store.checkpoint_bodies()
+        seals = self._store.seal_bodies()
+        # only a start repairs: a sidecar torn under a running writer is an edit
+        torn_points = [seq for seq, body in checkpoints if catch_up and _is_torn(body)]
+        torn_seals = [ident for ident, body in seals if catch_up and _is_torn(body)]
+        side = parse_sidecars(
+            [(s, b) for s, b in checkpoints if s not in torn_points],
+            [(i, b) for i, b in seals if i not in torn_seals],
+        )
         found = audit(self._sink.read(), side, self._store.segment_files(), every=self._every)
         if found.breaks:
-            return _stopped(found.breaks)
+            return _stopped(found.breaks)  # nothing is touched on a ledger that does not verify
         self._last = side.checkpoints[-1] if side.checkpoints else None
-        self._open = self._open_segment(found)
+        if self._pending is None:  # else the open segment is already past the one awaiting its seal
+            self._open = self._open_segment(found)
         if not catch_up:
             self._open.checkpoints = sum(1 for p in side.checkpoints if p.seq >= self._open.first_seq)
             return None
+        torn: list[tuple[Literal["checkpoint", "segment"], int | str]] = [
+            *(("checkpoint", seq) for seq in torn_points),
+            *(("segment", ident) for ident in torn_seals),
+        ]
+        return self._finish(found, side, torn, frozenset(torn_points))
+
+    def _finish(
+        self,
+        found: Audit,
+        side: Sidecars,
+        torn: list[tuple[Literal["checkpoint", "segment"], int | str]],
+        dropped: frozenset[int],
+    ) -> Finding | None:
+        """Remove the torn sidecars of a ledger that verifies, then write what is missing."""
         try:
-            self._catch_up(found, side)
+            for kind, key in torn:
+                if not self._store.discard_torn(kind, key):
+                    return Finding("stopped", "chain_broken", f"{kind}_invalid: {key}: torn sidecar")
+            self._catch_up(found, side, dropped)
         except _Broken as exc:
             return exc.finding
         except (OSError, AgentgovernError) as exc:
             reason = exc.reason if isinstance(exc, AgentgovernError) else _os_reason(exc)
             return Finding("degraded", reason, "a checkpoint or segment seal could not be written at start")
+        if torn:
+            detail = f"{len(torn)} torn sidecar(s) saved under torn/ and written again"
+            return Finding("degraded", "sidecar_recovered", detail)
         return None
 
     def _open_segment(self, found: Audit) -> _Open:
@@ -779,7 +915,7 @@ class Monitor:
         anchor = GENESIS_PREV if last.first_seq == 0 else found.seen[last.first_seq - 1][0]
         return _Open(last.id, last.first_seq, anchor)
 
-    def _catch_up(self, found: Audit, side: Sidecars) -> None:
+    def _catch_up(self, found: Audit, side: Sidecars, dropped: frozenset[int] = frozenset()) -> None:
         """Write the seals and checkpoints a crash left undone, then the segment file after a seal."""
         for item in found.plan[:-1] if found.plan else []:
             if item.seal is None:
@@ -797,7 +933,8 @@ class Monitor:
         self._store.rotate(self._open.ident)
         floor = self._last.seq if self._last is not None else -1
         known = list(side.checkpoints)
-        for seq in sorted(s for s in found.seen if s > floor and (s + 1) % self._every == 0):
+        missing = (s for s in found.seen if (s > floor and (s + 1) % self._every == 0) or s in dropped)
+        for seq in sorted(missing):
             digest, ts = found.seen[seq]
             point = Checkpoint(seq=seq, head_hash=digest, count=seq + 1, at=ts)
             if self._signer is not None:
@@ -805,7 +942,8 @@ class Monitor:
             existing = self._store.put_checkpoint(seq, point.to_body())
             if existing is not None:  # pragma: no cover - it was read as absent a moment ago
                 self._same_checkpoint(point, existing)
-            self._last = point
+            if self._last is None or point.seq > self._last.seq:
+                self._last = point
             known.append(point)
         self._open.checkpoints = sum(1 for p in known if p.seq >= self._open.first_seq)
         tip, head = found.result.last_seq, found.result.head_hash
@@ -818,20 +956,46 @@ class Monitor:
         )
 
     def _rotate_at(self, seq: int, digest: str) -> None:
-        """Seal the open segment at record ``seq`` and start the next (new file first, then the seal)."""
+        """Seal the open segment at record ``seq`` and start the next (new file first, then the seal).
+
+        Restartable: once the new file is open the sealed range is fixed, and a seal that cannot be
+        stored is retried with exactly that range (``_flush_seal``). A crash first is finished at start.
+        """
         current = self._open
-        self._seal(
-            Segment(
-                id=current.ident,
-                first_seq=current.first_seq,
-                last_seq=seq,
-                head_hash=digest,
-                anchor_prev=current.anchor_prev,
-                sealed_at=ts_text(self._guard.now()),
-            )
+        following = segment_id(int(current.ident) + 1)
+        self._store.rotate(following)
+        self._pending = Segment(
+            id=current.ident,
+            first_seq=current.first_seq,
+            last_seq=seq,
+            head_hash=digest,
+            anchor_prev=current.anchor_prev,
+            sealed_at=ts_text(self._guard.now()),
         )
-        self._open = _Open(segment_id(int(current.ident) + 1), seq + 1, digest)
+        self._open = _Open(following, seq + 1, digest)
         self._due = False
+        self._flush_seal()
+
+
+def _is_torn(body: bytes) -> bool:
+    """True for what a crash during a create-then-write leaves: nothing, zeros, or a cut-off object.
+
+    A body that parses, or that ends like a complete object, is not torn: it is damage and stays a break.
+    """
+    if not body.strip(b"\x00"):
+        return True
+    if not (body == b"{" or body.startswith(b'{"')) or body.endswith(b"}"):
+        return False
+    try:
+        json.loads(body)
+    except (ValueError, RecursionError):
+        return True
+    return False
+
+
+def _not_written(exc: OSError | AgentgovernError) -> Finding:
+    reason = exc.reason if isinstance(exc, AgentgovernError) else _os_reason(exc)
+    return Finding("degraded", reason, "a checkpoint or segment seal could not be written")
 
 
 def _os_reason(exc: OSError) -> str:

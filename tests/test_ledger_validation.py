@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -78,8 +79,11 @@ def test_an_invalid_payload_is_refused_before_anything_is_written(
 ) -> None:
     with _open(tmp_path) as ledger:
         tip = ledger.tip
+        # a tombstone event is the ledger's own: only its internal entry point takes one
+        own = kind == TOMBSTONED
+        write = partial(ledger.append_reserved) if own else partial(ledger.append, ctx=CTX)
         with pytest.raises(AgentgovernError) as err:
-            ledger.append(kind, payload, ctx=CTX)
+            write(kind, payload)
         assert err.value.reason == "event_invalid"
         assert kind in err.value.message
         assert ledger.tip == tip
@@ -93,7 +97,7 @@ def test_one_invalid_record_refuses_the_whole_batch(tmp_path: Path) -> None:
             ledger.append_batch(
                 [
                     NewRecord(STORE_ACCESS, {"reject_id": "r1"}),
-                    NewRecord(TOMBSTONED, {"seq": "x", "reason": "r", "hold_checked": True}),
+                    NewRecord(DECISION, {"record_phase": "sometime"}, CTX),
                 ]
             )
         assert err.value.reason == "event_invalid"
@@ -170,9 +174,9 @@ def test_an_injected_is_registered_hook_does_not_validate(tmp_path: Path) -> Non
         tmp_path, sink=MemorySink(), guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True
     ) as ledger:
         env = ledger.append("agentgovern.adhoc.v1", {"anything": [1, 2]})  # ad-hoc type, null ctx
-        bad = ledger.append(TOMBSTONED, {"seq": "not an int"})  # not checked: the caller opted out
+        bad = ledger.append(DECISION, {"record_phase": "sometime"})  # not checked: the caller opted out
     assert env.ctx is None
-    assert bad.payload == {"seq": "not an int"}
+    assert bad.payload == {"record_phase": "sometime"}
 
 
 def test_open_requires_a_registry_or_a_hook(tmp_path: Path) -> None:
@@ -183,14 +187,16 @@ def test_open_requires_a_registry_or_a_hook(tmp_path: Path) -> None:
 def test_open_ledger_validates_by_default_and_not_with_a_hook(tmp_path: Path) -> None:
     store = tmp_path / "store"
     ensure_store(store)
-    cfg = cfgmod.Config(ledger=cfgmod.Ledger(sink="memory"))
-    with open_ledger(store, cfg, guard=TimeGuard(FakeClock(START))) as ledger:
+    cfg = cfgmod.Config()
+    with open_ledger(store, cfg, guard=TimeGuard(FakeClock(START)), sink=MemorySink()) as ledger:
         with pytest.raises(AgentgovernError) as err:
             ledger.append(DECISION, {}, ctx=None)
         assert err.value.reason == "event_invalid"
     other = tmp_path / "other"
     ensure_store(other)
-    with open_ledger(other, cfg, guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True) as ledger:
+    with open_ledger(
+        other, cfg, guard=TimeGuard(FakeClock(START)), is_registered=lambda _t: True, sink=MemorySink()
+    ) as ledger:
         assert ledger.append(DECISION, {}, ctx=None).seq == 1
 
 
