@@ -1,0 +1,287 @@
+"""The single ledger writer: append and health (design/ledger.md §5, WBS 1.2).
+
+One ``Ledger`` per store holds the writer lock for its whole life. ``append`` is the only way a record
+reaches a sink: redact (I9), digest, seal against the in-memory tip, check the size ceiling, then write
+with the configured durability. Transactions live in ``transaction.py`` (1.4) and gap records in
+``recovery.py`` (1.7); this module has no knowledge of either.
+"""
+
+from __future__ import annotations
+
+import errno
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Literal
+
+from agentgovern import layout
+from agentgovern.clock import TimeGuard
+from agentgovern.config import Config
+from agentgovern.errors import AgentgovernError
+from agentgovern.record.ledger import recovery
+from agentgovern.record.ledger.envelope import GENESIS_PREV, Envelope, check_size, ts_text
+from agentgovern.record.ledger.lock import WriterLock
+from agentgovern.record.ledger.sink import (
+    RecoveryReport,
+    Requirements,
+    Sink,
+    Tip,
+    check_requirements,
+    get_sink,
+)
+from agentgovern.redact import DEFAULT, Redactor
+
+LOCK_NAME = "writer.lock"
+DEFAULT_MAX_RECORD_BYTES = 65536
+
+HealthState = Literal["recording", "degraded", "stopped"]
+
+
+@dataclass(frozen=True)
+class Health:
+    """The writer's state and why (design §5.5). ``reason`` is empty while ``recording``."""
+
+    state: HealthState = "recording"
+    reason: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class NewRecord:
+    """One record to append: the writer adds ``seq``, ``ts``, digests and hashes."""
+
+    type: str
+    payload: Mapping[str, Any]
+    ctx: Mapping[str, Any] | None = None
+
+
+class Ledger:
+    """The one writer. Build it with :meth:`open` (or :func:`open_ledger`), use it, ``close`` it."""
+
+    def __init__(  # noqa: PLR0913 - built by open(), which is the public constructor
+        self,
+        *,
+        sink: Sink,
+        lock: WriterLock,
+        guard: TimeGuard,
+        is_registered: Callable[[str], bool],
+        max_record_bytes: int,
+        sync: bool,
+        redactor: Redactor,
+    ) -> None:
+        self.sink = sink
+        self._lock = lock
+        self._guard = guard
+        self._is_registered = is_registered
+        self._max_record_bytes = max_record_bytes
+        self._sync = sync
+        self._redactor = redactor
+        self._tip: Tip | None = None
+        self._health = Health()
+        self._open = False
+        self.recovery = RecoveryReport()
+
+    # ------------------------------------------------------------------ opening and closing
+
+    @classmethod
+    def open(  # noqa: PLR0913 - one keyword per injected collaborator
+        cls,
+        ledger_dir: Path,
+        *,
+        sink: Sink,
+        guard: TimeGuard,
+        is_registered: Callable[[str], bool],
+        max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
+        durability: str = "per-record",
+        redactor: Redactor = DEFAULT,
+        sink_name: str | None = None,
+    ) -> Ledger:
+        """Take the writer lock, recover a torn tail and read the tip, or raise.
+
+        ``ledger_locked`` when another writer holds the lock, ``ledger_unsupported`` when the sink
+        cannot be written by a single locked writer, ``chain_broken`` when the last complete record
+        cannot be read. On any failure the lock is released and nothing is changed beyond the
+        torn-tail truncation (Q8).
+        """
+        check_requirements(sink_name or type(sink).__name__, sink.capabilities, Requirements())
+        lock = WriterLock(ledger_dir / LOCK_NAME, guard.clock)
+        lock.acquire()
+        ledger = cls(
+            sink=sink,
+            lock=lock,
+            guard=guard,
+            is_registered=is_registered,
+            max_record_bytes=max_record_bytes,
+            sync=durability == "per-record",
+            redactor=redactor,
+        )
+        try:
+            sink.open(ledger_dir)
+            ledger._tip, ledger.recovery = recovery.start_up(sink)
+        except BaseException:
+            sink.close()
+            lock.release()
+            raise
+        ledger._open = True
+        if ledger.recovery.torn_bytes:
+            ledger._health = Health(
+                "degraded",
+                "torn_tail_recovered",
+                f"{ledger.recovery.torn_bytes} bytes of an incomplete final line were saved aside",
+            )
+        return ledger
+
+    def close(self) -> None:
+        """Close the sink and write a clean stop to the lock. Safe to call twice."""
+        if not self._open:
+            return
+        self._open = False
+        try:
+            self.sink.close()
+        finally:
+            self._lock.release()
+
+    def __enter__(self) -> Ledger:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ read-only state
+
+    @property
+    def tip(self) -> Tip | None:
+        """``(seq, hash)`` of the last record this writer knows is stored; ``None`` when empty."""
+        return self._tip
+
+    @property
+    def health(self) -> Health:
+        return self._health
+
+    @property
+    def stale_lock(self) -> bool:
+        """True when the previous writer died without a clean stop (design §5.2)."""
+        return self._lock.stale
+
+    # ------------------------------------------------------------------ append
+
+    def append(
+        self, type: str, payload: Mapping[str, Any], *, ctx: Mapping[str, Any] | None = None
+    ) -> Envelope:
+        """Append one record and return it as stored."""
+        return self.append_batch([NewRecord(type, payload, ctx)])[0]
+
+    def append_batch(self, records: Sequence[NewRecord]) -> list[Envelope]:
+        """Append records in order as one sink write; all or none is written by this method.
+
+        The batch shares one timestamp. Nothing is written when any record is refused.
+        """
+        if not self._open:
+            raise RuntimeError("the ledger is closed")
+        if self._health.state == "stopped":
+            raise _stopped(self._health)
+        if not records:
+            return []
+        for record in records:
+            self._require_registered(record.type)
+        self._check_tip()
+        stamp = ts_text(self._guard.now())
+        built: list[Envelope] = []
+        lines: list[bytes] = []
+        seq = 0 if self._tip is None else self._tip.seq + 1
+        prev = GENESIS_PREV if self._tip is None else self._tip.hash
+        for record in records:
+            env = Envelope.build(
+                seq=seq,
+                ts=stamp,
+                type=record.type,
+                payload=self._redactor.value(record.payload).value,
+                prev_hash=prev,
+                ctx=self._redact_ctx(record.ctx),
+            )
+            line = env.to_line()
+            check_size(line, self._max_record_bytes)
+            built.append(env)
+            lines.append(line)
+            seq, prev = seq + 1, env.hash
+        self._write(lines)
+        self._tip = Tip(seq=built[-1].seq, hash=built[-1].hash)
+        return built
+
+    # ------------------------------------------------------------------ steps
+
+    def _require_registered(self, name: str) -> None:
+        if not self._is_registered(name):
+            raise AgentgovernError(
+                "event_type_unregistered",
+                what=f"The event type {name!r} is not in the registry.",
+                now="Nothing was written.",
+                next_step="Register the event type, or fix the name the emitter uses.",
+            )
+
+    def _redact_ctx(self, ctx: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+        if ctx is None or "labels" not in ctx:
+            return ctx
+        return {**ctx, "labels": self._redactor.value(ctx["labels"]).value}
+
+    def _check_tip(self) -> None:
+        """Compare the in-memory tip with the sink's (design §5.3 step 3). A mismatch stops the writer."""
+        stored = self.sink.tip()
+        if stored == self._tip:
+            return
+        self._health = Health(
+            "stopped", "chain_broken", "the stored tip is not the tip this writer last wrote"
+        )
+        raise _stopped(self._health)
+
+    def _write(self, lines: list[bytes]) -> None:
+        try:
+            self.sink.append(lines, sync=self._sync)
+        except OSError as exc:
+            reason = "store_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "audit_sink_error"
+            self._health = Health("degraded", reason, f"an append failed ({exc.strerror or 'I/O error'})")
+            raise AgentgovernError(
+                reason,
+                what=f"The ledger sink could not write ({exc.strerror or 'I/O error'}).",
+                now="The record was not written and the chain did not advance.",
+                next_step="Fix the store (disk space, permissions) and try again.",
+            ) from exc
+
+
+def _stopped(health: Health) -> AgentgovernError:
+    return AgentgovernError(
+        health.reason,
+        what=f"The ledger writer is stopped ({health.detail}).",
+        now="Nothing was written.",
+        next_step="Run `agentgovern verify` to find the break; the writer does not repair a chain.",
+    )
+
+
+def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
+    store: Path,
+    config: Config,
+    *,
+    guard: TimeGuard,
+    is_registered: Callable[[str], bool],
+    sink: Sink | None = None,
+    redactor: Redactor = DEFAULT,
+) -> Ledger:
+    """Open the ledger of ``store`` as ``config`` says: sink by name, durability, record ceiling.
+
+    ``sink`` replaces the configured one (tests, embedding). The ``ledger/`` directory is created
+    lazily and ``0700`` (``layout.ensure_dir``).
+    """
+    chosen = sink if sink is not None else get_sink(config.ledger.sink)
+    return Ledger.open(
+        layout.ensure_dir(store, "ledger"),
+        sink=chosen,
+        guard=guard,
+        is_registered=is_registered,
+        max_record_bytes=config.capture.max_record_bytes,
+        durability=config.ledger.durability,
+        redactor=redactor,
+        sink_name=config.ledger.sink if sink is None else None,
+    )
