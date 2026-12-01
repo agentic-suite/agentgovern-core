@@ -73,7 +73,7 @@ def test_overrides_change_risk_and_baseline_is_untouched() -> None:
     assert v.risk("fs", "read", {"fs.read": "critical"}) is Criticality.CRITICAL
     assert v.risk("fs", "read", {"fs.read": Criticality.HIGH}) is Criticality.HIGH
     assert v.risk("fs", "read") is Criticality.LOW
-    assert v.risk("fs", "read", {"db.drop": "low"}) is Criticality.LOW
+    assert v.risk("fs", "read", {"db.drop": "critical"}) is Criticality.LOW
 
 
 def test_override_for_unknown_pair_or_bad_level_is_rejected() -> None:
@@ -158,3 +158,39 @@ def test_data_files_load_from_installed_package() -> None:
     assert "Unicode License v3" in text
     assert "unicode.org" in text
     assert "Version:" in text
+
+
+def test_override_validation_is_order_independent() -> None:
+    v = load_vocabulary()
+    bad_first = {"bogus.x": "low", "fs.read": "critical"}
+    bad_last = {"fs.read": "critical", "bogus.x": "low"}
+    for overrides in (bad_first, bad_last):
+        for pair in (("fs", "read"), ("fs", "delete")):
+            with pytest.raises(ValueError, match="override"):
+                v.risk(*pair, overrides)
+    mixed = ({"fs.read": "high", "fs.delete": "extreme"}, {"fs.delete": "extreme", "fs.read": "high"})
+    for overrides in mixed:
+        with pytest.raises(ValueError, match="override"):
+            v.risk("fs", "read", overrides)
+
+
+def test_override_cannot_lower_risk_below_baseline() -> None:
+    v = load_vocabulary()
+    assert v.risk("shell", "exec_destructive") is not Criticality.NONE
+    for level in ("none", "low"):
+        with pytest.raises(ValueError, match="lower"):
+            v.risk("shell", "exec_destructive", {"shell.exec_destructive": level})
+    # an unrelated pair's bad override is refused whichever verb is asked about
+    with pytest.raises(ValueError, match="lower"):
+        v.risk("fs", "read", {"shell.exec_destructive": "none"})
+    # same level and raising are fine
+    assert v.risk("fs", "read", {"fs.read": "low"}) is Criticality.LOW
+    assert v.risk("fs", "read", {"fs.read": "critical"}) is Criticality.CRITICAL
+
+
+def test_reading_a_stored_record_keeps_a_pair_no_longer_in_the_vocabulary() -> None:
+    stored = {"domain": "fs", "verb": "teleport"}
+    assert ActionName.model_validate(stored).verb == "teleport"
+    assert ActionName.model_validate_json('{"domain":"zz","verb":"later_release"}').domain == "zz"
+    with pytest.raises(ValidationError):
+        ActionName(domain="fs", verb="teleport")

@@ -16,7 +16,7 @@ from importlib import resources
 from types import MappingProxyType
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, model_validator
 
 from agentgovern._model import Model
 from agentgovern.canonical import digest
@@ -33,6 +33,7 @@ _DIGEST = r"^sha256:[0-9a-f]{64}$"
 # Organization overrides (config `[vocabulary]`) are passed in as plain arguments; this module
 # never reads config.
 
+_RANK = {c: i for i, c in enumerate(Criticality)}  # none < low < med < high < critical
 _UNKNOWN = "unknown"
 _DATA = "data"
 
@@ -82,17 +83,26 @@ class Vocabulary:
         """Baseline risk, or the override for ``"domain.verb"``. KeyError for an unknown pair."""
         if not self.is_known(domain, verb, disabled_domains=disabled_domains):
             raise KeyError(f"{domain}.{verb}")
-        if overrides:
-            for key, level in overrides.items():
-                od, _, ov = key.partition(".")
-                if not self.is_known(od, ov):
-                    raise ValueError(f"risk override {key!r} is not a vocabulary pair")
-                try:
-                    parsed = Criticality(level)
-                except ValueError:
-                    raise ValueError(f"risk override {key!r}: {level!r} is not a risk level") from None
-                if (od, ov) == (domain, verb):
-                    return parsed
+        chosen: Criticality | None = None
+        for key, level in (overrides or {}).items():  # validate EVERY entry, whatever the order
+            od, _, ov = key.partition(".")
+            if not self.is_known(od, ov):
+                raise ValueError(f"risk override {key!r} is not a vocabulary pair")
+            try:
+                parsed = Criticality(level)
+            except ValueError:
+                raise ValueError(f"risk override {key!r}: {level!r} is not a risk level") from None
+            baseline = self._domains[od][1][ov][0]
+            if _RANK[parsed] < _RANK[baseline]:
+                # D-84: lowering risk needs a signed policy change (M4); raising is allowed.
+                raise ValueError(
+                    f"risk override {key!r}: {parsed.value} lowers the baseline {baseline.value}; "
+                    "lowering risk needs a signed policy change"
+                )
+            if (od, ov) == (domain, verb):
+                chosen = parsed
+        if chosen is not None:
+            return chosen
         return self._domains[domain][1][verb][0]
 
 
@@ -155,8 +165,11 @@ class ActionName(Model):
     verb: str = Field(pattern=_NAME)
 
     @model_validator(mode="after")
-    def _vocabulary(self) -> ActionName:
-        check_vocabulary(self.domain, self.verb)
+    def _vocabulary(self, info: ValidationInfo) -> ActionName:
+        # Only construction checks the vocabulary. Reading a stored record (model_validate) must
+        # keep a pair a later release added or this one dropped readable (read-forward, _model.py).
+        if info.context and info.context.get("strict_fields"):
+            check_vocabulary(self.domain, self.verb)
         return self
 
 
