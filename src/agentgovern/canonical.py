@@ -4,6 +4,18 @@ RFC 8785 (JCS) rules, restricted further: integers only (floats are rejected, mo
 ``Decimal`` serialized as a string), strings encoded as given with no Unicode normalization,
 object keys sorted by UTF-16 code units, no insignificant whitespace, UTF-8 output.
 
+Number policy (M0-CR-21):
+
+- ``int`` is written exactly, whatever its size (RFC 8785 peers that use IEEE doubles would round
+  above 2**53, so a value that must be portable should be a ``Decimal`` string).
+- ``float`` is rejected with :class:`FloatNotAllowedError`, a ``ValueError``. There is no registered
+  reason code for it yet, so intake (M2) must catch it and map it to its own reason; until then a
+  CLI path that meets it reports ``internal_error``.
+- ``Decimal`` has ONE encoding: the plain positional form of the normalized value, as a JSON
+  string, with no exponent, no trailing zeros and no negative zero. ``1.50``, ``1.5``, ``15E-1``
+  all give ``"1.5"``; ``-0``, ``0.00`` give ``"0"``; ``1E+3`` gives ``"1000"``. Equal amounts
+  therefore have equal digests. An exponent beyond +-1000 is rejected.
+
 These two functions are the only place hashed data is serialized.
 """
 
@@ -16,6 +28,24 @@ from decimal import Decimal
 from typing import Any
 
 
+class FloatNotAllowedError(ValueError):
+    """A float reached canonical encoding. Use ``int`` or a ``Decimal`` (money) instead."""
+
+
+_MAX_EXPONENT = 1000
+
+
+def _decimal_text(d: Decimal) -> str:
+    if not d.is_finite():
+        raise ValueError(f"Decimal must be finite, got {d!r}")
+    norm = d.normalize()
+    exponent = norm.as_tuple().exponent
+    if isinstance(exponent, int) and abs(exponent) > _MAX_EXPONENT:
+        raise ValueError(f"Decimal exponent out of range (+-{_MAX_EXPONENT}), got {d!r}")
+    text = format(norm, "f")
+    return "0" if norm == 0 else text
+
+
 def _encode(obj: Any) -> str:  # noqa: ANN401, PLR0911 - any JSON-like value
     if obj is None:
         return "null"
@@ -26,11 +56,11 @@ def _encode(obj: Any) -> str:  # noqa: ANN401, PLR0911 - any JSON-like value
     if isinstance(obj, int):
         return str(int(obj))
     if isinstance(obj, float):
-        raise TypeError(f"floats are not allowed in canonical data (got {obj!r}); use int or Decimal")
+        raise FloatNotAllowedError(
+            f"floats are not allowed in canonical data (got {obj!r}); use int or Decimal"
+        )
     if isinstance(obj, Decimal):
-        if not obj.is_finite():
-            raise ValueError(f"Decimal must be finite, got {obj!r}")
-        return json.dumps(str(obj), ensure_ascii=False)
+        return json.dumps(_decimal_text(obj), ensure_ascii=False)
     if isinstance(obj, str):
         return json.dumps(obj, ensure_ascii=False)
     if isinstance(obj, Mapping):

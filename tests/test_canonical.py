@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from agentgovern.canonical import canonical_bytes, digest
+from agentgovern.canonical import FloatNotAllowedError, canonical_bytes, digest
 
 pytestmark = pytest.mark.req("IN-1")
 
@@ -14,8 +14,8 @@ pytestmark = pytest.mark.req("IN-1")
 def test_golden_bytes_and_digest() -> None:
     obj = {"b": [1, True, None, "é€"], "a": {"z": 0, "y": -5}, "dec": Decimal("1.50")}
     raw = canonical_bytes(obj)
-    assert raw == '{"a":{"y":-5,"z":0},"b":[1,true,null,"é€"],"dec":"1.50"}'.encode()
-    assert digest(obj) == "sha256:717dc81fa34c118c83d2c0565b27d073c5e05c92bcddd219505640a530853f8a"
+    assert raw == '{"a":{"y":-5,"z":0},"b":[1,true,null,"é€"],"dec":"1.5"}'.encode()
+    assert digest(obj) == "sha256:87fe3d4c2bdec938e568568a464e97e7d389a4e744c594e14142c904c6205a46"
 
 
 def test_digest_golden_fixed() -> None:
@@ -42,7 +42,7 @@ def test_control_chars_escaped_and_tuple_as_list() -> None:
 
 @pytest.mark.parametrize("bad", [1.5, float("nan"), {"a": [0.1]}])
 def test_floats_rejected(bad: object) -> None:
-    with pytest.raises(TypeError, match="float"):
+    with pytest.raises(FloatNotAllowedError, match="float"):
         canonical_bytes(bad)
 
 
@@ -59,3 +59,36 @@ def test_other_types_and_keys_rejected() -> None:
 
 def test_bool_and_int_literals() -> None:
     assert canonical_bytes([True, False, 0, 10**20]) == b"[true,false,0,100000000000000000000]"
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        ("1.50", "1.5"),
+        ("1.5", "1.5"),
+        ("-0", "0"),
+        ("-0.0", "0"),
+        ("0.00", "0"),
+        ("1E+3", "1000"),
+        ("1000", "1000"),
+        ("100E-2", "1"),
+        ("-12.340", "-12.34"),
+        ("1E-7", "0.0000001"),
+    ],
+)
+def test_decimal_has_one_encoding(value: str, text: str) -> None:
+    assert canonical_bytes(Decimal(value)) == f'"{text}"'.encode()
+
+
+def test_equal_decimals_have_equal_digests() -> None:
+    assert digest({"a": Decimal("1.50")}) == digest({"a": Decimal("1.5")}) == digest({"a": Decimal("15E-1")})
+
+
+def test_float_error_is_a_value_error_with_guidance() -> None:
+    with pytest.raises(ValueError, match="Decimal"):
+        canonical_bytes(0.5)
+
+
+def test_decimal_with_absurd_exponent_is_rejected() -> None:
+    with pytest.raises(ValueError, match="exponent"):
+        canonical_bytes(Decimal("1E+100000"))

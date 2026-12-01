@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 import agentgovern.context as mod
 from agentgovern.action import Action, ActionName, Producer
-from agentgovern.canonical import canonical_bytes, digest
+from agentgovern.canonical import FloatNotAllowedError, canonical_bytes, digest
 from agentgovern.context import RunContext, new_ulid
 from agentgovern.decision import COMBINATION_ORDER, Decision, Outcome
 from agentgovern.schemas import generated_schemas, write_schemas
@@ -161,7 +161,7 @@ def test_action_roundtrip_and_golden() -> None:
 
 
 def test_action_float_args_rejected() -> None:
-    with pytest.raises(TypeError, match="float"):
+    with pytest.raises(FloatNotAllowedError, match="float"):
         make_action({"x": 1.5})
 
 
