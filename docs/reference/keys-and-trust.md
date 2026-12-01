@@ -26,11 +26,16 @@ Both files are in `<store>/secrets/` (the directory is `0700`). Neither is ever 
 | File | Holds | Mode |
 |---|---|---|
 | `key-<key_id>.pem` | The private key, PKCS8 PEM, no passphrase | `0600` |
-| `key-<key_id>.json` | The public record: `{key_id, alg, purpose, created_at, public_key}` | `0600` |
+| `key-<key_id>.json` | The public record: `{key_id, alg, purpose, created_at, public_key}`, plus `purpose_sig` | `0600` |
+| `key-<key_id>.pending` | Only while a rotation is unfinished (see [Rotation](#rotation)) | `0600` |
 
-`public_key` is unpadded base64url of the raw key. `created_at` is `YYYY-MM-DDTHH:MM:SS.ffffffZ`. The private key is never written to the ledger, config, telemetry or a log, and a signer object cannot be printed, copied or pickled.
+`purpose_sig` is the key's own signature over its `key_id`, `purpose` and `created_at`, under the domain `agentgovern.key.purpose.v1`. An edited purpose or creation time makes the record unreadable. It is not part of the published record or of `key_id`.
 
-Loading a private key is refused (`signing_key_missing`, exit 4) if the file is missing, is not a plain file, is not mode `0600`, is not an Ed25519 key, or does not match its `key_id`. A key that exists but cannot be used never falls back to unsigned checkpoints. With no `ledger` key at all, checkpoints are written unsigned.
+`public_key` is unpadded base64url of the raw key. Only the canonical text form of base64url is accepted, for keys and signatures. `created_at` is `YYYY-MM-DDTHH:MM:SS.ffffffZ`. The private key is never written to the ledger, config, telemetry or a log, and a signer object cannot be printed, copied or pickled.
+
+Loading a private key is refused (`signing_key_missing`, exit 4) if `secrets/` is not mode `0700` or is a link, if the file is missing, a link, not a plain file or not mode `0600`, if either is owned by another user, or if the file is not an Ed25519 key or does not match its `key_id`.
+
+A key that exists but cannot be used never falls back to unsigned checkpoints or to an older key. A key whose record is missing or unreadable (its purpose is then unknown) stops all signing that picks the newest key: restore it from a backup, or move its files out of `secrets/`. `doctor` reports it under `keys.ledger`, and `init` does not make another key while it is there. With no `ledger` key at all, checkpoints are written unsigned.
 
 The OS keychain is not built. It would sit behind the `Signer` protocol.
 
@@ -88,7 +93,11 @@ The signer is the store's newest `ledger` key (by `created_at`).
 |---|---|---|
 | `self` | This installation made the key and nobody vouches for it. Proves the chain was not edited since signing. Never read as attribution. | No. Never consulted. |
 | `keyed` | The key is listed in a trust file under a signer name, so the signature can be attributed. | Yes. Always checked again by the verifier. |
-| `unsigned` | The artifact has no signature, no `key_id`, no `alg`. Valid, and labelled. | No |
+| `unsigned` | The artifact has no signature, no `key_id`, no `alg`. Valid, and labelled, only in a store that has never signed. | No |
+
+A store with a `ledger` key or any signed checkpoint or seal must be signed: there an unsigned one is `invalid` (`bad_signature`).
+
+A `self` result never consults the trust file, so revocation does not apply to it: a signature made with a revoked key and labelled `self` still reads `integrity only (self-attested)`. It never claims who signed. To make revocation count, require `keyed` results (design §11.4).
 
 The label is decided at signing time by whether the signer was configured with a name. The verifier does not trust the label: it repeats the decision from the trust file. A `keyed` claim that the trust file does not support is `untrusted key`, which fails (exit 6). The writer opens the ledger with no signer name, so every checkpoint and seal that `agentgovern` writes itself is `self`. `keyed` is produced only by a library caller that passes a signer name.
 
@@ -108,7 +117,7 @@ A trust file lists the keys a verifier accepts. Without one, a `keyed` claim is 
 
 Rules:
 
-- The overlay only adds entries. It cannot remove or narrow a repo entry.
+- The overlay only adds entries. It cannot remove or narrow a repo entry. Because entries add up, an overlay entry can accept a key for longer than the repo entry does, for example past the repo's `not_after`.
 - A revocation in either file wins.
 - A pinned file must exist. A missing repo file or overlay is an empty list.
 - If the repo and the overlay are the same path, it is read once.
@@ -157,11 +166,12 @@ Times are `YYYY-MM-DDTHH:MM:SS.ffffffZ` text or a TOML offset date-time. A bare 
 Rotation replaces a key. It is a library call (`rotate_key`) in 0.1.0. It does this, in order:
 
 1. Opens the old key (the newest of the purpose, or the one named). With none, it fails with `signing_key_missing` before anything is created.
-2. Creates the new key.
+2. Creates the new key, marked pending. A pending key left by an earlier attempt is used instead.
 3. Publishes both public keys.
 4. Appends one `agentgovern.key.rotated.v1` record with `ctx: null`.
+5. Removes the pending mark.
 
-Nothing is deleted. If the append fails, the new key stays on disk unused. Run rotation again to use it.
+No key is deleted. A pending key does not sign and cannot be retired, so if the append fails the old key goes on signing. Run rotation again to finish. If the process dies between steps 4 and 5, the old key goes on signing until the rerun, which appends the same link a second time.
 
 ### The record
 
@@ -179,6 +189,7 @@ A record is also `invalid` if a field is missing or of the wrong type, `alg` is 
 - Rotation does not edit `trust.toml`. To make the new key `keyed`, list it. List the old key too, with a window that covers `rotated_at`: the rotation record itself is judged with the trust file, and the old key must be accepted at `rotated_at`.
 - The old key stops being accepted for any checkpoint or seal made at or after `rotated_at`, whatever its window says. Before `rotated_at` it still verifies. The `rotation` and `rotation-superseded` vectors test this.
 - A verifier that holds only the first key can walk the rotation records to later keys, because each record carries the next public key. `verify` does this for keys that it cannot find elsewhere.
+- The library's chain walk (`verify_rotation_chain`) refuses a change of purpose, a `rotated_at` that does not increase, and a key that comes back. An exact repeat of the last link is accepted.
 
 ### Lost keys
 

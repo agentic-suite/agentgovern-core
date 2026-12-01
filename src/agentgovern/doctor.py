@@ -283,18 +283,30 @@ def check_key_files(ctx: DoctorContext) -> Outcome:
 
 
 def check_ledger_key(ctx: DoctorContext) -> Outcome:
-    """A ``ledger`` key must exist once the store exists, or checkpoints are written unsigned (Q19)."""
-    from agentgovern.record.sign.keys import list_keys  # noqa: PLC0415
+    """A usable ``ledger`` key must exist once the store exists (Q19); an unusable one is a failure."""
+    from agentgovern.record.sign.keys import is_pending, load_private, scan_keys  # noqa: PLC0415
 
     if not ctx.store.path.is_dir():
         return "ok", "not created yet", None
-    keys = list_keys(ctx.store.path, "ledger")
-    if not keys:
-        return (
-            "warn",
-            "no ledger signing key; checkpoints are written unsigned",
-            "Run agentgovern init to create the ledger key",
-        )
+    restore = "Restore the key from a backup; no second key is made while one is unreadable"
+    try:
+        found = scan_keys(ctx.store.path)
+        if found.unreadable:
+            names = ", ".join(f"key-{key_id}" for key_id in found.unreadable[:5])
+            return "fail", f"unreadable signing key(s), so nothing is signed: {names}", restore
+        made = [r for r in found.records if r.purpose == "ledger"]
+        keys = [r for r in made if not is_pending(ctx.store.path, r.key_id)]
+        if made and not keys:
+            return "fail", "the only ledger key is pending an unfinished rotation", restore
+        if not keys:
+            return (
+                "warn",
+                "no ledger signing key; checkpoints are written unsigned",
+                "Run agentgovern init to create the ledger key",
+            )
+        load_private(ctx.store.path, keys[-1].key_id)
+    except AgentgovernError as exc:
+        return "fail", f"the ledger key cannot be used: {exc.message}", restore
     return "ok", f"ledger key {keys[-1].key_id[:12]} (created {keys[-1].created_at})", None
 
 

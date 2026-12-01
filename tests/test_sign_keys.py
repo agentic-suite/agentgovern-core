@@ -33,6 +33,7 @@ from agentgovern.record.sign.keys import (
     list_keys,
     load_private,
     read_record,
+    scan_keys,
 )
 
 pytestmark = pytest.mark.req("RE-20")
@@ -107,7 +108,7 @@ def test_private_key_is_a_0600_file_in_secrets(store: Path) -> None:
     assert mode_of(meta) == 0o600
     assert mode_of(store / "secrets") == 0o700
     assert pem.read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
-    assert json.loads(meta.read_text()) == rec.to_dict()
+    assert json.loads(meta.read_text()) == rec.sidecar_dict()
 
 
 def test_metadata_file_has_no_private_material(store: Path) -> None:
@@ -212,7 +213,7 @@ def test_non_ed25519_private_file_is_refused(store: Path) -> None:
         lambda d: d.pop("created_at"),
     ],
 )
-def test_tampered_record_is_refused_and_skipped(
+def test_tampered_record_is_refused_and_reported(
     store: Path, mutate: Callable[[dict[str, Any]], object]
 ) -> None:
     rec = generate_key(store, "ledger", FakeClock())
@@ -222,7 +223,9 @@ def test_tampered_record_is_refused_and_skipped(
     meta.write_text(json.dumps(data))
     with pytest.raises(AgentgovernError):
         read_record(store, rec.key_id)
-    assert list_keys(store) == []
+    assert scan_keys(store).unreadable == (rec.key_id,)
+    with pytest.raises(AgentgovernError):
+        list_keys(store)
 
 
 def test_malformed_record_json_is_refused(store: Path) -> None:
