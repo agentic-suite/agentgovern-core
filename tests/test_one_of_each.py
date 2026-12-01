@@ -232,3 +232,33 @@ def test_private_directory_creator_home_and_plain_mkdir_pass(tmp_path: Path) -> 
 def test_longer_pattern_embedding_the_class_is_not_a_copy(tmp_path: Path) -> None:
     body = 'import re\nX = re.compile(r"^\\s*([a-zA-Z0-9_-]+)\\s*=")\n'
     assert _bad(tmp_path, body) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import hashlib\nh = hashlib.sha256(b'x')\n",
+        "from hashlib import sha256\n",
+        "import hashlib as hl\nh = hl.sha256(b'x')\n",
+    ],
+)
+def test_sha256_outside_its_homes_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body)
+    assert out, out
+    assert all("hashlib.sha256" in line for line in out)
+
+
+def test_sha256_homes_and_tolerated_files_pass(tmp_path: Path) -> None:
+    body = "import hashlib\nh = hashlib.sha256(b'x')\n"
+    assert _bad(tmp_path, body, name="canonical.py") == []
+    assert _bad(tmp_path / "b", body, name="record/sign/keys.py") == []
+    assert _bad(tmp_path / "c", body, name="registry.py") == []
+    assert _bad(tmp_path / "d", "import hashlib\nh = hashlib.sha512(b'x')\n") == []
+
+
+def test_json_dumps_inside_ledger_fails_outside_passes(tmp_path: Path) -> None:
+    body = "import json\nx = json.dumps({})\n"
+    out = _bad(tmp_path, body, name="record/ledger/writer.py")
+    assert len(out) == 1, out
+    assert "record/ledger/" in out[0]
+    assert _bad(tmp_path / "b", body, name="other.py") == []

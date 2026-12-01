@@ -1,0 +1,17 @@
+{
+  "breaks": [],
+  "complete": "unknown",
+  "exit": 0,
+  "first_bad_seq": null,
+  "gaps": [],
+  "intact": true,
+  "note": "a session.purged event names two tombstoned records",
+  "purges": [
+    12
+  ],
+  "tombstones": [
+    3,
+    4
+  ],
+  "warnings": []
+}

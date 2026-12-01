@@ -1,0 +1,14 @@
+{
+  "breaks": [],
+  "complete": "no",
+  "exit": 7,
+  "first_bad_seq": null,
+  "gaps": [
+    6
+  ],
+  "intact": true,
+  "note": "a recording-gap record; intact but not complete",
+  "purges": [],
+  "tombstones": [],
+  "warnings": []
+}

@@ -1,0 +1,21 @@
+{
+  "breaks": [
+    [
+      6,
+      "prev_hash_mismatch"
+    ],
+    [
+      6,
+      "seq_gap"
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 6,
+  "gaps": [],
+  "intact": false,
+  "note": "record 5 removed",
+  "purges": [],
+  "tombstones": [],
+  "warnings": []
+}

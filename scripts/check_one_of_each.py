@@ -60,6 +60,14 @@ RE_FUNCS: frozenset[str] = frozenset(
     {"compile", "match", "fullmatch", "search", "sub", "findall", "finditer", "split"}
 )
 
+# Ledger rules (design/ledger.md 2.2). ``hashlib.sha256`` lives in canonical.py and the signing key
+# module; ledger lines are encoded by ``canonical`` through ``record/ledger/envelope.py``, never by
+# ``json.dumps`` inside ``record/ledger/``.
+SHA256_HOMES: frozenset[str] = frozenset({"canonical.py", "record/sign/keys.py"})
+# Tolerated until they move to ``canonical.digest``: a registry id and an install file digest (M0).
+SHA256_TOLERATED: frozenset[str] = frozenset({"registry.py", "install.py"})
+LEDGER_DIR = "record/ledger/"
+
 # Existing json.dumps(sort_keys=...) uses outside canonical.py that are tolerated for now.
 # Modules allowed to call json.dumps(sort_keys=...) besides canonical.py. Empty: use
 # canonical.sorted_json for any sorted JSON output.
@@ -205,11 +213,43 @@ def _check_calls(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
             yield node.lineno, f"sys.exit with a literal exit code outside {EXIT_HOME}"
 
 
+def _check_ledger(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
+    """``hashlib.sha256`` outside its homes; ``json.dumps`` inside ``record/ledger/``."""
+    aliases = _aliases(tree)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "hashlib"
+            and node.level == 0
+            and any(a.name == "sha256" for a in node.names)
+            and not _sha256_allowed(rel)
+        ):
+            yield node.lineno, "hashlib.sha256 imported outside canonical.py and record/sign/keys.py"
+        if not isinstance(node, ast.Call):
+            continue
+        name = _dotted(node.func)
+        if name is None:
+            continue
+        resolved = _resolve(name, aliases)
+        if resolved == "hashlib.sha256" and not _sha256_allowed(rel):
+            yield node.lineno, "hashlib.sha256 called outside canonical.py and record/sign/keys.py"
+        if rel.startswith(LEDGER_DIR) and _tail2(resolved) == "json.dumps":
+            yield (
+                node.lineno,
+                "json.dumps in record/ledger/; encode ledger lines with canonical via envelope.py",
+            )
+
+
+def _sha256_allowed(rel: str) -> bool:
+    return rel in SHA256_HOMES or rel in SHA256_TOLERATED
+
+
 def _check_file(path: Path, rel: str) -> Iterator[tuple[int, str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     yield from _check_declarations(tree, rel)
     yield from _check_calls(tree, rel)
     yield from _check_duplicates(tree, rel)
+    yield from _check_ledger(tree, rel)
 
 
 def scan(root: Path) -> list[str]:

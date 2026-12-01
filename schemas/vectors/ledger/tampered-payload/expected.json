@@ -1,0 +1,17 @@
+{
+  "breaks": [
+    [
+      5,
+      "payload_mismatch"
+    ]
+  ],
+  "complete": "unknown",
+  "exit": 6,
+  "first_bad_seq": 5,
+  "gaps": [],
+  "intact": false,
+  "note": "payload edited, digest and hash untouched",
+  "purges": [],
+  "tombstones": [],
+  "warnings": []
+}

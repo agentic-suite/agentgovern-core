@@ -1,0 +1,24 @@
+{
+  "breaks": [],
+  "complete": "unknown",
+  "exit": 0,
+  "first_bad_seq": null,
+  "gaps": [],
+  "intact": true,
+  "note": "a type this build does not know: intact, a warning",
+  "purges": [],
+  "registered_types": [
+    "agentgovern.ledger.genesis.v1",
+    "agentgovern.decision.v1",
+    "agentgovern.recording-gap.v1",
+    "agentgovern.ledger.tombstoned.v1",
+    "agentgovern.session.purged.v1"
+  ],
+  "tombstones": [],
+  "warnings": [
+    [
+      7,
+      "unregistered_type"
+    ]
+  ]
+}
