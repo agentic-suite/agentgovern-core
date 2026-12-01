@@ -144,25 +144,62 @@ def _unreadable(path: Path, why: str) -> AgentgovernError:
     )
 
 
-def _entry_from(path: Path) -> Entry:
+class _BadEntryError(Exception):
+    """Why one metadata file cannot be used."""
+
+
+def _count(value: object) -> int:
+    """A non-negative integer, and nothing that merely converts to one (``1e999``, ``true``, ``"3"``)."""
+    if type(value) is not int or value < 0:
+        raise _BadEntryError("a number is out of range or not an integer")
+    return value
+
+
+def _load(path: Path) -> Entry:
+    """The entry in ``path``. The id is the filename's; the body must say the same or it is refused.
+
+    No path is ever built from what the body says.
+    """
     try:
+        if path.is_symlink() or not path.is_file():
+            raise _BadEntryError("not a regular file")
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw["id"] != path.stem:
+            raise _BadEntryError("its id does not match its filename")
         return Entry(
-            id=str(raw["id"]),
+            id=path.stem,
             received_at=str(raw["received_at"]),
             source=str(raw["source"]),
-            size=int(raw["size"]),
+            size=_count(raw["size"]),
             digest=str(raw["digest"]),
             reason=str(raw["reason"]),
             dropped=bool(raw.get("dropped", False)),
-            requeued_seq=None if raw.get("requeued_seq") is None else int(raw["requeued_seq"]),
+            requeued_seq=None if raw.get("requeued_seq") is None else _count(raw["requeued_seq"]),
         )
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise _unreadable(path, type(exc).__name__) from exc
+    except _BadEntryError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, RecursionError) as exc:
+        raise _BadEntryError(type(exc).__name__) from exc
 
 
 def _metadata(entry: Entry) -> bytes:
     return sorted_json(entry.as_dict() | {"requeued_seq": entry.requeued_seq}).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class Problem:
+    """A metadata file that cannot be used. It is reported and left where it is."""
+
+    name: str
+    why: str
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What one pass over the directory found: usable entries (oldest first) and problems."""
+
+    entries: tuple[Entry, ...] = ()
+    problems: tuple[Problem, ...] = ()
 
 
 class RejectsStore:
@@ -192,20 +229,35 @@ class RejectsStore:
 
     # ------------------------------------------------------------------ reading
 
-    def entries(self) -> list[Entry]:
-        """Every entry, oldest first (ULID order). A corrupt metadata file is ``store_unreadable``."""
+    def scan(self) -> Scan:
+        """Read every entry. One bad file is a :class:`Problem`, never a failure of the whole store."""
         if not self.directory.is_dir():
-            return []
-        paths = sorted(p for p in self.directory.glob("*.json") if _ULID.fullmatch(p.stem))
-        return [_entry_from(p) for p in paths]
+            return Scan()
+        entries: list[Entry] = []
+        problems: list[Problem] = []
+        for path in sorted(self.directory.glob("*.json")):
+            if not _ULID.fullmatch(path.stem):
+                continue
+            try:
+                entries.append(_load(path))
+            except _BadEntryError as exc:
+                problems.append(Problem(path.name, str(exc)))
+        return Scan(tuple(entries), tuple(problems))
+
+    def entries(self) -> list[Entry]:
+        """Every usable entry, oldest first (ULID order)."""
+        return list(self.scan().entries)
 
     def get(self, reject_id: str) -> Entry:
         if not _ULID.fullmatch(reject_id):
             raise _not_found(f"{reject_id!r} is not a rejects id.")
         path = self.directory / f"{reject_id}.json"
-        if not path.is_file():
+        if not path.exists():
             raise _not_found(f"There is no rejects entry {reject_id}.")
-        return _entry_from(path)
+        try:
+            return _load(path)
+        except _BadEntryError as exc:
+            raise _unreadable(path, str(exc)) from exc
 
     def _bytes(self, entry: Entry) -> bytes:
         if entry.dropped:

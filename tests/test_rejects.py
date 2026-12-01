@@ -136,14 +136,20 @@ def test_a_store_without_rejects_lists_nothing(store: Path) -> None:
     assert rejects.RejectsStore(store, _guard()).entries() == []
 
 
-def test_corrupt_metadata_fails_closed(store: Path, tmp_path: Path) -> None:
+def test_corrupt_metadata_is_reported_and_does_not_disable_the_store(store: Path, tmp_path: Path) -> None:
     with _ledger(tmp_path) as ledger:
         rs = rejects.RejectsStore(store, _guard())
         entry = rs.put(ledger, b"a", source="s", reason="r")
-    (store / "rejects" / f"{entry.id}.json").write_text("{not json")
-    with pytest.raises(AgentgovernError) as err:
-        rs.entries()
-    assert err.value.reason == "store_unreadable"
+        (store / "rejects" / f"{entry.id}.json").write_text("{not json")
+        assert rs.entries() == []
+        assert [p.name for p in rs.scan().problems] == [f"{entry.id}.json"]
+        with pytest.raises(AgentgovernError) as err:
+            rs.get(entry.id)
+        assert err.value.reason == "store_unreadable"
+        new = rs.put(ledger, b"b", source="s", reason="r")  # the new reject is not lost
+        assert [e.id for e in rs.clear(ledger, reason="tidy")] == [new.id]
+    assert (store / "rejects" / f"{entry.id}.json").exists()  # left for a human
+    assert (store / "rejects" / f"{entry.id}.bin").exists()
 
 
 def test_the_count_bound_evicts_the_oldest_and_says_so(store: Path, tmp_path: Path) -> None:
@@ -336,6 +342,27 @@ def test_a_secret_straddling_the_cut_never_shows(store: Path, tmp_path: Path, cl
             assert not any(m.start() < len(shown) < m.end() for m in re.finditer(whole, full)), inside
 
 
+# ---------------------------------------------------------------- M1-CR-VER-06
+
+
+@pytest.mark.parametrize("bad_id", ["../victim", "..", "01ARZ3NDEKTSV4RRFFQ69G5FAV", 7, None])
+def test_the_id_comes_from_the_filename_and_the_body_must_match(
+    store: Path, tmp_path: Path, bad_id: object
+) -> None:
+    (store / "victim.bin").write_bytes(b"keep me")
+    (store / "victim.json").write_text("{}")
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard())
+        entry = rs.put(ledger, b"a", source="s", reason="r")
+        meta = store / "rejects" / f"{entry.id}.json"
+        meta.write_text(json.dumps(json.loads(meta.read_text()) | {"id": bad_id}))
+        assert rs.entries() == []
+        assert [p.name for p in rs.scan().problems] == [meta.name]
+        assert rs.clear(ledger, reason="tidy") == []
+    assert (store / "victim.bin").read_bytes() == b"keep me"
+    assert (store / "victim.json").exists()
+
+
 # ---------------------------------------------------------------- M1-CR-VER-07
 
 
@@ -390,3 +417,30 @@ def test_two_spellings_of_one_directory_are_caught_by_identity(
     real = os.path.samefile
     monkeypatch.setattr(os.path, "samefile", lambda a, b: Path(a).name == "ALIAS" or real(a, b))
     assert not rejects.is_exportable(store, store / "ALIAS" / "x")
+
+
+# ---------------------------------------------------------------- M1-CR-VER-08
+
+
+@pytest.mark.parametrize("kind", ["overflow", "array", "string", "not-utf8", "too-deep", "directory"])
+def test_any_bad_metadata_is_one_problem_not_a_failure(store: Path, tmp_path: Path, kind: str) -> None:
+    with _ledger(tmp_path) as ledger:
+        rs = rejects.RejectsStore(store, _guard(), max_entries=1)
+        good = rs.put(ledger, b"a", source="s", reason="r")
+        bad = store / "rejects" / "00000000000000000000000000.json"
+        doc = json.loads((store / "rejects" / f"{good.id}.json").read_text()) | {"id": bad.stem}
+        bodies = {
+            "overflow": json.dumps(doc).replace('"size": 1,', '"size": 1e999,').encode(),
+            "array": b"[1]",
+            "string": b'"text"',
+            "not-utf8": b"\xff\xfe",
+            "too-deep": b"[" * 100_000 + b"]" * 100_000,
+        }
+        if kind == "directory":
+            bad.mkdir()
+        else:
+            bad.write_bytes(bodies[kind])
+        assert [e.id for e in rs.entries()] == [good.id]
+        assert [p.name for p in rs.scan().problems] == [bad.name]
+        new = rs.put(ledger, b"b", source="s", reason="r")
+        assert new.id in {e.id for e in rs.entries()}
