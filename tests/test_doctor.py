@@ -40,6 +40,7 @@ IDS = [
     "keys.files",
     "keys.ledger",
     "store.disk_free",
+    "ledger.chain",
     "sockets.dir_modes",
     "clock.skew",
     "python.version",

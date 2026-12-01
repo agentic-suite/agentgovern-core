@@ -3,7 +3,8 @@
 One file ``ledger.db``. Table ``records`` holds the same canonical line the JSON Lines sink stores,
 without its newline, so the verifier reads identical bytes from either sink. Hash and chain are never
 computed in SQL: SQLite supplies atomic multi-row commit and nothing more. The ``segments`` and
-``checkpoints`` tables are created here and filled by the checkpoint work (1.6).
+``checkpoints`` tables hold seals and checkpoints (``CheckpointStore`` methods at the end of the class,
+design §8, WBS 1.6); a segment is a logical range of ``records``, so rotation writes only the seal.
 """
 
 from __future__ import annotations
@@ -228,6 +229,68 @@ class SqliteSink:
             ).rowcount
             if changed == 0:
                 raise IndexError(f"no record at seq {seq}")
+
+    # -- checkpoints, seals, rotation, tripwire (CheckpointStore, design §8) ------------------
+
+    def tripwire(self) -> object:
+        """``PRAGMA data_version`` (changes when another connection commits) and the file stamps.
+
+        The stamps catch an edit made to ``ledger.db`` or its ``-wal`` file behind SQLite's back; ``ctime``
+        cannot be set back. A monitoring aid, not a security boundary (§8.4).
+        """
+        assert self._path is not None  # noqa: S101 - set together with the connection
+        version = self._db().execute("PRAGMA data_version").fetchone()[0]
+        stamps: list[tuple[int, int, int, int]] = []
+        for suffix in ("", *_SIDECARS[:1]):
+            try:
+                info = self._path.with_name(self._path.name + suffix).stat()
+            except FileNotFoundError:
+                stamps.append((0, 0, 0, 0))
+            else:
+                stamps.append((info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+        return (version, tuple(stamps))
+
+    def last_line(self) -> bytes | None:
+        row = self._db().execute("SELECT line FROM records ORDER BY seq DESC LIMIT 1").fetchone()
+        return None if row is None else bytes(row[0])
+
+    def put_checkpoint(self, seq: int, body: bytes) -> bytes | None:
+        return self._put_once("checkpoints", "seq", seq, body)
+
+    def put_seal(self, ident: str, body: bytes) -> bytes | None:
+        return self._put_once("segments", "id", ident, body)
+
+    def _put_once(self, table: str, key: str, value: int | str, body: bytes) -> bytes | None:
+        """Write-once: the body already stored is returned, never replaced."""
+        with self._tx() as con:
+            row = con.execute(f"SELECT body FROM {table} WHERE {key} = ?", (value,)).fetchone()  # noqa: S608
+            if row is not None:
+                return bytes(row[0])
+            con.execute(f"INSERT INTO {table}({key}, body) VALUES (?, ?)", (value, body))  # noqa: S608
+        return None
+
+    def checkpoint_bodies(self) -> list[tuple[int, bytes]]:
+        rows = self._db().execute("SELECT seq, body FROM checkpoints ORDER BY seq")
+        return [(int(seq), bytes(body)) for seq, body in rows]
+
+    def seal_bodies(self) -> list[tuple[str, bytes]]:
+        rows = self._db().execute("SELECT id, body FROM segments ORDER BY id")
+        return [(str(ident), bytes(body)) for ident, body in rows]
+
+    def segment_files(self) -> list[tuple[str, int]]:
+        return []  # segments are logical ranges of ``records``
+
+    def active_bytes(self, first_seq: int) -> int:
+        row = (
+            self._db()
+            .execute("SELECT COALESCE(SUM(LENGTH(line)), 0) FROM records WHERE seq >= ?", (first_seq,))
+            .fetchone()
+        )
+        return int(row[0])
+
+    def rotate(self, ident: str) -> None:
+        """Nothing to do: the next segment begins at the next ``seq``."""
+        self._db()
 
 
 register_sink("sqlite", SqliteSink)

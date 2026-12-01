@@ -19,7 +19,7 @@ from agentgovern import layout
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Config
 from agentgovern.errors import AgentgovernError
-from agentgovern.record.ledger import recovery
+from agentgovern.record.ledger import checkpoint, recovery
 from agentgovern.record.ledger.envelope import GENESIS_PREV, Envelope, check_size, ts_text
 from agentgovern.record.ledger.lock import WriterLock
 from agentgovern.record.ledger.sink import (
@@ -80,6 +80,7 @@ class Ledger:
         self._tip: Tip | None = None
         self._health = Health()
         self._open = False
+        self._monitor: checkpoint.Monitor | None = None  # continuous verify (1.6); None for MemorySink
         self.recovery = RecoveryReport()
 
     # ------------------------------------------------------------------ opening and closing
@@ -96,6 +97,10 @@ class Ledger:
         durability: str = "per-record",
         redactor: Redactor = DEFAULT,
         sink_name: str | None = None,
+        checkpoint_every: int = 1000,
+        segment_checkpoints: int = 10,
+        full_verify_every: int = 100_000,
+        checkpoint_signer: checkpoint.CheckpointSigner | None = None,
     ) -> Ledger:
         """Take the writer lock, recover a torn tail and read the tip, or raise.
 
@@ -119,17 +124,27 @@ class Ledger:
         try:
             sink.open(ledger_dir)
             ledger._tip, ledger.recovery = recovery.start_up(sink)
+            ledger._monitor = checkpoint.Monitor.attach(
+                sink,
+                guard=guard,
+                every=checkpoint_every,
+                segment_checkpoints=segment_checkpoints,
+                full_verify_every=full_verify_every,
+                signer=checkpoint_signer,
+            )
+            if ledger.recovery.torn_bytes:
+                ledger._health = Health(
+                    "degraded",
+                    "torn_tail_recovered",
+                    f"{ledger.recovery.torn_bytes} bytes of an incomplete final line were saved aside",
+                )
+            if ledger._monitor is not None:  # full verify of the whole ledger, then finish what a crash left
+                ledger._apply(ledger._monitor.start())
         except BaseException:
             sink.close()
             lock.release()
             raise
         ledger._open = True
-        if ledger.recovery.torn_bytes:
-            ledger._health = Health(
-                "degraded",
-                "torn_tail_recovered",
-                f"{ledger.recovery.torn_bytes} bytes of an incomplete final line were saved aside",
-            )
         return ledger
 
     def close(self) -> None:
@@ -188,6 +203,7 @@ class Ledger:
         for record in records:
             self._require_registered(record.type)
         self._check_tip()
+        self._check_tripwire()
         stamp = ts_text(self._guard.now())
         built: list[Envelope] = []
         lines: list[bytes] = []
@@ -209,6 +225,8 @@ class Ledger:
             seq, prev = seq + 1, env.hash
         self._write(lines)
         self._tip = Tip(seq=built[-1].seq, hash=built[-1].hash)
+        if self._monitor is not None:  # record check, checkpoint, rotation, periodic full verify (§8.3)
+            self._apply(self._monitor.after_append(built, lines))
         return built
 
     # ------------------------------------------------------------------ steps
@@ -236,6 +254,22 @@ class Ledger:
             "stopped", "chain_broken", "the stored tip is not the tip this writer last wrote"
         )
         raise _stopped(self._health)
+
+    def _check_tripwire(self) -> None:
+        """Has anything but this writer touched the ledger since the last check? (design §8.4)"""
+        if self._monitor is None:
+            return
+        self._apply(self._monitor.before_append())
+        if self._health.state == "stopped":
+            raise _stopped(self._health)
+
+    def _apply(self, finding: checkpoint.Finding | None) -> None:
+        """Health only gets worse here: ``stopped`` is never lowered, ``degraded`` never replaces it."""
+        if finding is None or self._health.state == "stopped":
+            return
+        if finding.state == "degraded" and self._health.state == "degraded":
+            return
+        self._health = Health(finding.state, finding.reason, finding.detail)
 
     def _write(self, lines: list[bytes]) -> None:
         try:
@@ -289,4 +323,7 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
         durability=config.ledger.durability,
         redactor=redactor,
         sink_name=config.ledger.sink if sink is None else None,
+        checkpoint_every=config.ledger.checkpoint_every,
+        segment_checkpoints=config.ledger.segment_checkpoints,
+        full_verify_every=config.ledger.full_verify_every,
     )

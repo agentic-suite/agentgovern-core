@@ -298,6 +298,39 @@ def check_ledger_key(ctx: DoctorContext) -> Outcome:
     return "ok", f"ledger key {keys[-1].key_id[:12]} (created {keys[-1].created_at})", None
 
 
+def check_ledger_chain(ctx: DoctorContext) -> Outcome:
+    """Read-only chain, checkpoint and segment-seal verification of the ledger (design §2.2, §8.3)."""
+    from agentgovern.record.ledger import checkpoint  # noqa: PLC0415 - lazy: doctor stays cheap to import
+
+    folder = ctx.store.path / "ledger"
+    if not folder.is_dir():
+        return "ok", "no ledger yet", None
+    found = checkpoint.check_directory(folder)
+    if found.unreadable:
+        return (
+            "fail",
+            f"the ledger database cannot be read ({found.unreadable})",
+            f"Check the files under {_quote(folder)}; agentgovern never repairs a ledger",
+        )
+    if found.breaks:
+        return (
+            "fail",
+            "ledger chain is broken: " + checkpoint.describe(found.breaks),
+            "Run agentgovern verify for the full report; the writer stops and never repairs a chain",
+        )
+    if found.kind == "none" or not found.records:
+        return "ok", "the ledger is empty", None
+    detail = (
+        f"{found.records} records, {_count(found.checkpoints, 'checkpoint')}, "
+        f"{_count(found.seals, 'sealed segment')}, chain intact"
+    )
+    return "ok", detail, None
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config.loads",
@@ -337,6 +370,12 @@ CHECKS: tuple[Check, ...] = (
         50,
         "A full disk stops the ledger from recording, which fails closed.",
         check_disk_free,
+    ),
+    Check(
+        "ledger.chain",
+        55,
+        "The ledger is the evidence; a broken chain, checkpoint or segment seal means it cannot be trusted.",
+        check_ledger_chain,
     ),
     Check("sockets.dir_modes", 60, "Local sockets are only as private as their directory.", check_sockets),
     Check(
