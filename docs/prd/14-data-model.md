@@ -37,7 +37,7 @@
 | `resource` | `{tool, server?, target, environment, data_class, attributes{}}` |
 | `arguments` | Redacted copy |
 | `args_digest` | `sha256:` over the **unredacted** canonical arguments (used for binding) |
-| `ctx` | RunContext |
+| `ctx` | RunContext, or `null` for system events with no run (genesis, recording gap, recorder state, key rotation); the event registry says which types may carry `null` ([design/ledger.md](../design/ledger.md) §3.5, Q4) |
 | `producer` | `{kind, name, version}` |
 | `result` | `{ok, content_digest, content (redacted), error}` once known |
 

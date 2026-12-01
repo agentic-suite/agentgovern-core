@@ -1,6 +1,6 @@
 # Design — Ledger, signing & event registry (0.1.0-M1)
 
-> **Status:** draft for review (WBS item 1.D0, issue #202). Nothing here is accepted until the owner answers the open questions in [§17](#17-open-questions-decide). No code in M1 starts before that review.
+> **Status:** reviewed 2026-11-30 (WBS item 1.D0, issue #202). The owner accepted every recommendation in [§17](#17-open-questions-decide) as the decision on 2026-11-30. M1 code may start.
 >
 > **BLUF:** one ledger, one writer. Every record is one envelope `agentgovern.event.v1`. The hash covers `{seq, ts, type, ctx, payload_digest, prev_hash}` and never the payload, so a tombstone leaves the chain verifiable (D-11). A kill at any byte leaves a ledger that verifies to its last complete record. JSON Lines and SQLite store the same canonical lines, so one verifier and one set of conformance vectors serve both sinks. Checkpoints every 1000 records are signed by a purpose-bound Ed25519 key; a verifier fails closed on an unknown key and labels a self-attested signature "integrity only". Every event type is registered with a JSON Schema. `agentgovern verify` recomputes everything offline and never trusts the writer.
 >
@@ -681,9 +681,9 @@ Collision rules for parallel agents:
 
 ## 17. Open questions [DECIDE]
 
-Each is a choice the PRDs leave open or a PRD-visible change. The recommended answer is what this doc assumes until the owner decides. Q1, Q2, Q3, Q4, Q20 and Q24 change hashed or signed bytes or published ids (tier 0) and need an answer before code.
+Each is a choice the PRDs leave open or a PRD-visible change. **Decided 2026-11-30:** the owner accepted every recommendation below as the decision. Q1, Q2, Q3, Q4, Q20 and Q24 fix hashed or signed bytes or published ids (tier 0) and are frozen from 0.1.0. The PRD 14 §8 amendment (Q4) is made with this review; the PRD 19 §4 amendment (Q11) lands with 1.1, which registers the reason codes. Where the body of this doc says **[DECIDE Qn]** or "Recommended", read it as decided.
 
-| # | Question | Recommendation | Affects |
+| # | Question | Decision (accepted 2026-11-30) | Affects |
 |---|---|---|---|
 | Q1 | Text form of the all-zero genesis `prev_hash` | `sha256:` + 64 zeros | 1.1 |
 | Q2 | Text form and precision of `ts` (it is hashed) | `YYYY-MM-DDTHH:MM:SS.ffffffZ`, six digits, `Z` | 1.1 |
