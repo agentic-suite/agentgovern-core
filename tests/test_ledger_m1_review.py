@@ -392,22 +392,6 @@ def test_a_caller_cannot_append_a_ledger_owned_record(
         assert ledger.tip.seq == 2
 
 
-def test_a_rotation_record_the_new_key_did_not_sign_is_refused(tmp_path: Path) -> None:
-    from agentgovern.record.sign.rotation import build_rotation_payload  # noqa: PLC0415
-    from agentgovern.record.sign.signer import create_signer  # noqa: PLC0415
-
-    layout.ensure_store(tmp_path / "s")
-    clock = FakeClock(START)
-    old, new = create_signer(tmp_path / "s", "ledger", clock), create_signer(tmp_path / "s", "ledger", clock)
-    payload = build_rotation_payload(old, new, "2026-11-30T12:00:00.000000Z")
-    (tmp_path / "l").mkdir(mode=0o700)
-    with open_ledger(tmp_path / "l") as ledger:
-        with pytest.raises(AgentgovernError) as info:
-            ledger.append("agentgovern.key.rotated.v1", {**payload, "sig_new": payload["sig_old"]})
-        assert info.value.reason == "event_type_reserved"
-        assert ledger.append("agentgovern.key.rotated.v1", payload).seq == 1
-
-
 def test_append_reserved_takes_only_reserved_types(tmp_path: Path) -> None:
     with open_ledger(tmp_path) as ledger, pytest.raises(ValueError, match="not a reserved"):
         ledger.append_reserved(TYPE, {})

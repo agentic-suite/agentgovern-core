@@ -50,9 +50,9 @@ LOCK_NAME = "writer.lock"
 DEFAULT_MAX_RECORD_BYTES = 65536
 DEFAULT_GAP_THRESHOLD_SECONDS = 5
 #: Types the ledger's own code writes (``append_reserved``); a caller's ``append`` refuses them.
-RESERVED_TYPES = frozenset({TOMBSTONED_TYPE, PURGED_TYPE, GAP_TYPE})
-#: ``record/sign/rotation.py`` appends this one through ``append``: only a signed record is accepted.
+#: Written by ``record/sign/rotation.py`` with ``append_reserved`` (named here: signing is not imported).
 KEY_ROTATED_TYPE = "agentgovern.key.rotated.v1"
+RESERVED_TYPES = frozenset({TOMBSTONED_TYPE, PURGED_TYPE, GAP_TYPE, KEY_ROTATED_TYPE})
 #: Sink errors that mean "this write failed": the writer is degraded, not stopped.
 _SINK_FAILURES = frozenset({"store_full", "audit_sink_error"})
 
@@ -472,27 +472,13 @@ def _require_not_reserved(record: NewRecord) -> None:
             now="Nothing was written.",
             next_step="Append the caller's own event types; never the genesis type.",
         )
-    forged = record.type == KEY_ROTATED_TYPE and not _is_signed_rotation(record.payload)
-    if record.type in RESERVED_TYPES or forged:
+    if record.type in RESERVED_TYPES:
         raise AgentgovernError(
             "event_type_reserved",
             what=f"The ledger writes {record.type} records itself; a caller may not append one.",
             now="Nothing was written.",
             next_step="Use the operation that writes it (tombstone, key rotation).",
         )
-
-
-def _is_signed_rotation(payload: Mapping[str, Any]) -> bool:
-    """A well-formed rotation record that the new key signed (the old key is verify's check)."""
-    from agentgovern.record.sign import rotation  # noqa: PLC0415 - lazy: signing is not needed to record
-    from agentgovern.record.sign.keys import b64u_decode  # noqa: PLC0415
-
-    if rotation._shape_problem(payload) is not None:
-        return False
-    subject = {name: payload[name] for name in rotation._SUBJECT_FIELDS}
-    new_key = b64u_decode(str(payload["new_public_key"]))
-    data = rotation.rotation_signing_input(subject)
-    return rotation._check(new_key, data, payload["sig_new"])
 
 
 def _stopped(health: Health) -> AgentgovernError:

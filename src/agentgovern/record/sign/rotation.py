@@ -151,7 +151,7 @@ def rotate_key(
     publish_key(store, old.record)
     publish_key(store, new.record)
     payload = build_rotation_payload(old, new, clock.now().strftime(_TS_FORMAT))
-    event = ledger.append(EVENT_TYPE, payload, ctx=None)
+    event = ledger.append_reserved(EVENT_TYPE, payload)
     clear_pending(store, new.key_id)
     return Rotation(payload, event, new)
 

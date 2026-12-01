@@ -258,7 +258,7 @@ def test_sign05_accepts_is_false_for_an_extreme_time() -> None:
 
 
 class Broken:
-    def append(self, *args: Any, **kwargs: Any) -> Any:
+    def append_reserved(self, *args: Any, **kwargs: Any) -> Any:
         raise OSError("disk full")
 
 
