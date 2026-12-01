@@ -479,6 +479,7 @@ def test_a_linked_checkpoint_folder_is_reported_by_the_reader(tmp_path: Path) ->
     assert any("real directory" in p for p in cp.read_sidecars(tmp_path / "l").problems)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
 def test_an_unlistable_checkpoint_folder_is_a_problem(tmp_path: Path) -> None:
     _filled(tmp_path)
     folder = tmp_path / "checkpoints"
