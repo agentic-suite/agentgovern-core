@@ -292,6 +292,117 @@ def test_malformed_body_error_reply(server: svc.Server, body: bytes) -> None:
     assert b'"id":null' in raw
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"v":1,"id":"x","phase":[]}',
+        b'{"v":1,"id":"x","phase":{}}',
+        b'{"v":true,"id":"x","phase":"ping"}',
+        b'{"v":1.0,"id":"x","phase":"ping"}',
+        b"[" * 100000 + b"]" * 100000,
+        b'{"a":' * 5000 + b"1" + b"}" * 5000,
+    ],
+)
+def test_handle_request_is_total(body: bytes) -> None:
+    """M0-CR-09: hostile bodies get a socket_protocol_error reply, never an exception."""
+    reply = svc.handle_request(body)
+    assert reply["ok"] is False
+    assert reply["error"]["reason"] == "socket_protocol_error"
+
+
+def test_handler_crash_still_replies_protocol_error(rt: Path) -> None:
+    def boom(_raw: bytes) -> dict[str, Any]:
+        raise RuntimeError("handler bug")
+
+    srv = svc.Server(svc.socket_path("daemon"), boom)
+    srv.start()
+    stop = threading.Event()
+    t = threading.Thread(target=srv.serve_forever, args=(stop,), daemon=True)
+    t.start()
+    try:
+        reply = svc.request(srv.path, {"v": 1, "id": "x", "phase": "ping"})
+        assert reply["error"]["reason"] == "socket_protocol_error"
+    finally:
+        stop.set()
+        t.join()
+        srv.close()
+
+
+def test_deep_nesting_over_the_wire_gets_reply(server: svc.Server) -> None:
+    body = b"[" * 100000 + b"]" * 100000
+    with raw_conn(server.path) as c:
+        c.sendall(struct.pack(">I", len(body)) + body)
+        raw = svc.read_frame(c)
+    assert raw is not None
+    assert b"socket_protocol_error" in raw
+
+
+def test_slow_client_gets_total_deadline(rt: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M0-CR-23: a drip-feeding client is cut off by a per-connection total deadline."""
+    monkeypatch.setattr(svc, "_CONN_DEADLINE", 0.6)
+    srv = svc.Server(svc.socket_path("daemon"))
+    srv.start()
+    stop = threading.Event()
+    t = threading.Thread(target=srv.serve_forever, args=(stop,), daemon=True)
+    t.start()
+    try:
+        with raw_conn(srv.path) as c:
+            c.sendall(struct.pack(">I", 100))
+            start = time.monotonic()
+            closed = False
+            while time.monotonic() - start < 5:
+                try:
+                    c.sendall(b"a")
+                except OSError:
+                    closed = True
+                    break
+                time.sleep(0.2)
+            assert closed or c.recv(10) == b""
+            assert time.monotonic() - start < 3
+    finally:
+        stop.set()
+        t.join()
+        srv.close()
+
+
+def test_concurrent_connections_are_bounded(rt: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M0-CR-23: connections beyond the cap are closed; a freed slot is reusable."""
+    monkeypatch.setattr(svc, "MAX_CONNECTIONS", 2)
+    srv = svc.Server(svc.socket_path("daemon"))
+    srv.start()
+    stop = threading.Event()
+    t = threading.Thread(target=srv.serve_forever, args=(stop,), daemon=True)
+    t.start()
+    try:
+        a, b = raw_conn(srv.path), raw_conn(srv.path)
+        wait_for(lambda: srv.active == 2)
+        with raw_conn(srv.path) as extra, contextlib.suppress(ConnectionResetError):
+            assert svc.read_frame(extra) is None
+        a.close()
+        wait_for(lambda: srv.active == 1)
+        assert ping_ok(srv.path)
+        b.close()
+    finally:
+        stop.set()
+        t.join()
+        srv.close()
+
+
+def test_supervisor_signal_forward_tolerates_vanished_child(
+    rt: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M0-CR-23: ProcessLookupError from killpg must not crash the supervisor."""
+
+    def gone(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", gone)
+    stop = threading.Event()
+    stop.set()
+    code = "import time; time.sleep(0.5)"
+    assert supervisor.main("r9", [sys.executable, "-c", code], stop) == 0
+
+
 # --- stale and live sockets --------------------------------------------------------------------
 
 

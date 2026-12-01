@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from agentgovern.canonical import sorted_json
+from agentgovern.clock import SystemClock
 
 MAX_FRAME = 1024 * 1024
 PROTOCOL_VERSION = 1
@@ -31,6 +32,10 @@ REASON_TOO_LARGE = "socket_frame_too_large"
 _RUN_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 _MAX_PATH = 100  # macOS caps AF_UNIX paths at 104 bytes including the terminator
 _CONN_TIMEOUT = 5.0
+_CONN_DEADLINE = 10.0  # total time allowed to read one frame (drip-feed defence)
+MAX_CONNECTIONS = 32
+MAX_DEPTH = 64
+_CLOCK = SystemClock()
 _ACCEPT_POLL = 0.1
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
@@ -122,9 +127,14 @@ def encode_frame(obj: dict[str, Any]) -> bytes:
     return struct.pack(">I", len(body)) + body
 
 
-def _read_exact(conn: _socket.socket, n: int) -> bytes | None:
+def _read_exact(conn: _socket.socket, n: int, deadline: float | None = None) -> bytes | None:
     buf = bytearray()
     while len(buf) < n:
+        if deadline is not None:
+            remaining = (deadline - _CLOCK.monotonic_ns()) / 1e9
+            if remaining <= 0:
+                raise TimeoutError("frame read deadline exceeded")
+            conn.settimeout(min(_CONN_TIMEOUT, remaining))
         chunk = conn.recv(n - len(buf))
         if not chunk:
             return None
@@ -132,15 +142,19 @@ def _read_exact(conn: _socket.socket, n: int) -> bytes | None:
     return bytes(buf)
 
 
-def read_frame(conn: _socket.socket) -> bytes | None:
-    """Read one frame body. None on EOF; ServiceError(REASON_TOO_LARGE) before reading an oversize body."""
-    head = _read_exact(conn, 4)
+def read_frame(conn: _socket.socket, deadline: float | None = None) -> bytes | None:
+    """Read one frame body. None on EOF; ServiceError(REASON_TOO_LARGE) before reading an oversize body.
+
+    ``deadline`` is an absolute monotonic instant in ns (``SystemClock``); passing it makes the
+    whole frame (not each ``recv``) time out with ``TimeoutError``.
+    """
+    head = _read_exact(conn, 4, deadline)
     if head is None:
         return None
     (length,) = struct.unpack(">I", head)
     if length > MAX_FRAME:
         raise ServiceError(REASON_TOO_LARGE)
-    return _read_exact(conn, length) if length else b""
+    return _read_exact(conn, length, deadline) if length else b""
 
 
 def error_reply(req_id: object, reason: str, message: str) -> dict[str, Any]:
@@ -152,19 +166,53 @@ def error_reply(req_id: object, reason: str, message: str) -> dict[str, Any]:
     }
 
 
-def handle_request(raw: bytes) -> dict[str, Any]:
-    """M0 protocol: ``ping`` only; unknown version or phase gets an ok:false reply."""
+def _too_deep(raw: bytes) -> bool:
+    """True when the JSON text nests arrays/objects deeper than ``MAX_DEPTH`` (string-aware scan)."""
+    depth = 0
+    in_str = escaped = False
+    for byte in raw:
+        if in_str:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # backslash
+                escaped = True
+            elif byte == 0x22:
+                in_str = False
+        elif byte == 0x22:
+            in_str = True
+        elif byte in (0x5B, 0x7B):  # [ {
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif byte in (0x5D, 0x7D):  # ] }
+            depth -= 1
+    return False
+
+
+def _parse(raw: bytes) -> tuple[object, str | None]:
+    """Decode a body; the second item is a problem description when it cannot be decoded."""
+    if _too_deep(raw):
+        return None, "body is nested too deeply"
     try:
-        obj = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        return error_reply(None, REASON_PROTOCOL, "body is not valid JSON")
-    if not isinstance(obj, dict):
-        return error_reply(None, REASON_PROTOCOL, "body is not an object")
+        return json.loads(raw), None
+    except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+        return None, "body is not valid JSON"
+
+
+def handle_request(raw: bytes) -> dict[str, Any]:
+    """M0 protocol: ``ping`` only; unknown version or phase gets an ok:false reply.
+
+    Total: any malformed input yields a ``socket_protocol_error`` reply, never an exception.
+    """
+    obj, problem = _parse(raw)
+    if problem is not None or not isinstance(obj, dict):
+        return error_reply(None, REASON_PROTOCOL, problem or "body is not an object")
     req_id = obj.get("id")
-    if obj.get("v") != PROTOCOL_VERSION:
+    version = obj.get("v")
+    if type(version) is not int or version != PROTOCOL_VERSION:  # bool is an int: reject it
         return error_reply(req_id, REASON_PROTOCOL, "unsupported protocol version")
     phase = obj.get("phase")
-    if phase not in PHASES:
+    if not isinstance(phase, str) or phase not in PHASES:
         return error_reply(req_id, REASON_PROTOCOL, "unknown phase")
     if phase != "ping":
         return error_reply(req_id, REASON_PROTOCOL, "phase not implemented in this release")
@@ -215,6 +263,13 @@ class Server:
         self._peer_uid = peer_uid_fn
         self._sock: _socket.socket | None = None
         self.rejected = 0
+        self._active = 0
+        self._lock = threading.Lock()
+
+    @property
+    def active(self) -> int:
+        """Connections currently being served."""
+        return self._active
 
     def start(self) -> None:
         _probe_stale(self.path)
@@ -250,6 +305,13 @@ class Server:
                 conn, _ = sock.accept()
             except TimeoutError:
                 continue
+            with self._lock:
+                full = self._active >= MAX_CONNECTIONS
+                if not full:
+                    self._active += 1
+            if full:
+                conn.close()  # over the cap: refuse by closing; the client sees EOF
+                continue
             threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
 
     def close(self) -> None:
@@ -260,6 +322,13 @@ class Server:
             os.unlink(self.path)
 
     def _serve_conn(self, conn: _socket.socket) -> None:
+        try:
+            self._serve_conn_inner(conn)
+        finally:
+            with self._lock:
+                self._active -= 1
+
+    def _serve_conn_inner(self, conn: _socket.socket) -> None:
         with conn:
             try:
                 if self._peer_uid(conn) != self._uid:
@@ -267,10 +336,14 @@ class Server:
                     return
                 conn.settimeout(_CONN_TIMEOUT)
                 while True:
-                    raw = read_frame(conn)
+                    raw = read_frame(conn, _CLOCK.monotonic_ns() + int(_CONN_DEADLINE * 1e9))
                     if raw is None:
                         return
-                    conn.sendall(encode_frame(self._handler(raw)))
+                    try:
+                        reply = self._handler(raw)
+                    except Exception:  # the connection thread must never die unhandled
+                        reply = error_reply(None, REASON_PROTOCOL, "request could not be handled")
+                    conn.sendall(encode_frame(reply))
             except (ServiceError, OSError):
                 return  # oversize frame, bad peer or timeout: close without reading further
 

@@ -5,6 +5,7 @@ It has no dependency on the daemon, so killing the daemon leaves it running. Sto
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -37,7 +38,8 @@ def main(run_id: str, argv: Sequence[str], stop: threading.Event | None = None) 
             except subprocess.TimeoutExpired:
                 if event.is_set():
                     event.clear()
-                    os.killpg(child.pid, signal.SIGTERM)
+                    with contextlib.suppress(ProcessLookupError):  # child already exited
+                        os.killpg(child.pid, signal.SIGTERM)
     finally:
         restore()
         done.set()
