@@ -43,12 +43,12 @@ class BaseRefError(RuntimeError):
     """The base git ref cannot be resolved (usage error, exit 2)."""
 
 
-def _git(root: Path, *args: str, text: bool = True) -> subprocess.CompletedProcess[str]:
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],  # noqa: S607
         cwd=root,
         capture_output=True,
-        text=text,
+        text=True,
         check=False,
     )
 
@@ -68,13 +68,18 @@ def _merge_base(root: Path, ref: str) -> str:
     return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else ref
 
 
+def _blob(root: Path, spec: str) -> bytes:
+    """The raw bytes of ``spec``: stewardship compares bytes, not decoded text."""
+    return subprocess.run(["git", "show", spec], cwd=root, capture_output=True, check=False).stdout  # noqa: S607
+
+
 def _shipped(root: Path, base: str) -> dict[str, bytes]:
     """Map path to bytes at ``base``: the top-level schemas of ``schemas/`` and every vector."""
     names = _git(root, "ls-tree", "-r", "-z", "--name-only", base, "schemas/").stdout.split("\0")
     out: dict[str, bytes] = {}
     for rel in names:
         if rel.startswith(VECTORS) or SCHEMA_RE.match(rel.removeprefix("schemas/")):
-            out[rel] = _git(root, "show", f"{base}:{rel}", text=False).stdout
+            out[rel] = _blob(root, f"{base}:{rel}")
     return out
 
 

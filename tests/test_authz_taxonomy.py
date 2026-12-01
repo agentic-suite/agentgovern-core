@@ -49,13 +49,13 @@ def test_every_source_has_a_fixture() -> None:
 
 @pytest.mark.parametrize("case", _vectors(), ids=lambda c: str(c["name"]))
 def test_derivation_fixture(case: dict[str, Any]) -> None:
-    got = derive_authorization(Evidence(**case["evidence"]))
+    got = derive_authorization(Evidence.model_validate(case["evidence"]))
     assert got.model_dump(exclude_none=True) == case["expected"]
 
 
 def test_classifier_approval_is_never_human() -> None:
     for extra in ({}, {"approval_request_id": "ask_1"}, {"grant_id": "g_1"}):
-        got = derive_authorization(Evidence(approver="classifier", **extra))
+        got = derive_authorization(Evidence.model_validate({"approver": "classifier", **extra}))
         assert got.source == "classifier"
         assert not got.source.startswith("human")
 
@@ -63,8 +63,9 @@ def test_classifier_approval_is_never_human() -> None:
 def test_nothing_is_inferred_from_outcome_ok() -> None:
     assert derive_authorization(Evidence()).source == "unknown"
     for field in ("outcome", "outcome_ok", "status"):
+        unknown: dict[str, Any] = {field: "ok"}
         with pytest.raises(ValidationError):
-            Evidence(**{field: "ok"})
+            Evidence(**unknown)  # construction, not model_validate: readers tolerate unknown fields
 
 
 def test_human_claim_without_an_id_is_unknown() -> None:
@@ -121,7 +122,7 @@ def test_schema_fragment_lists_the_sources() -> None:
 def test_an_empty_id_is_not_evidence(field: str) -> None:
     """M1-CR-EVT-11."""
     with pytest.raises(ValidationError):
-        Evidence(approver="human", **{field: ""})
+        Evidence.model_validate({"approver": "human", field: ""})
 
 
 @pytest.mark.parametrize(
