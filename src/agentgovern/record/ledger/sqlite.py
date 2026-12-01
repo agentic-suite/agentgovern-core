@@ -18,7 +18,8 @@ from pathlib import Path
 from agentgovern import layout
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.chain import parse_line
-from agentgovern.record.ledger.envelope import STORE_FORMAT, SUPPORTED_FORMATS
+from agentgovern.record.ledger.envelope import STORE_FORMAT
+from agentgovern.record.ledger.format import check_first_record, require_supported
 from agentgovern.record.ledger.sink import (
     Capabilities,
     Fingerprint,
@@ -126,14 +127,13 @@ class SqliteSink:
         except sqlite3.Error as exc:
             raise _unwritable(path, exc.__class__.__name__) from exc
         _check_sidecars(path)
-        if not found.isdigit() or int(found) not in SUPPORTED_FORMATS:
+        try:
+            require_supported(int(found) if found.isdigit() else found)
+            first = con.execute("SELECT line FROM records WHERE seq = 0").fetchone()
+            check_first_record(None if first is None else parse_line(first[0]))
+        except AgentgovernError:
             con.close()
-            raise AgentgovernError(
-                "store_format_unsupported",
-                what=f"The ledger database is store format {found}, not {sorted(SUPPORTED_FORMATS)}.",
-                now="The ledger was not opened and nothing was changed.",
-                next_step="Use a build that supports that format.",
-            )
+            raise
         self._path, self._con = path, con
 
     def close(self) -> None:

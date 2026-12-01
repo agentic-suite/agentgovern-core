@@ -19,6 +19,7 @@ from pathlib import Path
 from agentgovern import canonical, layout
 from agentgovern.errors import AgentgovernError
 from agentgovern.record.ledger.chain import parse_line
+from agentgovern.record.ledger.format import check_first_record
 from agentgovern.record.ledger.sink import (
     Capabilities,
     Fingerprint,
@@ -93,6 +94,11 @@ class JsonlSink:
             layout.make_private_dir(ledger_dir)
         self._dir = ledger_dir
         segments = self._segments()
+        if segments:
+            with segments[0].open("rb") as handle:
+                head = handle.readline()
+            if head.endswith(b"\n"):
+                check_first_record(parse_line(head))
         if not segments:
             first = ledger_dir / _segment_name(1)
             layout.create_file(first, b"")
