@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 0,
+      "label": "unsigned",
+      "result": "unsigned"
+    }
+  },
+  "exit": 0,
+  "label": "unsigned",
+  "note": "the extension row: no signature (Q19)",
+  "signature_result": "unsigned"
+}

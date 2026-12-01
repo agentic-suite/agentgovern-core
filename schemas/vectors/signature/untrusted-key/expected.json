@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 6,
+      "label": "untrusted_key",
+      "result": "untrusted key"
+    }
+  },
+  "exit": 6,
+  "label": "untrusted_key",
+  "note": "valid signature, key not in trust.toml",
+  "signature_result": "untrusted key"
+}

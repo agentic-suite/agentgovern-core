@@ -1,0 +1,18 @@
+{
+  "checkpoints": {
+    "cp-000000000004.json": {
+      "exit": 0,
+      "label": "keyed",
+      "result": "verified (keyed)"
+    },
+    "cp-000000000011.json": {
+      "exit": 6,
+      "label": "untrusted_key",
+      "result": "untrusted key"
+    }
+  },
+  "exit": 6,
+  "label": "untrusted_key",
+  "note": "revoked_at falls between the checkpoints: before still verifies, after fails",
+  "signature_result": "untrusted key"
+}

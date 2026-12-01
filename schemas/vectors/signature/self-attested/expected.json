@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 0,
+      "label": "self",
+      "result": "integrity only (self-attested)"
+    }
+  },
+  "exit": 0,
+  "label": "self",
+  "note": "attestation self; no trust store involved",
+  "signature_result": "integrity only (self-attested)"
+}

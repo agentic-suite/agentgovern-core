@@ -193,6 +193,8 @@ $AGENTGOVERN_HOME/ (user)  or  .agentgovern/ (project)          directory 0700, 
   approvals/              approval store (SQLite WAL)
   credentials/            references, bindings, sessions, issuance records (no secrets)
   secrets/claims.key      HMAC secret for claim derivation
+  keys/published/         published public verification keys, <key_id>.pub, never deleted (PRD 20 K8)
+  trust.toml              trust store: accepted key ids per purpose with validity windows (PRD 20 K5; user overlay in $AGENTGOVERN_HOME)
   stops/<stop_id>/        stop, subtree, plan, executions, confirmations
   receipts/<stop_id>.json
   evidence/<id>/          snapshots and bundles written on request

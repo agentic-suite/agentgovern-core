@@ -1,0 +1,6 @@
+[[key]]
+key_id = "704b0f24390532a1c48aaf93c39ffb37dc1c3bb80d3f31aafad35153a3ccc9b3"
+purpose = "ledger"
+signer = "release-bot"
+not_before = "2025-12-01T00:00:00.000000Z"
+

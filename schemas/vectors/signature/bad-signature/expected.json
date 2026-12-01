@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 6,
+      "label": "bad_signature",
+      "result": "invalid"
+    }
+  },
+  "exit": 6,
+  "label": "bad_signature",
+  "note": "the signed subject was changed",
+  "signature_result": "invalid"
+}

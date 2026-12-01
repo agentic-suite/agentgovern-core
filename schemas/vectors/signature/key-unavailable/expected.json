@@ -1,0 +1,13 @@
+{
+  "checkpoints": {
+    "cp-000000000011.json": {
+      "exit": 7,
+      "label": "key_unavailable",
+      "result": "key unavailable"
+    }
+  },
+  "exit": 7,
+  "label": "key_unavailable",
+  "note": "key_id known, public key absent",
+  "signature_result": "key unavailable"
+}
