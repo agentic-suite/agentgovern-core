@@ -131,7 +131,7 @@ def test_sampled_out_session_counts_ordinary_records_and_summarises_once() -> No
     # a record that must be kept does not count
     assert sampler.admit(session, Candidate("decision.evaluated", outcome="deny")) is True
     summary = sampler.take_summary(session)
-    assert summary == {"counts": {"decision.evaluated": 2, "tool.result": 2, "step": 1, "usage": 1}}
+    assert summary == {"counts": {"decision.evaluated": 2, "tool.result": 2, "step:tool": 1, "usage": 1}}
     SamplingSummary.model_validate(summary)
     assert sampler.take_summary(session) is None
 

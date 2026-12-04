@@ -5,7 +5,8 @@ kept or sampled out as a whole and the same key always gives the same answer (no
 Only a short positive list of ordinary records may ever be sampled out. Anything else, including any
 event type this module does not know, is kept: when in doubt, record.
 
-Sampled-out records are counted per event type and reported once per run end as a
+Sampled-out records are counted per step type (``step:<step_type>``; the event type for other
+records) and reported once per run end as a
 ``sampling-summary`` payload (``gap:sampled``). The key is the caller's (``dedup.local_key``).
 """
 
@@ -73,7 +74,8 @@ class Sampler:
         if not is_sampleable(cand) or self.session_kept(session_id):
             return True
         counts = self._counts.setdefault(session_id, {})
-        counts[cand.event_type] = counts.get(cand.event_type, 0) + 1
+        key = f"step:{cand.step_type}" if cand.event_type == "step" else cand.event_type
+        counts[key] = counts.get(key, 0) + 1
         return False
 
     def take_summary(self, session_id: str) -> dict[str, dict[str, int]] | None:
