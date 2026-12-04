@@ -15,6 +15,12 @@ if TYPE_CHECKING:
     from agentgovern.builders import action_from_tool_call as action_from_tool_call
     from agentgovern.builders import context as context
     from agentgovern.builders import context_from_config as context_from_config
+    from agentgovern.sdk import aask as aask
+    from agentgovern.sdk import aevaluate as aevaluate
+    from agentgovern.sdk import ask as ask
+    from agentgovern.sdk import evaluate as evaluate
+    from agentgovern.sdk import span as span
+    from agentgovern.sdk import trace_agent as trace_agent
     from agentgovern.tool import govern_tools as govern_tools
     from agentgovern.tool import tool as tool
 
@@ -22,6 +28,12 @@ __all__ = ["__version__"]
 
 # Public name -> module that defines it (lazy, so the import stays under its time cap).
 _LAZY: dict[str, str] = {
+    "evaluate": "agentgovern.sdk",
+    "aevaluate": "agentgovern.sdk",
+    "ask": "agentgovern.sdk",
+    "aask": "agentgovern.sdk",
+    "trace_agent": "agentgovern.sdk",
+    "span": "agentgovern.sdk",
     "tool": "agentgovern.tool",
     "govern_tools": "agentgovern.tool",
     "action_from_tool_call": "agentgovern.builders",

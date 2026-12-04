@@ -18,7 +18,8 @@ Every guard-path error is a deny. A frame the adapter cannot classify, or that r
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -136,6 +137,13 @@ class _Rec:
     cand: Candidate | None = None
 
 
+_STAGE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+#: Event types the library frames may write: the decision and tool markers, runs and steps.
+_LIBRARY_TYPES = frozenset(
+    {T_RESULT, f"{_P}tool.started.v1", f"{_P}run.started.v1", f"{_P}run.ended.v1", f"{_P}step.v1"}
+)
+
+
 class _FrameError(Exception):
     """The frame cannot be taken (malformed)."""
 
@@ -195,6 +203,8 @@ class Pipeline:
 
     def handle(self, phase: str, payload: object, *, recovered: bool = False) -> Reply:
         """Take one frame body payload and answer it. Total: it never raises."""
+        if isinstance(payload, Mapping) and "library" in payload:
+            return self._library(payload["library"])
         if (
             phase == "event"
             and isinstance(payload, Mapping)
@@ -328,14 +338,7 @@ class Pipeline:
             update={"record_phase": RecordPhase.PRE, "enforced_by": self._enforcer(f, call.surface)}
         )
         allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
-        evidence = Evidence(rule_effect="allow") if allowed else Evidence(denied_by="policy")
-        body = {
-            "action": self._action_doc(action),
-            "decision": decision.model_dump(mode="json"),
-            "record_phase": decision.record_phase.value,
-            "enforced_by": decision.enforced_by.value,
-            "authorization": derive_authorization(evidence).model_dump(mode="json", exclude_none=True),
-        }
+        body = self._decision_body(action, decision)
         rec = _Rec(
             T_DECISION if allowed else T_DENIED,
             "pre",
@@ -350,6 +353,18 @@ class Pipeline:
                 False, reason="intake_adapter_failed", message="The adapter could not answer."
             )
         return Reply(True, {"ack": True, "seq": out})
+
+    def _decision_body(self, action: Action, decision: Decision) -> dict[str, Any]:
+        """The body of a decision record: what was asked, what was decided and how it was authorized."""
+        allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
+        evidence = Evidence(rule_effect="allow") if allowed else Evidence(denied_by="policy")
+        return {
+            "action": self._action_doc(action),
+            "decision": decision.model_dump(mode="json"),
+            "record_phase": decision.record_phase.value,
+            "enforced_by": decision.enforced_by.value,
+            "authorization": derive_authorization(evidence).model_dump(mode="json", exclude_none=True),
+        }
 
     def _denied(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
         """``PermissionDenied``: the harness's classifier denied the call (record only)."""
@@ -484,8 +499,13 @@ class Pipeline:
 
     def _record(self, f: _Frame, c: _Ctx, body: dict[str, Any], rec: _Rec) -> int | Reply | None:
         """Limits, redact, sample, then append. The seq, ``None`` if sampled out, or a Reply."""
-        body = {**body, "observed_at": f.observed_at}
-        if f.recovered:
+        return self._record_at(f.observed_at, f.recovered, c, body, rec)
+
+    def _record_at(
+        self, observed_at: int, recovered: bool, c: _Ctx, body: dict[str, Any], rec: _Rec
+    ) -> int | Reply | None:
+        body = {**body, "observed_at": observed_at}
+        if recovered:
             body["recovered"] = True
         if c.opened:
             body["start"] = _ABSENT
@@ -531,6 +551,100 @@ class Pipeline:
     def spool_gap(self, count: int, first_ms: int, last_ms: int) -> None:
         """One ``recording-gap`` for frames the spool dropped (``cause: spool_overflow``, §8)."""
         self._gap(_iso(first_ms), _iso(last_ms), "spool_overflow", dropped=count)
+
+    # ------------------------------------------------------------------ library frames (2.11, 2.25)
+
+    def _library(self, body: object) -> Reply:
+        """One library frame: the SDK and the LangGraph recorder use the same path as hooks (§13.3).
+
+        ``body`` is ``{"op": ..., "observed_at": <ms>, ...}``. The caller names its own RunContext and
+        builds its own Action, so nothing here consults the session tracker or an adapter. Total: it
+        never raises, and a failure to record is ``audit_sink_error``, never an allow.
+        """
+        try:
+            if not isinstance(body, Mapping):
+                raise _FrameError("the library frame needs an object")
+            op, at = body.get("op"), body.get("observed_at")
+            if type(at) is not int or at < 0:
+                raise _FrameError("observed_at must be an integer in milliseconds")
+            handler = _LIBRARY_OPS.get(op) if isinstance(op, str) else None
+            if handler is None:
+                raise _FrameError("unknown library operation")
+            return handler(self, body, at)
+        except (_FrameError, ValueError, TypeError, AgentgovernError) as bad:
+            return Reply(False, reason="socket_protocol_error", message=str(bad)[:200])
+        except Exception as exc:  # the library path never raises: a failure is a refusal
+            return Reply(
+                False, reason="audit_sink_error", message=f"raised {type(exc).__name__}", recorded=False
+            )
+
+    @staticmethod
+    def _lib_ctx(body: Mapping[str, Any]) -> _Ctx:
+        return _Ctx(RunContext.model_validate(body.get("ctx")), False, None)
+
+    def _lib_evaluate(self, body: Mapping[str, Any], at: int) -> Reply:
+        """Decide one Action through the one Decider and record the decision before answering."""
+        c = self._lib_ctx(body)
+        action = Action.model_validate(body.get("action")).model_copy(update={"ctx": c.ctx})
+        decision = self._decide(action, c.ctx).model_copy(
+            update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.NONE}
+        )
+        return self._lib_decision_record(action, decision, c, at=at, stage="pre", request_id=None)
+
+    def _lib_decision(self, body: Mapping[str, Any], at: int) -> Reply:
+        """Record a decision someone else made (the LangGraph guard decides, then records here)."""
+        c = self._lib_ctx(body)
+        action = Action.model_validate(body.get("action")).model_copy(update={"ctx": c.ctx})
+        decision = Decision.model_validate(body.get("decision"))
+        stage, request_id = body.get("stage"), body.get("request_id")
+        if not isinstance(stage, str) or not _STAGE.match(stage):
+            raise _FrameError("stage is not a valid step name")
+        if request_id is not None and not isinstance(request_id, str):
+            raise _FrameError("request_id must be text")
+        return self._lib_decision_record(action, decision, c, at=at, stage=stage, request_id=request_id)
+
+    def _lib_decision_record(  # noqa: PLR0913 - one keyword per record field
+        self, action: Action, decision: Decision, c: _Ctx, *, at: int, stage: str, request_id: str | None
+    ) -> Reply:
+        doc = self._decision_body(action, decision)
+        if request_id is not None:
+            doc["request_id"] = request_id
+        shown = decision.outcome in (Outcome.ALLOW, Outcome.ASK, Outcome.REDACT)
+        rec = _Rec(
+            T_DECISION if shown else T_DENIED,
+            f"decision.{stage}",
+            action.id,
+            Candidate("decision.evaluated", outcome=decision.outcome.value),
+        )
+        out = self._record_at(at, False, c, doc, rec)
+        if isinstance(out, Reply):
+            return out
+        return Reply(True, {"decision": decision.model_dump(mode="json"), "seq": out})
+
+    def _lib_record(self, body: Mapping[str, Any], at: int) -> Reply:
+        """Record one library event (run, step, tool marker or result) under the caller's context."""
+        c = self._lib_ctx(body)
+        type_, step, span = body.get("type"), body.get("step"), body.get("span_id")
+        payload = body.get("payload")
+        if type_ not in _LIBRARY_TYPES or not isinstance(payload, Mapping):
+            raise _FrameError("not a library event")
+        if not isinstance(step, str) or not _STAGE.match(step) or not isinstance(span, str) or not span:
+            raise _FrameError("step and span_id are required")
+        out = self._record_at(at, False, c, dict(payload), _Rec(str(type_), step, span))
+        if isinstance(out, Reply):
+            return out
+        return Reply(True, {"seq": out})
+
+    def _lib_lookup(self, body: Mapping[str, Any], at: int) -> Reply:
+        """Whether a keyed record exists: ``(session_id, span_id, step)``."""
+        found = self._intake.lookup(
+            session_id=str(body["session_id"]), span_id=str(body["span_id"]), step_type=str(body["step"])
+        )
+        return Reply(True, {"found": found is not None})
+
+    def _lib_keyed(self, body: Mapping[str, Any], at: int) -> Reply:
+        """A digest of ``value`` under the store-local key (for ``request_id``)."""
+        return Reply(True, {"digest": keyed_digest(self._key, decimalize(body.get("value")))})
 
     # ------------------------------------------------------------------ failures
 
@@ -639,3 +753,12 @@ class Pipeline:
         except Exception:
             return None
         return Reply(True, {"answer": answer.stdout, "exit": answer.exit_code, "decision_ref": {"seq": seq}})
+
+
+_LIBRARY_OPS: dict[str, Callable[[Pipeline, Mapping[str, Any], int], Reply]] = {
+    "evaluate": Pipeline._lib_evaluate,
+    "decision": Pipeline._lib_decision,
+    "record": Pipeline._lib_record,
+    "lookup": Pipeline._lib_lookup,
+    "keyed": Pipeline._lib_keyed,
+}
