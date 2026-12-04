@@ -9,12 +9,14 @@ construction / ``model_validate`` is for reading records back.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
 from importlib import resources
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, ValidationInfo, model_validator
 
@@ -36,6 +38,8 @@ _DIGEST = r"^sha256:[0-9a-f]{64}$"
 _RANK = {c: i for i, c in enumerate(Criticality)}  # none < low < med < high < critical
 _UNKNOWN = "unknown"
 _DATA = "data"
+#: The pair for anything the normalizer cannot classify. Decide denies it (IN-2).
+UNKNOWN_PAIR: tuple[str, str] = (_UNKNOWN, _UNKNOWN)
 
 
 class Vocabulary:
@@ -236,3 +240,179 @@ class Action(Model):
             producer=producer,
             result=result,
         )
+
+
+def riskiest(pairs: Iterable[tuple[str, str]]) -> tuple[str, str]:
+    """The pair with the highest baseline risk; the first one on a tie. ``unknown.unknown`` wins all."""
+    best: tuple[str, str] | None = None
+    for pair in pairs:
+        if pair == UNKNOWN_PAIR:
+            return pair
+        if best is None or _rank(pair) > _rank(best):
+            best = pair
+    if best is None:
+        raise ValueError("riskiest() needs at least one pair")
+    return best
+
+
+def _rank(pair: tuple[str, str]) -> int:
+    return _RANK[load_vocabulary().risk(*pair)]
+
+
+# ---- Normalizer (WBS 2.1, IN-1 .. IN-5, design/intake.md §4) ----------------------------------
+
+#: A harness table value that sends the tool's ``command`` argument to the shell dispatcher.
+SHELL_DISPATCH = "@shell"
+_COMMAND_KEYS = ("command", "cmd")
+_PATH_KEYS = ("file_path", "path", "notebook_path")
+_HTTP_VERBS = {
+    "GET": "get", "HEAD": "get", "POST": "post", "PUT": "put", "PATCH": "put", "DELETE": "delete",
+}  # fmt: skip
+
+
+def normalize_tool_name(name: str) -> str:
+    """The form every tool-name lookup uses: NFKC, casefold, one space, confusables to ASCII (IN-2)."""
+    return skeleton(name)
+
+
+@dataclass(frozen=True)
+class RawCall:
+    """What an adapter hands the normalizer: one call, before it is an Action (IN-1)."""
+
+    source: Literal["hook", "mcp", "tool_node", "sdk", "http", "shell"]
+    #: The tool name as the producer gave it. For ``http`` the arguments carry ``method`` and ``url``;
+    #: for ``shell`` the arguments carry ``command``.
+    tool: str
+    arguments: Mapping[str, Any]
+    id: str
+    principal: Principal
+    ctx: RunContext
+    producer: Producer
+    #: The harness's own table: tool name -> ``"domain.verb"`` or :data:`SHELL_DISPATCH`. The
+    #: adapter passes it in; keys are matched in skeleton form. ``None``: no built-in tools.
+    harness_table: Mapping[str, str] | None = None
+    #: The MCP server the harness reported (``mcp_server.name`` in Claude Code), if any.
+    mcp_server: str | None = None
+    #: A pair from a tool declaration or MCP annotations (design §14). Never read from the name.
+    declared: tuple[str, str] | None = None
+    #: Set by an entry point that could not read its input (a malformed ``tools/call``).
+    defect: str | None = None
+
+
+@dataclass(frozen=True)
+class _Classified:
+    pair: tuple[str, str]
+    tool: str
+    server: str | None = None
+    command: str | None = None
+    attributes: Mapping[str, Any] | None = None
+
+
+def _known(pair: tuple[str, str] | None) -> tuple[str, str] | None:
+    """The pair if it is in the vocabulary, else ``None`` (a bad table or declaration fails closed)."""
+    if pair is None or not load_vocabulary().is_known(*pair):
+        return None
+    return pair
+
+
+def _split_pair(text: str) -> tuple[str, str] | None:
+    domain, dot, verb = text.partition(".")
+    return _known((domain, verb)) if dot else None
+
+
+def _unknown(tool: str, reason: str) -> _Classified:
+    return _Classified(UNKNOWN_PAIR, tool, attributes={"reason": reason})
+
+
+def _shell(arguments: Mapping[str, Any], tool: str) -> _Classified:
+    from agentgovern.intake.dispatcher import parse  # noqa: PLC0415 - keep import agentgovern.action light
+
+    command = next((arguments[k] for k in _COMMAND_KEYS if k in arguments), None)
+    if not isinstance(command, str):
+        return _unknown(tool, "no_command")
+    parsed = parse(command)
+    attrs: dict[str, Any] = {"segments": [f"{d}.{v}" for d, v in parsed.segments]}
+    if parsed.refused is not None:
+        attrs["reason"] = "dispatcher_refused"
+        attrs["dispatcher"] = parsed.refused
+    return _Classified(parsed.pair, tool, command=parsed.command, attributes=attrs)
+
+
+def _http(arguments: Mapping[str, Any], tool: str) -> _Classified:
+    method = arguments.get("method")
+    verb = _HTTP_VERBS.get(method.upper()) if isinstance(method, str) else None
+    if verb is None:
+        return _unknown(tool, "unknown_http_method")
+    return _Classified(("http", verb), tool)
+
+
+def _mcp(raw: RawCall, name: str) -> _Classified:
+    from agentgovern.intake.mcp import parse_mcp_name  # noqa: PLC0415 - keep import agentgovern.action light
+
+    parsed = parse_mcp_name(name, raw.mcp_server)
+    attrs: dict[str, Any] = {"mcp_parse": "ambiguous"} if parsed.ambiguous else {}
+    pair = _known(raw.declared)
+    if pair is None:
+        attrs["reason"] = "mcp_undeclared"
+        pair = UNKNOWN_PAIR
+    return _Classified(pair, raw.tool if parsed.ambiguous else parsed.tool, parsed.server, None, attrs)
+
+
+def _classify(raw: RawCall, name: str) -> _Classified:  # noqa: PLR0911
+    if raw.defect is not None:
+        return _unknown(name, raw.defect)
+    if raw.source == "shell":
+        return _shell(raw.arguments, name or "shell")
+    if raw.source == "http":
+        return _http(raw.arguments, name or "http")
+    if raw.source == "mcp" or name.startswith("mcp__"):
+        return _mcp(raw, name)
+    table = {skeleton(k): v for k, v in (raw.harness_table or {}).items()}
+    mapped = table.get(name)
+    if mapped == SHELL_DISPATCH:
+        return _shell(raw.arguments, name)
+    pair = _split_pair(mapped) if mapped is not None else _known(raw.declared)
+    if pair is None:
+        return _unknown(name, "unmapped_tool" if mapped is None else "bad_table_entry")
+    return _Classified(pair, name)
+
+
+def _target(c: _Classified, arguments: Mapping[str, Any]) -> str:
+    """A short, non-secret target: the command word, a URL host, a redacted path, else the tool."""
+    if c.command:
+        return c.command
+    url = arguments.get("url")
+    if isinstance(url, str):
+        try:
+            return urlsplit(url).hostname or "unknown"
+        except ValueError:
+            return "unknown"
+    for key in _PATH_KEYS:
+        if isinstance(arguments.get(key), str):
+            return DEFAULT.text(arguments[key]).value
+    return c.tool or "unknown"
+
+
+def normalize(raw: RawCall) -> Action:
+    """Turn any raw call into one Action: the one place "what is this action" is decided (IN-1).
+
+    The tool name is normalized first (IN-2); an unmapped name, an undeclared MCP tool or a shell
+    string the dispatcher refuses is ``unknown.unknown``, which decide denies. The raw name is kept in
+    ``resource.attributes.raw_tool``.
+    """
+    name = normalize_tool_name(raw.tool)
+    c = _classify(raw, name)
+    return Action.build(
+        id=raw.id,
+        principal=raw.principal,
+        action=ActionName(domain=c.pair[0], verb=c.pair[1]),
+        resource=Resource(
+            tool=c.tool,
+            server=c.server,
+            target=_target(c, raw.arguments),
+            attributes={"raw_tool": raw.tool, **(c.attributes or {})},
+        ),
+        arguments=raw.arguments,
+        ctx=raw.ctx,
+        producer=raw.producer,
+    )

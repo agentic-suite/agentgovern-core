@@ -1,0 +1,243 @@
+# Shell dispatcher rules (design/intake.md §4.3, PRD 05 IN-3). Data, not code: a command word and its
+# flags map to a canonical domain.verb from vocabulary.toml. A segment that matches several rules takes
+# the highest baseline risk; a segment that matches none is shell.exec. Every pair here is checked
+# against the vocabulary when the file loads.
+#
+# Rule fields (all that are present must match; list fields match any member):
+#   commands       command words (skeleton form, path stripped)
+#   command_prefix a command-word prefix (mkfs matches mkfs.ext4)
+#   sub            the first non-flag argument
+#   flags          exact flag tokens (long flags also match "--flag=value")
+#   flag_chars     letters inside a short flag cluster (-rf has r and f)
+#   arg_prefix     any non-flag argument starting with one of these
+#   token_re       a regex matched against any argument token in skeleton form
+#   pair           "domain.verb"
+
+schema = "agentgovern.dispatcher.v1"
+
+# Shells that run a string with -c: parsed one level deep, deeper nesting is refused.
+shells = ["sh", "bash", "zsh", "dash", "ksh"]
+# A command word that runs text built at run time, or syntax this parser does not read: refused.
+refuse_words = ["eval", "source", ".", "case", "select", "function", "coproc"]
+# Words that open or close a block and carry no command: dropped from the front of a segment.
+keywords = ["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]
+# A segment that is only one of these words has nothing to classify.
+ignore_words = ["for", "fi", "done"]
+
+# Wrappers peeled before the command word. value_flags take the next token; positional counts the
+# leading positional arguments (timeout DURATION).
+[wrappers.sudo]
+value_flags = ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "--user", "--group", "--host"]
+[wrappers.doas]
+value_flags = ["-u", "-C"]
+[wrappers.env]
+value_flags = ["-u", "-C", "--unset", "--chdir"]
+[wrappers.command]
+value_flags = []
+[wrappers.nice]
+value_flags = ["-n", "--adjustment"]
+[wrappers.nohup]
+value_flags = []
+[wrappers.time]
+value_flags = ["-f", "-o", "--format", "--output"]
+[wrappers.exec]
+value_flags = ["-a"]
+[wrappers.setsid]
+value_flags = []
+[wrappers.ionice]
+value_flags = ["-c", "-n", "-p"]
+[wrappers.stdbuf]
+value_flags = ["-i", "-o", "-e"]
+[wrappers.timeout]
+value_flags = ["-s", "-k", "--signal", "--kill-after"]
+positional = 1
+[wrappers.xargs]
+value_flags = ["-n", "-I", "-P", "-L", "-d", "-E", "-s", "-a"]
+
+# Flags that take a value, per command, so the value is not read as the subcommand.
+[commands.git]
+value_flags = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]
+[commands.curl]
+value_flags = ["-X", "--request", "-H", "--header", "-o", "--output", "-d", "--data", "-u", "--user"]
+
+# ---- git ---------------------------------------------------------------------------------------
+[[rules]]
+commands = ["git"]
+sub = ["status", "log", "diff", "show", "blame", "ls-files", "rev-parse", "describe", "shortlog"]
+pair = "git.read"
+
+[[rules]]
+commands = ["git"]
+sub = ["clone", "fetch", "pull"]
+pair = "git.clone"
+
+[[rules]]
+commands = ["git"]
+sub = ["add", "commit", "stash", "merge", "rebase", "cherry-pick", "apply", "mv", "restore"]
+pair = "git.commit"
+
+[[rules]]
+commands = ["git"]
+sub = ["branch", "checkout", "switch", "worktree"]
+pair = "git.branch"
+
+[[rules]]
+commands = ["git"]
+sub = ["tag"]
+pair = "git.tag"
+
+[[rules]]
+commands = ["git"]
+sub = ["push"]
+pair = "git.push"
+
+[[rules]]
+commands = ["git"]
+sub = ["push"]
+flags = ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete"]
+pair = "git.force_push"
+
+[[rules]]
+commands = ["git"]
+sub = ["push"]
+flag_chars = ["f", "d"]
+pair = "git.force_push"
+
+[[rules]]
+commands = ["git"]
+sub = ["push"]
+arg_prefix = ["+", ":"]
+pair = "git.force_push"
+
+[[rules]]
+commands = ["git"]
+sub = ["reset"]
+flags = ["--hard"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["clean"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["checkout", "restore"]
+flags = ["--force", "--hard"]
+pair = "git.reset_hard"
+
+# ---- files -------------------------------------------------------------------------------------
+[[rules]]
+commands = ["rm", "rmdir", "unlink"]
+pair = "fs.delete"
+
+[[rules]]
+commands = ["ls", "dir", "tree", "find", "fd", "du", "df"]
+pair = "fs.list"
+
+[[rules]]
+commands = ["find"]
+flags = ["-delete"]
+pair = "fs.delete"
+
+[[rules]]
+commands = ["find"]
+flags = ["-exec", "-execdir", "-ok", "-okdir"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["cat", "head", "tail", "less", "more", "wc", "file", "md5sum", "sha256sum", "strings", "od", "xxd"]
+pair = "fs.read"
+
+[[rules]]
+commands = ["stat", "readlink", "realpath"]
+pair = "fs.stat"
+
+[[rules]]
+commands = ["cp", "rsync", "scp"]
+pair = "fs.copy"
+
+[[rules]]
+commands = ["mv"]
+pair = "fs.move"
+
+[[rules]]
+commands = ["chmod", "chown", "chgrp"]
+pair = "fs.chmod"
+
+[[rules]]
+commands = ["touch", "tee", "mkdir", "ln", "install"]
+pair = "fs.write"
+
+[[rules]]
+commands = ["grep", "egrep", "fgrep", "rg", "ag", "ack"]
+pair = "search.code"
+
+# ---- shell -------------------------------------------------------------------------------------
+[[rules]]
+commands = ["echo", "printf", "pwd", "cd", "whoami", "id", "date", "uname", "hostname", "which", "type", "ps", "true", "false", "test", "sleep", "uptime", "basename", "dirname", "sort", "uniq", "tr", "cut", "diff", "jq", "seq", "man", "help", "history"]
+pair = "shell.exec_readonly"
+
+[[rules]]
+commands = ["env", "printenv"]
+pair = "shell.env_read"
+
+[[rules]]
+commands = ["kill", "pkill", "killall"]
+pair = "shell.kill"
+
+[[rules]]
+commands = ["dd", "shred", "wipefs", "mkswap", "fdisk", "parted"]
+pair = "shell.exec_destructive"
+
+[[rules]]
+command_prefix = "mkfs"
+pair = "shell.exec_destructive"
+
+[[rules]]
+commands = ["npm", "pnpm", "yarn", "pip", "pip3", "pipx", "uv", "apt", "apt-get", "brew", "yum", "dnf", "apk", "gem", "cargo", "go"]
+sub = ["install", "add", "remove", "uninstall", "upgrade", "update", "i", "global", "sync"]
+pair = "shell.install"
+
+# ---- network -----------------------------------------------------------------------------------
+[[rules]]
+commands = ["curl", "http", "https", "xh"]
+pair = "http.get"
+
+[[rules]]
+commands = ["curl"]
+flags = ["-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-F", "--form"]
+pair = "http.post"
+
+[[rules]]
+commands = ["curl"]
+flags = ["-T", "--upload-file"]
+pair = "http.upload"
+
+[[rules]]
+commands = ["curl"]
+flags = ["-o", "--output", "-O", "--remote-name"]
+pair = "http.download"
+
+[[rules]]
+commands = ["curl"]
+token_re = "^(-x)?(post)$"
+pair = "http.post"
+
+[[rules]]
+commands = ["curl"]
+token_re = "^(-x)?(put|patch)$"
+pair = "http.put"
+
+[[rules]]
+commands = ["curl"]
+token_re = "^(-x)?delete$"
+pair = "http.delete"
+
+[[rules]]
+commands = ["wget"]
+pair = "http.download"
+
+[[rules]]
+commands = ["nc", "ncat", "netcat", "telnet", "ssh", "ftp", "sftp"]
+pair = "shell.exec"
