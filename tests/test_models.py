@@ -245,6 +245,7 @@ def test_committed_schemas_equal_generated() -> None:
     assert set(generated) == {
         "schemas/agentgovern.context.v1.json",
         "schemas/agentgovern.action.v1.json",
+        "schemas/agentgovern.action.v2.json",
         "schemas/agentgovern.decision.v1.json",
         "schemas/agentgovern.agent.v1.json",
     }
@@ -263,7 +264,7 @@ def test_schema_covers_model_output() -> None:
     ctx = schemas["schemas/agentgovern.context.v1.json"]
     assert ctx["$id"] == "agentgovern.context.v1"
     assert set(ctx["required"]) <= set(make_ctx().model_dump(mode="json"))
-    act = schemas["schemas/agentgovern.action.v1.json"]
+    act = schemas["schemas/agentgovern.action.v2.json"]
     assert set(act["required"]) <= set(make_action().model_dump(mode="json"))
     dec = Decision(outcome="allow", reason_code="r", criticality="none", explanation="ok")
     required = schemas["schemas/agentgovern.decision.v1.json"]["required"]

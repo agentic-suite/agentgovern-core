@@ -1,4 +1,4 @@
-"""Action (``agentgovern.action.v1``, PRD 14 §2, IN-1, IN-6; design/base.md §4.3).
+"""Action (``agentgovern.action.v2``, PRD 14 §2, IN-1, IN-6; design/base.md §4.3).
 
 One Action type for the normalizer and the evaluator. ``Action.build`` is the one factory: it
 takes the RAW arguments, computes ``args_digest`` over their canonical encoding, and stores only
@@ -222,7 +222,7 @@ class Result(Model):
 
 
 class Action(Model):
-    SCHEMA_ID = "agentgovern.action.v1"
+    SCHEMA_ID = "agentgovern.action.v2"
 
     id: str
     principal: Principal

@@ -222,7 +222,23 @@ def generated_schemas() -> dict[str, str]:
             **model.model_json_schema(),
         }
         out[f"schemas/{schema_id}.json"] = sorted_json(schema, indent=2) + "\n"
+    out["schemas/agentgovern.action.v1.json"] = sorted_json(_action_v1(), indent=2) + "\n"
     return out
+
+
+def _action_v1() -> dict[str, Any]:
+    """``agentgovern.action.v1`` as published: the v2 shape with a ``sha256:``-only ``args_digest``.
+
+    v1 is immutable (RE-35); v2 widened ``args_digest`` to the keyed digest (design/intake.md Q23).
+    ``make check-schemas`` fails if any other Action change leaks into this text.
+    """
+    schema: dict[str, Any] = {
+        "$schema": _DIALECT,
+        "$id": "agentgovern.action.v1",
+        **Action.model_json_schema(),
+    }
+    schema["properties"]["args_digest"]["pattern"] = "^sha256:[0-9a-f]{64}$"
+    return schema
 
 
 def generated_event_files() -> dict[str, str]:

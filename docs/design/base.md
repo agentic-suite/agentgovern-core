@@ -173,7 +173,7 @@ Fields exactly as PRD 14 §1. Notes:
 - `traceparent`: validated against the W3C format; invalid → `null` with a log line, never a crash.
 - No global state: a RunContext is passed explicitly (PRD 02 §3 rule 7). There is no "current context" module variable. (A `contextvars` convenience may be added by the SDK in M2; it would wrap, not replace, explicit passing.)
 
-### 4.3 Action (`agentgovern.action.v1`, PRD 14 §2)
+### 4.3 Action (`agentgovern.action.v2`, PRD 14 §2)
 
 Fields exactly as PRD 14 §2. Notes:
 

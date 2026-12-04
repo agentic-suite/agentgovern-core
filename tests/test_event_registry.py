@@ -210,7 +210,12 @@ def test_since_marks_credential_stop_trigger_as_0_1_1() -> None:
 
 
 def test_no_event_type_collides_with_a_shared_schema_id() -> None:
-    shared = {"agentgovern.action.v1", "agentgovern.agent.v1", "agentgovern.context.v1"}
+    shared = {
+        "agentgovern.action.v1",
+        "agentgovern.action.v2",
+        "agentgovern.agent.v1",
+        "agentgovern.context.v1",
+    }
     shared |= {"agentgovern.decision.v1", "agentgovern.event.v1"}
     assert not shared & {e.type for e in default_registry().entries()}
 

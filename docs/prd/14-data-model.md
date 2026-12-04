@@ -27,7 +27,7 @@
 | `credential_sessions[]` | Session ids with `revoke_epoch` |
 | `identity` | Workload identity reference, credential class, delegation parent; hashed under `metadata-only` |
 
-## 2. Action (`agentgovern.action.v1`)
+## 2. Action (`agentgovern.action.v2`)
 
 | Field | Notes |
 |---|---|
@@ -36,7 +36,7 @@
 | `action` | `{domain, verb}` from the canonical vocabulary (e.g. `db.drop`) |
 | `resource` | `{tool, server?, target, environment, data_class, attributes{}}` |
 | `arguments` | Redacted copy |
-| `args_digest` | `sha256:` over the **unredacted** canonical arguments (used for binding) |
+| `args_digest` | over the **unredacted** canonical arguments (used for binding): `hmac-sha256:` under the store-local key when stored by intake, else `sha256:` (design/intake.md Q23) |
 | `ctx` | RunContext, or `null` for system events with no run (genesis, recording gap, recorder state, key rotation); the event registry says which types may carry `null` ([design/ledger.md](../design/ledger.md) §3.5, Q4) |
 | `producer` | `{kind, name, version}` |
 | `result` | `{ok, content_digest, content (redacted), error}` once known |
