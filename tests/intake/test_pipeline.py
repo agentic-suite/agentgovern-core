@@ -694,3 +694,51 @@ def test_a_client_hook_error_is_bounded_and_redacted(r: Rig) -> None:
     assert len(json.dumps(body)) < 300_000
     assert secret not in json.dumps(body)
     assert body["truncated"]
+
+
+# ---------------------------------------------------------------------------- run ends (2.CR M2-CR-SES-3, -4)
+
+
+def _start(r: Rig, source: str = "startup", **extra: Any) -> None:
+    r.pipeline.handle("event", payload(raw_event("SessionStart", source=source, **extra), mode="record"))
+
+
+def test_a_session_end_writes_subagent_stopped_for_each_open_subagent(r: Rig) -> None:
+    _start(r)
+    r.pipeline.handle("event", payload(raw_event("SubagentStart", agent_id="ag1"), mode="record"))
+    r.pipeline.handle("event", payload(raw_event("SessionEnd", reason="logout"), mode="record"))
+    stopped = only(r, "subagent.stopped.v1")
+    assert stopped["payload"]["subagent_id"] == "ag1"
+    ended = only(r, "session.ended.v1")
+    assert stopped["payload"]["reason"] == ended["payload"]["reason"]  # the session's end reason
+    assert stopped["seq"] < ended["seq"]
+
+
+def test_the_sweep_writes_subagent_stopped_as_abandoned(r: Rig) -> None:
+    _start(r)
+    r.pipeline.handle("event", payload(raw_event("SubagentStart", agent_id="ag1"), mode="record"))
+    r.clock.advance(90_000)
+    assert r.pipeline.sweep(86_400) == 1
+    assert only(r, "subagent.stopped.v1")["payload"]["reason"] == "abandoned"
+    assert only(r, "session.ended.v1")["payload"]["reason"] == "abandoned"
+
+
+def test_a_resume_ends_the_previous_run_before_it_starts_the_new_one(r: Rig) -> None:
+    _start(r)
+    first = only(r, "session.started.v1")
+    _start(r, "resume")
+    ended = only(r, "session.ended.v1")
+    assert ended["payload"]["reason"] == "completed"
+    assert ended["ctx"]["run_id"] == first["ctx"]["run_id"]
+    starts = r.of_type("session.started.v1")
+    assert len(starts) == 2
+    assert ended["seq"] < starts[1]["seq"]
+    assert r.pipeline.sweep(86_400) == 0
+
+
+def test_the_same_start_frame_twice_does_not_end_the_run_it_started(r: Rig) -> None:
+    frame = payload(raw_event("SessionStart", source="startup"), mode="record")
+    r.pipeline.handle("event", frame)
+    r.pipeline.handle("event", frame)
+    assert len(r.of_type("session.started.v1")) == 1
+    assert r.of_type("session.ended.v1") == []

@@ -17,6 +17,7 @@ from agentgovern.intake.sessions import (
     Origin,
     RunRecord,
     SessionTracker,
+    SubagentClosed,
     claude_code_end_reason,
     trace_id_for,
 )
@@ -325,3 +326,66 @@ def test_run_record_round_trips(tracker: SessionTracker) -> None:
 def test_default_clock_and_rng(tmp_path: Path) -> None:
     t = SessionTracker(AgentRegistry(tmp_path / "store"))
     assert t.start_session("s", ORIGIN, source="startup").run.context.run_id
+
+
+# ---- subagents still open when the session ends (2.CR M2-CR-SES-3) ------------------------------
+
+
+def test_end_session_returns_a_stop_for_every_open_subagent(tracker: SessionTracker) -> None:
+    tracker.start_session("s1", ORIGIN, source="startup")
+    tracker.start_subagent("s1", ORIGIN, subagent_id="a1", subagent_type="Explore")
+    tracker.start_subagent("s1", ORIGIN, subagent_id="a2", subagent_type=None)
+    tracker.stop_subagent("s1", subagent_id="a2", subagent_type=None)
+    closed = tracker.end_session("s1", ORIGIN, reason="unknown")
+    assert [(s.event.subagent_id, s.event.subagent_type) for s in closed.subagents] == [("a1", "Explore")]
+    assert closed.subagents[0].run.end_reason == "unknown"
+    assert closed.subagents[0].run.ended_at is not None
+
+
+def test_the_sweep_returns_a_stop_with_reason_abandoned(tracker: SessionTracker, clock: FakeClock) -> None:
+    tracker.start_session("s1", ORIGIN, source="startup")
+    tracker.start_subagent("s1", ORIGIN, subagent_id="a1", subagent_type="t")
+    clock.advance(90_000)
+    (swept,) = tracker.sweep_abandoned(86_400)
+    assert [s.event.subagent_id for s in swept.subagents] == ["a1"]
+    assert swept.subagents[0].run.end_reason == "abandoned"
+
+
+def test_the_sweep_reports_an_orphan_subagent(tracker: SessionTracker, clock: FakeClock) -> None:
+    tracker.start_session("s1", ORIGIN, source="startup")
+    child = tracker.start_subagent("s1", ORIGIN, subagent_id="a1", subagent_type="t").run
+    tracker.end_session("s1", ORIGIN, reason="completed")
+    tracker.registry.save_run(child.context.run_id, "s1", child.model_dump_json(), is_open=True)
+    clock.advance(90_000)
+    orphans: list[SubagentClosed] = []
+    assert tracker.sweep_abandoned(86_400, orphans=orphans) == []
+    assert [o.event.subagent_id for o in orphans] == ["a1"]
+    assert orphans[0].run.end_reason == "abandoned"
+
+
+# ---- a second SessionStart on an open run (2.CR M2-CR-SES-4) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"), [("resume", "completed"), ("clear", "completed"), ("startup", "unknown")]
+)
+def test_a_second_start_ends_the_previous_run(tracker: SessionTracker, source: str, reason: str) -> None:
+    first = tracker.start_session("s", ORIGIN, source="startup").run
+    sub = tracker.start_subagent("s", ORIGIN, subagent_id="a1", subagent_type="t").run
+    second = tracker.start_session("s", ORIGIN, source=source)
+    assert second.previous is not None
+    assert second.previous.run.context.run_id == first.context.run_id
+    assert second.previous.event.reason == reason
+    assert second.previous.event.harness_reason is None
+    stored = tracker.get_run(first.context.run_id)
+    assert stored is not None
+    assert (stored.ended_at, stored.end_reason) == (T0, reason)
+    assert [s.run.context.run_id for s in second.previous.subagents] == [sub.context.run_id]
+    assert tracker.current_run("s") == second.run
+    assert tracker.sweep_abandoned(86_400) == []  # nothing is left for the 24 h sweep
+
+
+def test_a_first_start_has_no_previous_run(tracker: SessionTracker) -> None:
+    assert tracker.start_session("s", ORIGIN, source="startup").previous is None
+    tracker.end_session("s", ORIGIN, reason="completed")
+    assert tracker.start_session("s", ORIGIN, source="resume").previous is None

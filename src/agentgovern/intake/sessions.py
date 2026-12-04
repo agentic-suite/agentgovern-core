@@ -23,7 +23,7 @@ Rules this module keeps:
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -108,12 +108,6 @@ class RunRecord(Model):
 
 
 @dataclass(frozen=True)
-class Opened:
-    run: RunRecord
-    event: SessionStarted
-
-
-@dataclass(frozen=True)
 class SubagentOpened:
     run: RunRecord
     event: SubagentStarted
@@ -129,15 +123,27 @@ class Observed:
 
 
 @dataclass(frozen=True)
-class Closed:
-    run: RunRecord
-    event: SessionEnded
-
-
-@dataclass(frozen=True)
 class SubagentClosed:
     run: RunRecord
     event: SubagentStopped
+
+
+@dataclass(frozen=True)
+class Closed:
+    """A session run that ended, and its subagent runs that ended with it (each needs a stop record)."""
+
+    run: RunRecord
+    event: SessionEnded
+    subagents: tuple[SubagentClosed, ...] = ()
+
+
+@dataclass(frozen=True)
+class Opened:
+    """A run that started. ``previous`` is the run a second ``SessionStart`` ended first (resume, clear)."""
+
+    run: RunRecord
+    event: SessionStarted
+    previous: Closed | None = None
 
 
 def _bad_session_id() -> AgentgovernError:
@@ -292,9 +298,14 @@ class SessionTracker:
     ) -> Opened:
         """Open a run for a ``SessionStart`` (a new ULID every time, §10).
 
+        A run still open for ``session_id`` (a resume or clear, with no ``SessionEnd`` before it) is ended
+        first, and returned as ``previous`` so the caller writes its end records before this start. Its
+        reason follows ``source`` (§10 table: ``resume`` and ``clear`` are ``completed``, else ``unknown``).
+
         ``parent_session_id`` is passed only when the harness exposes it. For ``resume`` and
         ``fork`` without it, the parent is ``null`` with ``parent: "not_reported_by_harness"``.
         """
+        previous = self._end_open_run(session_id, claude_code_end_reason(source))
         parent_run_id: str | None = None
         parent: str | None = None
         if parent_session_id is not None:
@@ -314,7 +325,7 @@ class SessionTracker:
             parent=parent,
         )
         event = SessionStarted(source=source, model=model, parent_session_id=parent_session_id, parent=parent)
-        return Opened(run, event)
+        return Opened(run, event, previous)
 
     def observe(self, session_id: str, origin: Origin, *, subagent_id: str | None = None) -> Observed:
         """The run a tool event belongs to; opens one (``start: absent``) if there is none."""
@@ -361,13 +372,27 @@ class SessionTracker:
         kind = subagent_type if subagent_type is not None else child.subagent_type
         return SubagentClosed(ended, SubagentStopped(subagent_id=subagent_id, subagent_type=kind))
 
-    def _close(self, run: RunRecord, reason: EndReason) -> RunRecord:
-        """End ``run`` and silently end its open children."""
+    def _close(self, run: RunRecord, reason: EndReason) -> Closed:
+        """End ``run`` and its open children; each child's end is returned, for its ``subagent.stopped``."""
         now = self._now()
+        stopped: list[SubagentClosed] = []
         for child in self._session_runs(run.context.session_id):
             if child.kind == "subagent" and child.ended_at is None:
-                self._save(child.model_copy(update={"ended_at": now, "end_reason": reason}))
-        return self._save(run.model_copy(update={"ended_at": now, "end_reason": reason}))
+                ended = self._save(child.model_copy(update={"ended_at": now, "end_reason": reason}))
+                stopped.append(self._stopped(ended))
+        ended_run = self._save(run.model_copy(update={"ended_at": now, "end_reason": reason}))
+        return Closed(ended_run, SessionEnded(reason=reason), tuple(stopped))
+
+    @staticmethod
+    def _stopped(child: RunRecord) -> SubagentClosed:
+        assert child.subagent_id is not None  # noqa: S101 - every subagent run has one
+        return SubagentClosed(
+            child, SubagentStopped(subagent_id=child.subagent_id, subagent_type=child.subagent_type)
+        )
+
+    def _end_open_run(self, session_id: str, reason: EndReason) -> Closed | None:
+        run = self._open_session_run(session_id)
+        return None if run is None else self._close(run, reason)
 
     def end_session(
         self,
@@ -379,21 +404,33 @@ class SessionTracker:
     ) -> Closed:
         """End the open run with ``reason``. A run opened here has ``start: absent`` (no invented start)."""
         run, _ = self._ensure_session_run(session_id, origin)
-        return Closed(self._close(run, reason), SessionEnded(reason=reason, harness_reason=harness_reason))
+        closed = self._close(run, reason)
+        return replace(closed, event=SessionEnded(reason=reason, harness_reason=harness_reason))
 
-    def sweep_abandoned(self, abandoned_after_seconds: int) -> list[Closed]:
-        """End runs with no end and no activity for the limit as ``abandoned`` (the daemon sweep)."""
+    def sweep_abandoned(
+        self, abandoned_after_seconds: int, *, orphans: list[SubagentClosed] | None = None
+    ) -> list[Closed]:
+        """End runs with no end and no activity for the limit as ``abandoned`` (the daemon sweep).
+
+        Each :class:`Closed` carries the subagent runs it ended. A stale subagent run whose session run
+        had already ended is closed too; it is appended to ``orphans`` when the caller passes a list.
+        """
         cutoff = self._now() - timedelta(seconds=abandoned_after_seconds)
         closed: list[Closed] = []
         stale = [r for r in map(self._decode, self.registry.load_open_runs()) if r.last_activity <= cutoff]
         for run in stale:
             if run.kind == "session":
-                ended = self._close(run, "abandoned")
-                closed.append(Closed(ended, SessionEnded(reason="abandoned")))
+                current = self.get_run(run.context.run_id)
+                if current is not None and current.ended_at is None:
+                    closed.append(self._close(current, "abandoned"))
         for run in stale:  # a child whose session run was already ended
             current = self.get_run(run.context.run_id)
             if current is not None and current.ended_at is None:
-                self._save(current.model_copy(update={"ended_at": self._now(), "end_reason": "abandoned"}))
+                ended = self._save(
+                    current.model_copy(update={"ended_at": self._now(), "end_reason": "abandoned"})
+                )
+                if orphans is not None and ended.kind == "subagent":
+                    orphans.append(self._stopped(ended))
         return closed
 
     def parent_chain(self, run_id: str) -> list[RunRecord]:

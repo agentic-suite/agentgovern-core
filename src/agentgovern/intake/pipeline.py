@@ -18,6 +18,7 @@ Every guard-path error is a deny. A frame the adapter cannot classify, or that r
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -37,7 +38,7 @@ from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknow
 from agentgovern.intake.limits import Limits, apply_limits
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.intake.sampling import Candidate, Sampler
-from agentgovern.intake.sessions import Origin, SessionTracker
+from agentgovern.intake.sessions import Closed, Origin, SessionTracker, SubagentClosed
 from agentgovern.intake.usage import read_usage
 from agentgovern.record.events.authz import Evidence, derive_authorization
 from agentgovern.record.ledger.dedup import Intake, keyed_digest, local_key
@@ -425,6 +426,9 @@ class Pipeline:
         opened = False
         subagent: dict[str, str | None] | None = None
         if short == "session.started":
+            seen = self._intake.lookup(session_id=session_id, span_id=self._span(f, short), step_type=short)
+            if seen is not None:  # the same frame again (spool replay): it must not end the run it started
+                return Reply(True, {"ack": True, "seq": seen.seq})
             started = t.start_session(
                 session_id,
                 origin,
@@ -433,6 +437,10 @@ class Pipeline:
                 parent_session_id=_opt(payload.get("parent_session_id")),
             )
             run, payload = started.run, started.event.model_dump(mode="json")
+            if started.previous is not None:  # a resume or clear: the old run ends before the new one starts
+                failed = self._record_ends(f, started.previous)
+                if failed is not None:
+                    return failed
         elif short == "subagent.started":
             sub = t.start_subagent(
                 session_id,
@@ -449,6 +457,10 @@ class Pipeline:
                 harness_reason=_opt(payload.get("harness_reason")),
             )
             run, payload = ended.run, ended.event.model_dump(mode="json")
+            for stop in ended.subagents:  # runs still open end with the session (§10)
+                failed = self._record_stopped(f, stop)
+                if failed is not None:
+                    return failed
         else:
             observed = t.observe(session_id, origin, subagent_id=subagent_id)
             run, opened, subagent = observed.run, observed.opened, observed.subagent
@@ -463,6 +475,34 @@ class Pipeline:
             return out
         self._after_lifecycle(f, event, short, c)
         return Reply(True, {"ack": True, "seq": out})
+
+    def _record_ends(self, f: _Frame, closed: Closed) -> Reply | None:
+        """A run a later ``SessionStart`` ended: its subagent stops, then its ``session.ended``."""
+        for sub in closed.subagents:
+            failed = self._record_stopped(f, sub)
+            if failed is not None:
+                return failed
+        c = _Ctx(closed.run.context, False, None)
+        rec = _Rec(f"{_P}session.ended.v1", "session.ended", self._end_span(closed.run.context.run_id))
+        out = self._record_at(f.observed_at, f.recovered, c, closed.event.model_dump(mode="json"), rec)
+        if isinstance(out, Reply):
+            return out
+        summary = None if self._sampler is None else self._sampler.take_summary(c.ctx.session_id)
+        if summary is not None:
+            self._append(c, _Rec(T_SUMMARY, "sampling-summary", self._end_span(c.ctx.run_id)), summary)
+        return None
+
+    def _record_stopped(self, f: _Frame, sub: SubagentClosed) -> Reply | None:
+        """``subagent.stopped`` for a subagent run that ended without its own ``SubagentStop``."""
+        who: dict[str, str | None] = {"id": sub.event.subagent_id, "type": sub.event.subagent_type}
+        body = {**sub.event.model_dump(mode="json"), "reason": sub.run.end_reason}
+        rec = _Rec(f"{_P}subagent.stopped.v1", "subagent.stopped", self._end_span(sub.run.context.run_id))
+        out = self._record_at(f.observed_at, f.recovered, _Ctx(sub.run.context, False, who), body, rec)
+        return out if isinstance(out, Reply) else None
+
+    def _end_span(self, run_id: str) -> str:
+        """The dedup id of an end record the pipeline wrote for a run, not for a frame."""
+        return keyed_digest(self._key, ["run-end", run_id])
 
     def _span(self, f: _Frame, short: str) -> str:
         """The dedup id of a lifecycle frame: a keyed digest of the event, its time and its input.
@@ -645,7 +685,18 @@ class Pipeline:
         found = self._intake.lookup(
             session_id=str(body["session_id"]), span_id=str(body["span_id"]), step_type=str(body["step"])
         )
-        return Reply(True, {"found": found is not None})
+        reply: dict[str, Any] = {"found": found is not None}
+        if found is not None and body.get("field") == "args_digest":
+            reply["args_digest"] = self._stored_text(found.seq, "args_digest")
+        return Reply(True, reply)
+
+    def _stored_text(self, seq: int, name: str) -> str | None:
+        """One text field of a stored record's payload; ``None`` if it is absent or was removed."""
+        for line in self._ledger.sink.read(seq, seq):
+            payload = json.loads(line).get("payload")
+            value = payload.get(name) if isinstance(payload, Mapping) else None
+            return value if isinstance(value, str) else None
+        return None
 
     def _lib_keyed(self, body: Mapping[str, Any], at: int) -> Reply:
         """A digest of ``value`` under the store-local key (for ``request_id``)."""
@@ -731,8 +782,11 @@ class Pipeline:
     def sweep(self, abandoned_after_seconds: int) -> int:
         """End runs with no activity as ``abandoned`` and record each ``session.ended`` (§10)."""
         count = 0
-        for closed in self._tracker.sweep_abandoned(abandoned_after_seconds):
+        orphans: list[SubagentClosed] = []
+        for closed in self._tracker.sweep_abandoned(abandoned_after_seconds, orphans=orphans):
             c = _Ctx(closed.run.context, False, None)
+            for sub in closed.subagents:
+                self._append_stopped(sub)
             self._append(
                 c, _Rec(f"{_P}session.ended.v1", "session.ended"), closed.event.model_dump(mode="json")
             )
@@ -740,7 +794,18 @@ class Pipeline:
             if summary is not None:
                 self._append(c, _Rec(T_SUMMARY, "sampling-summary"), summary)
             count += 1
+        for sub in orphans:
+            self._append_stopped(sub)
         return count
+
+    def _append_stopped(self, sub: SubagentClosed) -> None:
+        who: dict[str, str | None] = {"id": sub.event.subagent_id, "type": sub.event.subagent_type}
+        body = {**sub.event.model_dump(mode="json"), "reason": sub.run.end_reason, "subagent": who}
+        self._append(
+            _Ctx(sub.run.context, False, who),
+            _Rec(f"{_P}subagent.stopped.v1", "subagent.stopped", self._end_span(sub.run.context.run_id)),
+            body,
+        )
 
     def _failed(self, f: _Frame, exc: Exception) -> Reply:
         """An unexpected exception inside the path: a hook-error, and a deny on a guard pre frame."""
