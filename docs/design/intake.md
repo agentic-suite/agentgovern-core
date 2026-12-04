@@ -56,7 +56,7 @@ src/agentgovern/
     dispatcher.py        shell string -> canonical domain.verb (2.1, IN-3)
     mcp.py               mcp__<server>__<tool> parsing; MCP tools/call -> Action (IN-5)
     limits.py            producer check and IN-7 limits with truncation markers (2.2)
-    pipeline.py          normalize -> limits -> redact -> decide -> record; shared by daemon and library (2.3)
+    pipeline.py          normalize -> redact -> limits -> decide -> record; shared by daemon and library (2.3)
     sessions.py          run, session and subagent map, persisted through registry.py (2.9)
     sampling.py          sampling rule (2.14)
     usage.py             transcript allow-list reader (2.10)
@@ -128,7 +128,7 @@ One entry, `action.normalize(raw: Inbound) -> Action`. It is used by every adapt
 ## 5. Producer and record limits (2.2, IN-6, IN-7)
 
 - `producer` is required on every intake record. `ProducerKind` (M0) is the closed set, and an unknown kind is rejected with reason `event_invalid`. Claude Code frames are `{kind: hook, name: "claude_code", version: <adapter version>}`. The library is `{kind: sdk, name: "agentgovern", version}`.
-- **Limits, defaults (owner, 2026-12-03)** (`[capture]`): record 256 KiB, any one string field 64 KiB, nesting depth 32, list length 1000, text line 8 KiB. Limits apply **after** the digest is computed and **before** redaction is stored. Truncation always cuts at a UTF-8 boundary. Each cut adds `{field, original_bytes, rule}` to the record's `truncated[]`, and the record is still written (IN-7). A frame over the socket's 1 MiB cap (base §3.2) never reaches limits. The hook client spools it as a `hook-error` with reason `frame_too_large`, and a guard-mode hook denies.
+- **Limits, defaults (owner, 2026-12-03)** (`[capture]`): record 256 KiB, any one string field 64 KiB, nesting depth 32, list length 1000, text line 8 KiB. Limits apply **after** the digest is computed and **after** redaction, so a secret is replaced whole before any size cut can split it (a PEM key over 64 KiB, or on a line over 8 KiB, comes out redacted). A cut never lands inside a redaction placeholder: it moves back to the placeholder's start. Truncation always cuts at a UTF-8 boundary. Each cut adds `{field, original_bytes, rule}` to the record's `truncated[]`, and the record is still written (IN-7). A frame over the socket's 1 MiB cap (base §3.2) never reaches limits. The hook client spools it as a `hook-error` with reason `frame_too_large`, and a guard-mode hook denies.
 
 ## 6. Guard vs record, `enforced_by`, latency (2.7, IN-12, IN-12a, IN-12b)
 
@@ -168,7 +168,7 @@ In record mode (the default, `[capture] enforce = false`, IN-12) every `PreToolU
 
 ### 6.4 Latency budget (IN-12b)
 
-- **Daemon reply deadline: 100 ms** from the frame being written, which equals the DE-8 p99 (Q6). After 100 ms with no reply, a guard hook denies with `engine_unavailable`, spools the frame, and exits.
+- **Daemon reply deadline: 100 ms** counted from before the client connects to the socket, and one deadline for the whole exchange: connect, send and read each get only the time that is left. It equals the DE-8 p99 (Q6). After 100 ms with no reply, a guard hook denies with `engine_unavailable`, spools the frame, and exits.
 - **Settings `timeout` for the guard hook: 5 s**, with `"onFailure": "block"`. This is a backstop for the hook process itself failing to start or hanging (Q5). The decision deadline above is the budget that matters.
 - **Hook process start-up** (Python interpreter + `hookclient`) is outside the decision budget. It is measured in CI and published, not gated in 0.1.0 (Q6). `hookclient.py` imports the standard library only (socket, json, os, time), never pydantic or `agentgovern` models (Q7).
 
@@ -199,8 +199,8 @@ For each frame, on one worker thread, in this order:
 1. Parse the frame (base framing).
 2. `adapter.classify(raw, ctx)` → tool call, lifecycle event, or `unknown`.
 3. Normalize (§4).
-4. Apply limits (§5).
-5. Redact (the one redactor, I9).
+4. Redact (the one redactor, I9).
+5. Apply limits (§5).
 6. Decide (§7.4).
 7. Record through `dedup.Intake.append`.
 8. Reply.
@@ -249,13 +249,13 @@ The hook command is `<absolute python> -I -m agentgovern.intake.hookclient claud
 1. reads stdin (capped at 1 MiB);
 2. builds the frame and sends it over `daemon.sock`;
 3. in guard mode, waits up to the deadline, prints `answer`, and exits with `exit`;
-4. in record mode, returns as soon as the frame is written.
+4. in record mode, waits only for the daemon's ack, prints nothing and exits 0. It waits so that a frame the daemon refuses (busy, or an append that failed) is spooled instead of lost; returning on write would lose it.
 
 On any failure it spools the frame and a `hook-error` (§9.2). In guard mode it also prints a **static deny** held in the client (no daemon needed) and exits 0. The client never prints an allow.
 
 ### 9.2 Hook errors (2.8, IN-13)
 
-Every failure the client or daemon sees writes exactly one `hook-error` record, with a reason. The reasons are `daemon_unreachable`, `daemon_timeout`, `frame_too_large`, `stdin_invalid`, `intake_adapter_failed` and `spool_failed`. When even the spool fails, the client writes one line to stderr, which Claude Code shows. In guard mode every hook error is a deny. The M1 `hook-error.v1` schema requires `reject_id` (undecodable input saved to rejects). **[DECIDE Q9]** widens it before 0.1.0 ships: `reject_id` becomes nullable, and `harness`, `event`, `mode` and `stage` are added.
+Every failure the client or daemon sees writes exactly one `hook-error` record, with a reason. The reasons are `daemon_unreachable`, `daemon_timeout`, `frame_too_large`, `stdin_invalid`, `intake_adapter_failed` and `spool_failed`. `spool_failed` is the reason on the record when the frame itself could not be spooled: the original reason (for example `daemon_unreachable`) goes in `detail`. When even the spool fails, the client writes one line to stderr, which Claude Code shows. In guard mode every hook error is a deny. The M1 `hook-error.v1` schema requires `reject_id` (undecodable input saved to rejects). **[DECIDE Q9]** widens it before 0.1.0 ships: `reject_id` becomes nullable, and `harness`, `event`, `mode` and `stage` are added.
 
 ### 9.3 Install (`init`)
 
@@ -579,10 +579,10 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 
 Open owner decisions from the 2.CR review. The code and the design differ, and the design's intent stands until the owner decides:
 
-- open (2.CR M2-CR-PIPE-9): code starts the hook client's deadline before it connects to the socket; design says the 100 ms is counted from the frame being written (§6.4).
-- open (2.CR M2-CR-PIPE-10): code makes a record-mode hook wait for the daemon's ack, and spools the frame if the daemon refuses; design says record mode returns as soon as the frame is written (§9.1).
-- open (2.CR M2-CR-PIPE-10): code does not use `spool_failed` as a `hook-error` reason; design lists it as one (§9.2, §21).
-- open (2.CR M2-CR-PIPE-11): code runs limits on the raw body before redaction (§7.2 steps 4 and 5); §5 says limits apply before redaction is stored. The owner says which order is meant.
+- decided 2026-12-04 (2.CR M2-CR-PIPE-9): the hook client's deadline starts before it connects (§6.4). One deadline bounds connect, send and read: each step gets the time that is left, so the worst case is the deadline, not twice it.
+- decided 2026-12-04 (2.CR M2-CR-PIPE-10): a record-mode hook waits for the daemon's ack, because a refused frame is spooled rather than lost (§9.1).
+- decided 2026-12-04 (2.CR M2-CR-PIPE-8): when a frame cannot be spooled, the recorded `hook-error` reason is `spool_failed` and the original reason goes in `detail` (§9.2, §21).
+- decided 2026-12-04 (2.CR M2-CR-PIPE-11): redact first, then apply limits: normalize, redact, limits, decide, record (§5, §7.2). Limits never cut a redaction placeholder in half.
 
 ## 25. Security and privacy
 

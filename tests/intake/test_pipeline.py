@@ -220,6 +220,52 @@ def test_a_secret_never_reaches_the_ledger(tmp_path: Path) -> None:
         assert "redacted" in text
 
 
+def _pem(body_bytes: int) -> str:
+    body = "MIIEowIBAAKCAQEA" * (body_bytes // 16)
+    return f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----"
+
+
+def _post_with(r: Rig, content: str) -> None:
+    """A tool result is not redacted before the pipeline, so only the pipeline's order protects it."""
+    raw = tool_raw(event="PostToolUse", tool_response=content)
+    r.pipeline.handle("post", payload(raw, mode="record"))
+
+
+def _recorded_text(r: Rig) -> str:
+    return b"".join(r.ledger.sink.read()).decode()
+
+
+def test_a_private_key_in_a_field_over_the_limit_is_redacted_not_cut(tmp_path: Path) -> None:
+    """M2-CR-PIPE-11: redact first. A cut key would lose its END line and escape the redactor."""
+    with rig(tmp_path / "s", config=OPEN) as r:
+        note = "note\n" + _pem(70_000)
+        _post_with(r, note)
+        text = _recorded_text(r)
+        assert "MIIEowIBAAKCAQEA" not in text
+        assert "BEGIN RSA PRIVATE KEY" not in text
+
+
+def test_a_private_key_on_a_line_over_the_line_limit_is_redacted(tmp_path: Path) -> None:
+    with rig(tmp_path / "s", config=OPEN) as r:
+        note = _pem(9_000).replace("\n", " ")
+        _post_with(r, note)
+        text = _recorded_text(r)
+        assert "MIIEowIBAAKCAQEA" not in text
+        assert "BEGIN RSA PRIVATE KEY" not in text
+
+
+def test_limits_do_not_cut_a_redaction_marker_in_half(tmp_path: Path) -> None:
+    cfg = Config(capture=Capture(privacy="full", capture_arguments=True, max_field_bytes=64))
+    with rig(tmp_path / "s", config=cfg) as r:
+        key = "AKIAIOSFODNN7EXAMPLE"
+        for pad in range(20, 50):
+            note = "z" * pad + " " + key + " " + "w" * 100
+            _post_with(r, note)
+        text = _recorded_text(r)
+        assert key not in text
+        assert "[redacted" not in text.replace("secret:aws-access-key[redacted]", "")
+
+
 # ---------------------------------------------------------------------------- failures
 
 

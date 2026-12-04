@@ -11,6 +11,7 @@ import json
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -242,8 +243,9 @@ def test_a_full_spool_still_records_the_error_and_says_the_frame_was_lost(
     assert err == ""
     assert spooled(store) == []
     (error,) = hook_errors(store)
-    assert error["reason"] == "daemon_unreachable"
-    assert "frame not spooled (spool_failed)" in error["detail"]
+    assert error["reason"] == "spool_failed"  # M2-CR-PIPE-8: the frame was lost, so that is the reason
+    assert error["detail"].startswith("daemon_unreachable;")  # the original reason is kept in the detail
+    assert "frame not spooled" in error["detail"]
 
 
 def test_when_even_the_spool_fails_it_is_one_line_on_stderr_and_still_a_deny(
@@ -267,7 +269,8 @@ def test_when_the_spool_fails_the_error_still_goes_to_a_daemon_that_is_up(
     try:
         code, out, err = call(env, tmp_path / "missing" / "store", "guard", tool_input())
         assert (code, out, err) == (0, hookclient.STATIC_DENY, "")
-        assert [e["reason"] for e in daemon.errors] == ["intake_adapter_failed"]
+        assert [e["reason"] for e in daemon.errors] == ["spool_failed"]
+        assert daemon.errors[0]["detail"].startswith("intake_adapter_failed;")
     finally:
         daemon.close()
 
@@ -286,3 +289,42 @@ def test_an_unusable_runtime_directory_is_a_hook_error(env: dict[str, str], stor
     assert (code, out) == (0, hookclient.STATIC_DENY)
     (error,) = hook_errors(store)
     assert (error["reason"], error["stage"]) == ("daemon_unreachable", "connect")
+
+
+# ---------------------------------------------------------------- one deadline for the whole exchange
+
+
+class _SlowSocket:
+    """connect takes 70 ms; sendall blocks for its whole timeout, then times out."""
+
+    timeout: float | None = None
+
+    def __init__(self, *_: Any) -> None:
+        pass
+
+    def __enter__(self) -> _SlowSocket:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def settimeout(self, value: float | None) -> None:
+        self.timeout = value
+
+    def connect(self, _path: str) -> None:
+        time.sleep(0.07)
+
+    def sendall(self, _data: bytes) -> None:
+        time.sleep(self.timeout or 0)
+        raise TimeoutError
+
+
+def test_connect_and_send_share_one_deadline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """M2-CR-PIPE-9: each step gets the time that is left, so the exchange never takes about 2x."""
+    monkeypatch.setattr(socket, "socket", _SlowSocket)
+    started = time.monotonic()
+    with pytest.raises(hookclient._Fail) as caught:
+        hookclient._exchange(tmp_path / "daemon.sock", {"v": 1, "id": "x"}, 100)
+    elapsed = time.monotonic() - started
+    assert caught.value.reason == "daemon_timeout"
+    assert elapsed < 0.15, elapsed

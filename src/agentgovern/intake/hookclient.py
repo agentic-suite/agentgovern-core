@@ -142,14 +142,19 @@ def _safe_answer(payload: object) -> tuple[str, int]:
 
 
 def _exchange(path: Path, frame: Mapping[str, Any], deadline_ms: int) -> dict[str, Any]:
-    """Send one frame and read the reply, all inside ``deadline_ms``."""
+    """Send one frame and read the reply, all inside one ``deadline_ms`` that starts before connect."""
     clock = SystemClock()
     end = clock.monotonic_ns() + deadline_ms * 1_000_000
+
+    def left() -> float:  # what is left of the one deadline; never zero (a zero timeout means non-blocking)
+        return max((end - clock.monotonic_ns()) / 1e9, 0.001)
+
     try:
         data = svc.encode_frame(dict(frame))
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(deadline_ms / 1000)
+            conn.settimeout(left())
             conn.connect(os.fspath(path))
+            conn.settimeout(left())
             conn.sendall(data)
             raw = svc.read_frame(conn, end)
     except svc.ServiceError as exc:
@@ -275,6 +280,7 @@ def _report(state: _State, fail: _Fail) -> None:
     (the daemon is probably up), otherwise spooled. A spool that cannot take it is one line on stderr.
     """
     detail = fail.detail
+    reported = fail
     if state.frame is not None and fail.reason != "frame_too_large":
         verdict = unreachable_verdict(state.opts.mode, timed_out=fail.timed_out)
         payload = {**state.frame["payload"], "spooled": True}
@@ -282,8 +288,11 @@ def _report(state: _State, fail: _Fail) -> None:
             payload["hook_answer"] = {"stdout": STATIC_DENY, "exit": 0, "deny_reason": verdict.deny_reason}
         failed = _spool_body(state, {**state.frame, "payload": payload})
         if failed is not None:
-            detail = f"{detail + '; ' if detail else ''}frame not spooled ({failed})"
-    error = _error_frame(state, fail, detail)
+            # The frame is lost, so that is the reason on record; the original reason goes in the detail.
+            more = f"; {detail}" if detail else ""
+            detail = f"{fail.reason}; frame not spooled ({failed}){more}"
+            reported = _Fail("spool_failed", fail.stage, detail, timed_out=fail.timed_out)
+    error = _error_frame(state, reported, detail)
     if fail.reason in _SEND_DIRECT and _send_error(state, error):
         return
     failed = _spool_body(state, error)
