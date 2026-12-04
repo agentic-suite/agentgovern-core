@@ -1,0 +1,115 @@
+# Govern a LangGraph agent
+
+Put every tool call of a LangGraph agent through agentgovern by swapping one node. Source: `src/agentgovern/langgraph.py` and `intake/langgraph/` (`toolnode.py`, `adapter.py`, `recorder.py`). Design: [design/intake.md](../design/intake.md) §16. Requirements: IN-31, BX-6.
+
+> **0.1.0-M2 state.** No policy engine is loaded yet, so the default decider denies every call with `policy_unavailable`. A governed node therefore refuses every tool call until the Cedar engine arrives in M3, unless you pass your own `Decider` to the guard (see [Use your own guard](#use-your-own-guard)). The record, the crash resume and the version check work today.
+
+## Install
+
+```
+pip install 'agentgovern-core[langgraph]'
+```
+
+The extra installs `langgraph` and `langgraph-prebuilt`. `import agentgovern.langgraph` without them fails with an `ImportError` that names this command. `import agentgovern` alone never loads LangGraph or LangChain.
+
+## Use it
+
+Replace `ToolNode(tools)` with `GovernedToolNode(tools)`. It takes the arguments `ToolNode` takes.
+
+```python
+from agentgovern.langgraph import GovernedToolNode
+
+tools_node = GovernedToolNode(tools)   # instead of ToolNode(tools)
+```
+
+Pass a `thread_id` as you do for any checkpointed graph. It becomes the record's `session_id`, unchanged:
+
+```python
+graph.invoke(inputs, {"configurable": {"thread_id": "support-4411"}})
+```
+
+Without a `thread_id` a session id is generated and the run is labelled `session_source: generated`. A subgraph's records name their parent run (`checkpoint_ns` levels separated by `|`). The framework's run id is kept as the record's `run_id`, written as ULID text.
+
+To declare what each tool is, see [tool declarations](../reference/tool-declaration.md). A tool with no declaration is `unknown.unknown` and is never allowed.
+
+### Compose with your own wrapper
+
+If you already use `ToolNode(tools, wrap_tool_call=...)`, either pass it to `GovernedToolNode` as before, or add ours to a plain `ToolNode`:
+
+```python
+from langgraph.prebuilt import ToolNode
+import agentgovern.langgraph as ag
+
+node = ToolNode(tools, wrap_tool_call=ag.wrap_tool_call, awrap_tool_call=ag.awrap_tool_call)
+```
+
+With `GovernedToolNode`, a wrapper you pass runs inside ours, so governance is always outermost. A sync-only wrapper still works in an async graph: it runs in a worker thread.
+
+### Use your own guard
+
+`wrap_tool_call` and `awrap_tool_call` use a default guard that decides with the one decider and records to the store the CLI would pick (`AGENTGOVERN_HOME`, then the nearest `.agentgovern/`, then `~/.agentgovern/`). To change either, build a guard:
+
+```python
+from agentgovern.langgraph import GovernedToolNode, LangGraphGuard
+
+guard = LangGraphGuard(decider=my_decider, agent="refund-bot", version="1.4", end_user="u-17")
+tools_node = GovernedToolNode(tools, guard=guard)
+```
+
+`set_default_guard(guard)` replaces the guard behind the module-level wrappers, and `set_default_guard(None)` resets it.
+
+## What happens on each call
+
+Parallel calls and calls inside subgraphs each pass through the guard.
+
+1. Build the Action and the RunContext from the call and the run config.
+2. If the installed LangGraph is outside the tested range, deny with `adapter_degraded` (below).
+3. Read the record for this call. If the call already has a result, deny with `already_executed`. If it started and has no result, deny with `outcome_unknown`. Neither runs the tool again (see [Crash resume](#crash-resume)).
+4. Ask the decider and record the decision before anything runs.
+5. **Allow:** record `tool.started`, run the tool, record `tool.result`, and return the result.
+6. **Deny, rate limit, stop:** return an error `ToolMessage` and do not run the tool.
+7. **Ask:** pause the graph with `interrupt()`. The payload is `{"agentgovern": {"request_id", "action_digest", "card"}}`. On resume the resume value is never read: it is only a pointer. The answer is read from the approval stage by `request_id` and must match `action_digest`. Until the approval stage exists in M6, nothing is found and the call is denied with `human_approval_required`.
+
+Any error in agentgovern's own code is a deny with `intake_adapter_failed`. A failure to open or write the record is a deny with `audit_sink_error`. The tool is never called after an error. The guard opens the store's ledger in your process and writes to it directly.
+
+A refusal is a `ToolMessage` with `status="error"`:
+
+```
+Refused by agentgovern (<reason_code>). <one sentence from the reason registry>
+```
+
+It never contains the call's arguments. The graph keeps running and the model sees the refusal. Nothing is raised. The reason codes are in [reason-codes.md](../reference/reason-codes.md).
+
+If the tool itself raises, the guard records `tool.result` with `ok: false` and the exception's type name, then re-raises, so your own `handle_tool_errors` setting applies as before. If the tool pauses the graph with its own `interrupt()` (`GraphBubbleUp`), the guard records the result as `is_interrupt: true` and re-raises it untouched. On resume that tool may run again.
+
+## Crash resume
+
+The guard keeps one record per step of a call, keyed by `(thread_id, tool_call_id, step)`. A step written twice is one record. Before the tool runs it writes `tool.started`. After it runs it writes `tool.result`.
+
+When a graph is resumed from a checkpoint and re-enters the node for the same call:
+
+| What the record holds | What the guard does | Reason code |
+|---|---|---|
+| a `tool.result` | does not run the tool; returns an error `ToolMessage`. The result is in the record, but its content is not replayed | `already_executed` |
+| `tool.started` and no result | does not run the tool; returns an error `ToolMessage`. The effect may or may not have happened | `outcome_unknown` |
+| neither | decides and runs as usual | |
+
+So a crash during or after `execute` never runs a side effect twice. A re-entry is recorded as a `denied` record at the step `decision.reentry`. Your checkpointer keeps agent durability. agentgovern keeps only the truth about approvals and execution.
+
+## Tested range and the degraded state
+
+The adapter is tested against `langgraph >=1.2.24,<1.3` and `langgraph-prebuilt >=1.1.3,<1.2`. That range is in the adapter's manifest, and the CI legs that check it are in [live-records.md](live-records.md).
+
+When the guard is created (on the first guarded call, for the default guard) it compares the installed versions with the range. If either is outside it, or not installed, the adapter is **degraded**: every guarded call is denied with `adapter_degraded`, and the decision is recorded. `adapter_status()` returns the state and the reason, for example `langgraph 1.3.0 is outside the tested range >=1.2.24,<1.3`. Widening the range needs a check of each version.
+
+## Run records and the table
+
+The adapter declares `guard:tool_call` and `record:tool_call`. It declares these gaps:
+
+| Gap | Meaning |
+|---|---|
+| `surface:tools_called_outside_toolnode` | a tool called by your own code, not through a governed node, is not seen |
+| `approve:not-built` | approvals arrive in M6 |
+| `credential:ships_in_0.1.1`, `stop:ships_in_0.1.1` | these stages ship in 0.1.1 |
+
+The [compatibility table](../reference/compatibility.md) shows the evidence for each stage. A cell is `live-verified` only when a run record from a green CI run is committed. How those records are made and committed is in [live-records.md](live-records.md). The adapter contract and the conformance runner are in [adapter-contract.md](../reference/adapter-contract.md).

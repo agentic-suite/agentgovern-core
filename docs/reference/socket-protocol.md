@@ -1,0 +1,172 @@
+# Socket protocol
+
+How a hook talks to the daemon: the frames, the replies, the deadlines, what happens when the daemon is busy or gone, and how spooled frames come back. Source: `src/agentgovern/intake/hookclient.py` (the client), `service/socket.py` (framing and server), `intake/server.py` (queue and drain), `intake/pipeline.py` (what a frame does), `service/daemon.py` (start and stop) and `intake/spool.py`. Design: [design/intake.md](../design/intake.md) §7 to §9. Requirements: IN-8, IN-12 to IN-14, X-6. Reason codes: [reason-codes.md](reason-codes.md#intake).
+
+The protocol is version 1 and is not yet marked stable ([PRD 15 §5](../prd/15-interface-contracts.md)). The `ask` phase is reserved for approvals and is not answered in 0.1.0.
+
+## Transport
+
+- A Unix socket, `daemon.sock`, in the per-user runtime directory (`$XDG_RUNTIME_DIR/agentgovern/`, else `$TMPDIR/agentgovern-<uid>/`, else `/tmp/agentgovern-<uid>/`). The directory is `0700` and the socket `0600`.
+- The server checks the peer uid on every connection. A peer that is not the owner is closed without a reply.
+- At most 32 connections at once. A connection over the cap is closed, and the client sees EOF.
+- A connection may carry more than one request. The server reads one frame, replies, and reads the next. It allows 10 s to read one frame and 5 s per read.
+
+## Framing
+
+A frame is a 4-byte big-endian length and then a UTF-8 JSON object, written in canonical form (sorted keys, no extra space).
+
+- The body is at most 1 MiB (1,048,576 bytes). A length over the cap is not read: the server closes the connection with no reply. The client reports `frame_too_large` before it sends anything larger.
+- The JSON may nest at most 64 levels.
+- A body that is not valid JSON, not an object, too deep, with a `v` other than the integer `1`, or with an unknown phase gets an error reply with `socket_protocol_error`. The request `id` is echoed only if it is a string.
+
+## Request
+
+```json
+{"v": 1, "id": "<hex>", "phase": "pre", "payload": { ... }}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | protocol version, the integer `1` |
+| `id` | a string chosen by the client; echoed in the reply. The hook client uses 20 random hex characters |
+| `phase` | `pre`, `post`, `event`, `ask` or `ping` |
+| `payload` | the phase's fields (below) |
+
+`ping` has no payload and is answered `{"ok": true, "payload": {"pong": true}}`. `ask` is a valid phase with no handler, so it is answered `socket_protocol_error`, "phase not implemented in this release".
+
+### Phases
+
+The hook client picks the phase from the hook event:
+
+| Phase | Hook events |
+|---|---|
+| `pre` | `PreToolUse` |
+| `post` | `PostToolUse`, `PostToolUseFailure` |
+| `event` | every other event, including one the client does not know |
+
+### Payload of a hook frame
+
+| Field | Type | Meaning |
+|---|---|---|
+| `adapter` | string | the adapter name; the daemon refuses a name that is not registered, or is not a hook adapter |
+| `adapter_version` | string | the adapter version the client was built with |
+| `mode` | `guard` or `record` | which kind of hook sent the frame |
+| `observed_at` | integer, at least 0 | the hook's clock, in milliseconds |
+| `raw` | object | the hook's stdin JSON, as received. It is untrusted: the adapter parses it and nothing in it is run |
+| `spooled` | boolean | `true` only for a frame that went through the spool |
+| `hook_answer` | object, optional | on a spooled guard frame, what the hook printed: `{stdout, exit, deny_reason}` |
+
+`adapter`, `mode`, `observed_at` and `raw` are required. A frame that lacks one, or has a `phase` other than `pre`, `post` or `event`, is refused with `socket_protocol_error` and one `hook-error` record. Every hook frame needs a non-empty string `raw.session_id`; without one the frame becomes an `intake_adapter_failed` hook-error.
+
+### Hook-error frame
+
+When the hook fails, it reports the failure with `phase: "event"` and a `hook_error` object in place of `raw`:
+
+```json
+{"adapter": "claude_code", "adapter_version": "0.1.0", "mode": "guard", "observed_at": 1764000000000,
+ "spooled": true,
+ "hook_error": {"reason": "daemon_timeout", "harness": "claude_code", "event": "PreToolUse",
+                "mode": "guard", "stage": "reply", "detail": null}}
+```
+
+`reason`, `harness` and `stage` must be non-empty strings and `mode` must be `guard` or `record`; `event` and `detail` are optional. The daemon records it once as `hook-error.v2` (the detail is redacted) and replies `{"ack": true, "seq": N}`. A malformed one is refused with `socket_protocol_error`.
+
+## Reply
+
+```json
+{"v": 1, "id": "<the request id>", "ok": true, "payload": { ... }}
+{"v": 1, "id": "<the request id>", "ok": false, "error": {"reason": "<code>", "message": "<text>"}}
+```
+
+| Request | Success payload |
+|---|---|
+| `pre`, guard mode | `{"answer": "<stdout text>", "exit": 0, "decision_ref": {"seq": N}}`. `answer` is empty for an allow, and for a deny it is the harness-native JSON (`hookSpecificOutput.permissionDecision: "deny"` with the refusal text). `seq` is `null` when the record was sampled out |
+| `pre`, record mode | `{"ack": true, "seq": N}` (the call is decided and recorded; nothing is answered) |
+| `post`, `event` | `{"ack": true, "seq": N}` |
+
+The append to the ledger happens before the reply, so an `ack` means the record is durable. In guard mode an error while recording a `pre` frame is not an `ok: false`: it is an `ok: true` reply carrying a deny answer (`audit_sink_error`, `intake_adapter_failed` or similar), because a guard hook must never be left with an allow.
+
+Error replies the daemon gives:
+
+| `reason` | When |
+|---|---|
+| `socket_protocol_error` | a malformed frame, version, phase or payload (see above) |
+| `adapter_unknown`, `adapter_invalid` | the frame names an adapter that is not registered, or not a hook adapter |
+| `intake_adapter_failed` | the adapter raised or could not classify the input, and the frame is not a guard `pre` frame |
+| `audit_sink_error` | the record could not be written, and the frame is not a guard `pre` frame |
+| `engine_unavailable` | the queue was full (`message: "busy"`), or the worker did not answer within 10 s |
+
+A frame the pipeline refuses as malformed or unclassifiable writes one `hook-error` record, so that refusal is never silent.
+
+## What the hook client does
+
+The command is `<absolute python> -I -m agentgovern.intake.hookclient claude_code <guard|record> --store <path> --deadline-ms <n> --spool-max-bytes <n>`. `init` writes it into the harness settings with the values from `[capture]` (`hook_deadline_ms`, default 100; `spool_max_bytes`, default 64 MiB). The client reads no config and imports the standard library and a few small modules only, never pydantic.
+
+1. Read stdin, at most 1 MiB. It must be a JSON object.
+2. Build the frame, connect to `daemon.sock`, send it, and read the reply. The whole exchange, connect included, must finish inside `--deadline-ms`.
+3. Guard mode: print `answer` and exit with `exit` (0 or 2). Record mode: the reply must be an ack; print nothing and exit 0.
+
+The client never prints an allow. A guard reply is accepted only if `answer` is empty or valid JSON with `hookSpecificOutput.permissionDecision` equal to `deny`, and `exit` is 0 or 2. Anything else is a failure.
+
+### Failure
+
+Any failure writes exactly one `hook-error` and, in guard mode, ends in a static deny.
+
+| `reason` | Cause |
+|---|---|
+| `stdin_invalid` | bad command line, or stdin is not a JSON object |
+| `frame_too_large` | stdin over 1 MiB, or the frame over the cap |
+| `daemon_unreachable` | cannot connect, the connection closed without a reply, the runtime directory is unusable, or in record mode the daemon refused the frame |
+| `daemon_timeout` | no reply inside the deadline |
+| `intake_adapter_failed` | the reply was not valid, in guard mode the daemon gave `ok: false`, or the client itself raised |
+| `spool_failed` | the frame or the error could not be spooled; the client writes one line to stderr instead |
+
+What the client does on a failure, in order:
+
+1. If a frame was built (and it is not `frame_too_large`), spool it. In guard mode the spooled copy carries `hook_answer` with the deny the hook gives and its `deny_reason` (`engine_unavailable`).
+2. Report the failure. For `stdin_invalid` and `frame_too_large` the daemon is probably up, so the `hook-error` frame is sent to it first. Otherwise, or if that fails, it is spooled.
+3. Guard mode prints the static deny (`engine_unavailable`, `retryable=true`) and exits 0. Record mode prints nothing and exits 0.
+
+## Deadlines
+
+| Deadline | Value | Where it applies |
+|---|---|---|
+| Hook reply deadline | 100 ms by default (`[capture] hook_deadline_ms`) | the client, from before it connects, for guard and record mode |
+| Hook process timeout | 5 s, with `"onFailure": "block"` | Claude Code's settings entry for the guard hook; a backstop for a hook that cannot start or hangs |
+| Worker wait | 10 s | a daemon connection thread waiting for the worker; then `engine_unavailable` |
+| Frame read | 10 s per frame, 5 s per read | the server, against a client that sends slowly |
+
+Hook process start-up is outside the decision budget.
+
+## Backpressure
+
+The daemon puts frames in a bounded queue (1024 by default) read by one worker, which owns the ledger. The worker handles one frame at a time, so records are appended in order.
+
+When the queue is full:
+
+- a `pre` frame in guard mode gets an immediate `ok: true` deny with `engine_unavailable`. The call is refused, but nothing is recorded and nothing is spooled for it;
+- every other frame gets `ok: false`, reason `engine_unavailable`, message `busy`. The hook then spools the frame (and writes a `hook-error`), and the drain replays it.
+
+The daemon counts frames it refused as busy. It never drops a frame silently: a frame is recorded, answered with a refusal the hook acts on, or still in the spool.
+
+## Spool
+
+When the hook cannot get an answer, the frame goes to `<store>/spool/hook/` (mode `0700`, files `0600`).
+
+- One file per frame, named `<observed_at as 13 digits>-<pid>-<20 hex>.frame`, holding one canonical frame body. It is written to a temporary file and published whole, so a reader never sees half a frame.
+- The spool is bounded by `[capture] spool_max_bytes` (64 MiB by default). Before it writes, the hook deletes the oldest frames until the new one fits, and counts them in `dropped.json` (`count`, `first_observed_at`, `last_observed_at`). A frame bigger than the bound is not spooled, is counted as dropped, and the hook reports `spool_failed`. Concurrent hooks can overshoot the bound by one frame each.
+
+### Drain
+
+The daemon drains the spool at start and every 5 seconds, in `(observed_at, file name)` order.
+
+- Each frame goes through the normal path with `recovered: true`. The record keeps the original `observed_at`. The envelope time is the time of the append, so the chain stays monotonic.
+- A frame file is deleted only after its append is durable. If an append fails, the drain stops at that frame and keeps it and every later one, so order is kept.
+- A spooled guard frame that carries `hook_answer` is recorded as a denial, with the reason the hook gave and `enforced_by: hook`, and is not decided again. Any other spooled frame is decided now and recorded with `enforced_by: unknown`, because nobody answered it.
+- A frame that cannot be parsed, or names an unknown adapter, is recorded as a `hook-error` and removed.
+- A file whose name is not a spool frame name is left in place and reported as skipped.
+- The drop counter becomes one `recording-gap` record with `cause: spool_overflow` and the dropped count, and then `dropped.json` is removed.
+
+## Daemon start and stop
+
+`serve` is the one writer of the ledger. At start it recovers pending transactions, opens a coverage window, records the capture settings, binds the socket and drains the spool. It stops on SIGTERM or SIGINT: it stops taking connections, finishes the queue, and closes the coverage window (on a clean stop only).

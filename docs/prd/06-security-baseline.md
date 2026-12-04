@@ -60,7 +60,7 @@
 
 ## 7. Subprocesses
 
-Permitted subprocesses: harness and agent launches under the supervisor, `ssh-keygen` for signing, OS process-control tools used by stop executors, and attack drivers in their sandbox. Each is invoked with an argument list, never a shell string.
+Permitted subprocesses: harness and agent launches under the supervisor, `ssh-keygen` for signing, OS process-control tools used by stop executors, attack drivers in their sandbox, and `doctor`'s read-only version probe of a harness (`claude --version`: no shell, a 2 second timeout, output parsed only for a version number; if it fails the version is reported as `unknown`). Each is invoked with an argument list, never a shell string.
 
 ## 8. Disclosure
 
