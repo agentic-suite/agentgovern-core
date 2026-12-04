@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Protocol
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import Field, field_validator
 
 from agentgovern._model import Model
@@ -46,6 +47,17 @@ class AdapterManifest(Model):
     capabilities: frozenset[str]
     #: ``<kind>:<what>``, e.g. ``event:PostToolBatch``, ``session_end:errored``.
     known_gaps: frozenset[str] = frozenset()
+
+    @field_validator("tested_versions")
+    @classmethod
+    def _tested_versions(cls, value: str) -> str:
+        try:
+            spec = SpecifierSet(value)
+        except InvalidSpecifier as exc:
+            raise ValueError(f"tested_versions must be a PEP 440 specifier: {value!r}") from exc
+        if not str(spec):
+            raise ValueError("tested_versions must not be empty")
+        return value
 
     @field_validator("capabilities")
     @classmethod
