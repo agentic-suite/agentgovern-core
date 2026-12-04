@@ -9,7 +9,9 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import sys
 from enum import StrEnum
+from types import ModuleType
 from typing import Any, Protocol
 
 from pydantic import Field, field_validator
@@ -85,3 +87,16 @@ class RunContext(Model):
             return value
         log.warning("invalid traceparent dropped")
         return None
+
+
+class _CallableModule(ModuleType):
+    """``agentgovern.context`` is both this module and the public builder (design/intake.md §13.1):
+    importing the module binds it over the lazy name, so the module is callable and forwards."""
+
+    def __call__(self, **kwargs: Any) -> RunContext:  # noqa: ANN401
+        from agentgovern.builders import context as build  # noqa: PLC0415 - builders imports this module
+
+        return build(**kwargs)
+
+
+sys.modules[__name__].__class__ = _CallableModule
