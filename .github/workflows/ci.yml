@@ -51,6 +51,7 @@ jobs:
       - run: uv run mypy scripts/live_record.py
       - run: uv run mypy scripts/capture_harness.py
       - run: uv run mypy scripts/check_harness_drift.py
+      - run: uv run mypy scripts/check_library_caps.py
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.os }})
@@ -84,6 +85,21 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - run: uv run pytest tests/conformance
+
+  library-caps:
+    # GB6 (2.25, BX-11, D-78): `import agentgovern` stays light. Measured on the base install only (no
+    # dev tools, no extras): import under 200 ms (median of 20 fresh interpreters), fewer than 15
+    # distributions counted transitively, and no CLI, service, adapter or framework module loaded.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked --no-dev
+      - run: uv run --no-sync python scripts/check_library_caps.py --runs 20
 
   one-of-each:
     runs-on: ubuntu-latest

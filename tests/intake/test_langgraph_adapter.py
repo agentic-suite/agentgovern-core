@@ -23,6 +23,7 @@ from agentgovern.decision import Outcome
 from agentgovern.intake.contract import AdapterManifest
 from agentgovern.intake.langgraph import adapter as lg
 from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder, Resolution
+from agentgovern.intake.library import LibraryError
 from agentgovern.intake.registry import GROUP, load_adapters
 from agentgovern.layout import ensure_store
 from agentgovern.record.ledger.dedup import Intake
@@ -793,8 +794,9 @@ def test_a_failed_intake_open_releases_the_ledger(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(dedup, "open_intake", fail)
     recorder = open_recorder(tmp_path)
     ctx = context_from_config(thread("t9"), agent="a")
-    with pytest.raises(OSError, match="index unusable"):
+    with pytest.raises(LibraryError) as failed:  # the shared engine fails closed with one reason code
         recorder.execution_state(ctx, "c1")
+    assert failed.value.reason == "audit_sink_error"
     monkeypatch.undo()
     recorder.close()
     again = open_recorder(tmp_path)  # the writer lock was released

@@ -1,0 +1,460 @@
+"""The Python SDK: ``evaluate``, ``ask``, ``trace_agent`` and span helpers (WBS 2.11, IN-30; design §13).
+
+    import agentgovern
+
+    decision = agentgovern.evaluate(action, ctx)          # -> Decision
+    with agentgovern.trace_agent("triage", version="1.2"):
+        with agentgovern.span("tool", "lookup"):
+            ...
+
+Every function has an async twin with an ``a`` prefix (``aevaluate``, ``aask``). Decide and record are local
+and do no network I/O (Q13), so both forms run one implementation; the async one runs it off the event loop.
+
+Rules this module keeps:
+
+* The decide path fails closed: any error becomes a deny (``audit_sink_error`` when the record could not be
+  written), never an allow. :func:`evaluate` and :func:`ask` do not raise for it.
+* No function returns a secret. Results are typed models with reason codes.
+* Records are written synchronously. An ``atexit`` hook closes runs and spans still open as ``interrupted``
+  and then frees the ledger, so a normal process exit loses no span.
+* ``stop`` is 0.1.1 (IN-30).
+
+Until the policy engine exists (0.1.0-M3) the decider denies every action with ``policy_unavailable``;
+:func:`configure` injects another decider, for tests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import functools
+import inspect
+import threading
+from collections.abc import Callable
+from contextvars import ContextVar, Token
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Self, TypeVar, get_args
+
+from agentgovern._model import Model
+from agentgovern.action import Action
+from agentgovern.clock import SystemClock
+from agentgovern.context import RunContext, new_ulid
+from agentgovern.decision import Criticality, Decision, Outcome
+from agentgovern.errors import AgentgovernError, reason
+from agentgovern.intake import library
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from agentgovern.decide.engine import Decider
+
+__all__ = [
+    "ApprovalRequest",
+    "ApprovalResolution",
+    "Span",
+    "TraceAgent",
+    "aask",
+    "aevaluate",
+    "ask",
+    "configure",
+    "evaluate",
+    "span",
+    "trace_agent",
+]
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+StepKind = Literal["plan", "tool", "retrieval", "memory", "approval"]
+Status = Literal["ok", "error", "interrupted"]
+
+_CLOCK = SystemClock()
+_STEP = "agentgovern.step.v1"
+_RUN_STARTED = "agentgovern.run.started.v1"
+_RUN_ENDED = "agentgovern.run.ended.v1"
+_DEFAULT_AGENT = "agentgovern-sdk"
+_NS = 1_000_000
+_APPROVAL_UNAVAILABLE = "human_approval_required"
+
+
+# ---- configuration and the shared engine -------------------------------------------------------
+
+
+class _State:
+    """Which store and decider this process uses, and the engine it holds while it records."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.store: Path | None = None
+        self.decider: Decider | None = None
+        self.engine: library.Library | None = None
+        self.default_ctx: RunContext | None = None
+        self.open: dict[int, Callable[[], None]] = {}
+        self.exit_hooked = False
+
+
+_STATE = _State()
+_RUN: ContextVar[RunContext | None] = ContextVar("agentgovern_run", default=None)
+_SPAN: ContextVar[str | None] = ContextVar("agentgovern_span", default=None)
+
+
+def configure(*, store: Path | None = None, decider: Decider | None = None) -> None:
+    """Choose the store and, for tests, the decider. Closes the engine so the next call reopens it."""
+    with _STATE.lock:
+        engine, _STATE.engine = _STATE.engine, None
+        _STATE.store, _STATE.decider = store, decider
+        _STATE.default_ctx = None
+    if engine is not None:
+        library.release(engine)
+
+
+def _engine() -> library.Library:
+    with _STATE.lock:
+        if _STATE.engine is None:
+            _STATE.engine = library.acquire(_STATE.store, decider=_STATE.decider)
+            if not _STATE.exit_hooked:
+                _STATE.exit_hooked = True
+                atexit.register(_at_exit)
+        return _STATE.engine
+
+
+def _at_exit() -> None:
+    """Close what is still open as ``interrupted``, then free the ledger. Never raises."""
+    with _STATE.lock:
+        closers = list(_STATE.open.values())
+        _STATE.open.clear()
+    for close in reversed(closers):  # inner spans first
+        with contextlib.suppress(Exception):  # exit must finish; the run shows ``end: absent`` if this fails
+            close()
+    with _STATE.lock:
+        engine, _STATE.engine = _STATE.engine, None
+    if engine is not None:
+        library.release(engine)
+
+
+def _now_ms() -> int:
+    return int(_CLOCK.now().timestamp() * 1000)
+
+
+def _default_ctx() -> RunContext:
+    from agentgovern.builders import context  # noqa: PLC0415 - lazy, with the SDK's first use
+
+    with _STATE.lock:
+        if _STATE.default_ctx is None:
+            _STATE.default_ctx = context(agent=_DEFAULT_AGENT)
+        return _STATE.default_ctx
+
+
+def _current_ctx() -> RunContext:
+    """The context of the innermost ``trace_agent``, else this process's default."""
+    return _RUN.get() or _default_ctx()
+
+
+# ---- evaluate and ask --------------------------------------------------------------------------
+
+
+def _deny(code: str) -> Decision:
+    try:
+        summary = reason(code).summary
+    except KeyError:
+        summary = "The call was refused."
+    return Decision(outcome=Outcome.DENY, reason_code=code, criticality=Criticality.HIGH, explanation=summary)
+
+
+def _failure_code(exc: Exception) -> str:
+    return exc.reason if isinstance(exc, library.LibraryError) else "audit_sink_error"
+
+
+def evaluate(action: Action, ctx: RunContext | None = None) -> Decision:
+    """Decide ``action`` and record the decision, in this process. Any failure is a deny.
+
+    ``ctx`` defaults to the innermost :func:`trace_agent`, then to the action's own context.
+    """
+    try:
+        if not isinstance(action, Action):
+            return _deny("intake_adapter_failed")
+        context = ctx if ctx is not None else (_RUN.get() or action.ctx)
+        reply = _engine().call(
+            "evaluate",
+            ctx=context.model_dump(mode="json"),
+            action=action.model_dump(mode="json"),
+        )
+        decided: Decision = Decision.model_validate(reply["decision"])
+        return decided
+    except Exception as exc:  # fail closed (R-1): the caller never sees an allow it was not given
+        return _deny(_failure_code(exc))
+
+
+async def aevaluate(action: Action, ctx: RunContext | None = None) -> Decision:
+    """:func:`evaluate`, awaitable: the same implementation, run off the event loop."""
+    return await asyncio.to_thread(evaluate, action, ctx)
+
+
+class ApprovalResolution(Model):
+    """How an approval request ended. Until the approval stage (0.1.0-M6) every request is denied."""
+
+    outcome: Literal["allow", "deny"]
+    reason_code: str
+
+
+class ApprovalRequest(Model):
+    """A request for a human to approve one action. ``wait()`` returns how it ended."""
+
+    request_id: str
+    action_id: str
+    expires_in: int
+    resolution: ApprovalResolution
+
+    async def wait(self) -> ApprovalResolution:
+        """Resolve the request. A timeout is a deny."""
+        return self.resolution
+
+    def wait_sync(self) -> ApprovalResolution:
+        """The sync wrapper of :meth:`wait`."""
+        return self.resolution
+
+
+def ask(action: Action, ctx: RunContext | None = None, *, expires_in: int = 300) -> ApprovalRequest:
+    """Ask for approval of ``action``. Until 0.1.0-M6 the request resolves ``deny`` with
+    ``human_approval_required`` (Q13); the request and that answer are recorded."""
+    if type(expires_in) is not int or expires_in <= 0:
+        raise ValueError("expires_in must be a positive number of seconds")
+    denied = ApprovalResolution(outcome="deny", reason_code=_APPROVAL_UNAVAILABLE)
+    try:
+        if not isinstance(action, Action):
+            raise TypeError("action must be an Action")
+        context = ctx if ctx is not None else (_RUN.get() or action.ctx)
+        engine = _engine()
+        request_id = str(
+            engine.call("keyed", value=["sdk.request", context.session_id, action.id, action.args_digest])[
+                "digest"
+            ]
+        )
+        engine.call(
+            "decision",
+            ctx=context.model_dump(mode="json"),
+            action=action.model_dump(mode="json"),
+            decision=_deny(_APPROVAL_UNAVAILABLE).model_dump(mode="json"),
+            request_id=request_id,
+            stage="ask",
+        )
+    except Exception as exc:  # fail closed: a request that cannot be recorded is a deny
+        code = _failure_code(exc)
+        return ApprovalRequest(
+            request_id="unrecorded",
+            action_id=str(getattr(action, "id", "")),
+            expires_in=expires_in,
+            resolution=ApprovalResolution(outcome="deny", reason_code=code),
+        )
+    return ApprovalRequest(
+        request_id=request_id, action_id=action.id, expires_in=expires_in, resolution=denied
+    )
+
+
+async def aask(action: Action, ctx: RunContext | None = None, *, expires_in: int = 300) -> ApprovalRequest:
+    """:func:`ask`, awaitable."""
+    return await asyncio.to_thread(ask, action, ctx, expires_in=expires_in)
+
+
+# ---- runs and spans ----------------------------------------------------------------------------
+
+
+def _write(ctx: RunContext, type_: str, step: str, span_id: str, payload: dict[str, Any]) -> None:
+    try:
+        _engine().call(
+            "record", ctx=ctx.model_dump(mode="json"), type=type_, step=step, span_id=span_id, payload=payload
+        )
+    except Exception as exc:
+        raise AgentgovernError(
+            _failure_code(exc),
+            what="A run or span record could not be written",
+            now="The record is missing from the ledger",
+            next_step="Run `agentgovern doctor` and check the store is writable",
+        ) from exc
+
+
+def _status(exc_type: type[BaseException] | None) -> Status:
+    if exc_type is None:
+        return "ok"
+    if issubclass(exc_type, KeyboardInterrupt | asyncio.CancelledError | GeneratorExit):
+        return "interrupted"
+    return "error"
+
+
+def _wrap(make: Callable[[], Any], fn: Callable[P, R]) -> Callable[P, R]:
+    """Use a fresh scope per call, for sync and async functions alike."""
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def awrapped(*args: P.args, **kwargs: P.kwargs) -> Any:  # noqa: ANN401
+            async with make():
+                return await fn(*args, **kwargs)
+
+        return awrapped  # type: ignore[return-value]
+
+    @functools.wraps(fn)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+        with make():
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+class _Scope:
+    """A context manager (sync and async) that is also a decorator. One scope is entered once."""
+
+    def __enter__(self) -> Self:
+        self._open()
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self._close(_status(exc_type), failing=exc_type is not None)
+
+    async def __aenter__(self) -> Self:
+        self._open()
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self._close(_status(exc_type), failing=exc_type is not None)
+
+    def __call__(self, fn: Callable[P, R]) -> Callable[P, R]:
+        return _wrap(self._fresh, fn)
+
+    def _fresh(self) -> _Scope:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def _open(self) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def _close(self, status: Status, *, failing: bool) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+
+class TraceAgent(_Scope):
+    """One agent run: writes ``run.started`` and ``run.ended`` and sets the run's context (IN-30)."""
+
+    def __init__(
+        self,
+        name: str,
+        version: str | None = None,
+        *,
+        session_id: str | None = None,
+        end_user: str | None = None,
+    ) -> None:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("trace_agent needs a non-empty name")
+        self.name, self.version, self.session_id, self.end_user = name, version, session_id, end_user
+        self.ctx: RunContext | None = None
+        self._token: Token[RunContext | None] | None = None
+        self._span_token: Token[str | None] | None = None
+        self._done = False
+
+    def _fresh(self) -> TraceAgent:
+        return TraceAgent(self.name, self.version, session_id=self.session_id, end_user=self.end_user)
+
+    def _open(self) -> None:
+        from agentgovern.builders import context  # noqa: PLC0415 - lazy, with the SDK's first use
+
+        parent = _RUN.get()
+        made = context(
+            agent=self.name,
+            version=self.version,
+            session_id=self.session_id or (parent.session_id if parent else None),
+            end_user=self.end_user,
+        )
+        if parent is not None:  # a nested run is a child run
+            made = made.model_copy(update={"parent_run_id": parent.run_id})
+        self.ctx = made
+        payload: dict[str, Any] = {"name": self.name}
+        if self.version is not None:
+            payload["version"] = self.version
+        _write(made, _RUN_STARTED, "run.started", made.run_id, payload)
+        self._token, self._span_token = _RUN.set(made), _SPAN.set(None)
+        with _STATE.lock:
+            _STATE.open[id(self)] = lambda: self._close("interrupted", failing=True)
+
+    def _close(self, status: Status, *, failing: bool) -> None:
+        if self._done or self.ctx is None:
+            return
+        self._done = True
+        with _STATE.lock:
+            _STATE.open.pop(id(self), None)
+        if self._token is not None:
+            with contextlib.suppress(ValueError):  # closed from another context (exit hook)
+                _RUN.reset(self._token)
+                if self._span_token is not None:
+                    _SPAN.reset(self._span_token)
+        try:
+            _write(self.ctx, _RUN_ENDED, "run.ended", self.ctx.run_id, {"status": status})
+        except AgentgovernError:
+            if not failing:  # an error is already on its way up: do not hide it
+                raise
+
+
+class Span(_Scope):
+    """One step (plan, tool, retrieval, memory or approval): a ``step`` record at exit (IN-30)."""
+
+    def __init__(self, kind: StepKind, name: str) -> None:
+        if kind not in get_args(StepKind):
+            raise ValueError(f"span kind must be one of {', '.join(get_args(StepKind))}")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("span needs a non-empty name")
+        self.kind, self.name = kind, name
+        self.span_id = new_ulid(_now_ms())
+        self._ctx: RunContext | None = None
+        self._parent: str | None = None
+        self._started = 0
+        self._token: Token[str | None] | None = None
+        self._done = False
+
+    def _fresh(self) -> Span:
+        return Span(self.kind, self.name)
+
+    def _open(self) -> None:
+        self._ctx = _current_ctx()
+        self._parent = _SPAN.get()
+        self._started = _CLOCK.monotonic_ns()
+        self._token = _SPAN.set(self.span_id)
+        with _STATE.lock:
+            _STATE.open[id(self)] = lambda: self._close("interrupted", failing=True)
+
+    def _close(self, status: Status, *, failing: bool) -> None:
+        if self._done or self._ctx is None:
+            return
+        self._done = True
+        with _STATE.lock:
+            _STATE.open.pop(id(self), None)
+        if self._token is not None:
+            with contextlib.suppress(ValueError):  # closed from another context (exit hook)
+                _SPAN.reset(self._token)
+        payload: dict[str, Any] = {
+            "step_type": self.kind,
+            "name": self.name,
+            "span_id": self.span_id,
+            "duration_ms": max(0, (_CLOCK.monotonic_ns() - self._started) // _NS),
+            "status": status,
+        }
+        if self._parent is not None:
+            payload["parent_span_id"] = self._parent
+        try:
+            _write(self._ctx, _STEP, "step", self.span_id, payload)
+        except AgentgovernError:
+            if not failing:
+                raise
+
+
+def trace_agent(
+    name: str, version: str | None = None, *, session_id: str | None = None, end_user: str | None = None
+) -> TraceAgent:
+    """A run of the agent ``name``: a context manager (sync or async) and a decorator."""
+    return TraceAgent(name, version, session_id=session_id, end_user=end_user)
+
+
+def span(kind: StepKind, name: str) -> Span:
+    """A step of the current run: a context manager (sync or async) and a decorator."""
+    return Span(kind, name)

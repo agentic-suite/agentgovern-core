@@ -24,7 +24,6 @@ import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from functools import cache
 from importlib import metadata
 from typing import Any, TypeVar
@@ -108,17 +107,6 @@ def adapter_status(versions: Mapping[str, str | None] | None = None) -> AdapterS
 # ---- the registered adapter -------------------------------------------------------------------
 
 
-def _decimals(value: Any) -> Any:  # noqa: ANN401 - any JSON-like value
-    """Each float becomes ``Decimal(repr(f))`` so the same value always has the same digest (Q29)."""
-    if isinstance(value, float):
-        return Decimal(repr(value))
-    if isinstance(value, Mapping):
-        return {k: _decimals(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_decimals(v) for v in value]
-    return value
-
-
 class LangGraphAdapter:
     """``FrameworkAdapter`` for LangGraph tool calls."""
 
@@ -156,9 +144,7 @@ class LangGraphAdapter:
             raise TypeError("a tool call needs an args mapping")
         if not isinstance(call_id, str) or not call_id:
             raise TypeError("a tool call needs a non-empty string id")
-        return action_from_tool_call(
-            {"name": name, "args": _decimals(args), "id": call_id}, tool=tool, ctx=ctx
-        )
+        return action_from_tool_call({"name": name, "args": args, "id": call_id}, tool=tool, ctx=ctx)
 
 
 # ---- the guard --------------------------------------------------------------------------------
