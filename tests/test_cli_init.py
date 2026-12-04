@@ -96,6 +96,30 @@ def test_init_records_recorder_installed_once_for_claude_code(  # M2-CR-CC-6
     assert ledger_text(project).count("recorder-installed") == 1  # no change, no new record
 
 
+def test_uninstall_records_recorder_uninstalled_for_claude_code(  # M2-CR-CC-11
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(project / "home"))
+    (project / "home").mkdir()
+    (project / ".claude").mkdir()
+    assert main(["init", "--yes"]) == 0
+    assert "recorder-uninstalled" not in ledger_text(project)
+    assert main(["uninstall", "--yes"]) == 0
+    text = ledger_text(project)
+    assert text.count("recorder-uninstalled") == 1
+    assert text.count("recorder-installed") == 1
+
+
+def test_uninstall_without_a_harness_records_no_recorder_uninstalled(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M2-CR-CC-11
+    monkeypatch.setenv("HOME", str(project / "home"))
+    (project / "home").mkdir()
+    assert main(["init", "--yes"]) == 0
+    assert main(["uninstall", "--yes"]) == 0
+    assert "recorder-uninstalled" not in ledger_text(project)
+
+
 def test_init_without_a_harness_records_no_recorder_installed(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # M2-CR-CC-6

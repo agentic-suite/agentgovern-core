@@ -80,7 +80,7 @@ def test_registered_under_the_adapter_entry_point_group() -> None:
     assert manifest.can_guard("tool_call")
     assert "approve:not-built" in manifest.known_gaps
     assert "surface:tools_called_outside_toolnode" in manifest.known_gaps
-    assert {"credential:ships_in_0.1.1", "stop:ships_in_0.1.1"} <= manifest.known_gaps
+    assert {"credential:not-built", "stop:not-built"} <= manifest.known_gaps
 
 
 def test_to_action_uses_the_declaration() -> None:

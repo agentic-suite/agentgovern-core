@@ -258,6 +258,11 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     result = install.apply_uninstall(
         plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm
     )
+    if result.applied and not result.dry_run:
+        from agentgovern.intake.claude_code import install as cc_install  # noqa: PLC0415
+
+        if cc_install.removed_hooks(plan.project_dir, (u.path for u in plan.undo)):
+            cc_install.record_uninstalled(plan.project_dir, env=dict(os.environ), home=Path.home())
     return _declined_or_ok(result, args)
 
 

@@ -122,8 +122,8 @@ class LangGraphAdapter:
                 {
                     "surface:tools_called_outside_toolnode",
                     "approve:not-built",
-                    "credential:ships_in_0.1.1",
-                    "stop:ships_in_0.1.1",
+                    "credential:not-built",
+                    "stop:not-built",
                 }
             ),
         )

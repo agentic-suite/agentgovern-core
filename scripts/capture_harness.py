@@ -158,8 +158,12 @@ def canary_markers() -> list[str]:
     return [c.marker for c in CANARIES]
 
 
-def scan(directory: Path) -> list[str]:
-    """Problems in a directory of scrubbed files: a canary marker, or a gitleaks finding."""
+def scan(directory: Path, *, no_gitleaks: bool = False) -> list[str]:
+    """Problems in a directory of scrubbed files: a canary marker, or a gitleaks finding.
+
+    Fails closed: without ``gitleaks`` installed that is a problem too, unless ``no_gitleaks`` is set
+    (``--no-gitleaks``), which runs the canary scan only and prints a warning (M2-CR-CONF-13, design §19).
+    """
     problems: list[str] = []
     markers = canary_markers()
     for path in sorted(directory.rglob("*.json")):
@@ -167,7 +171,16 @@ def scan(directory: Path) -> list[str]:
         problems += [f"{path.name}: canary marker {m}" for m in markers if m in text]
     exe = shutil.which("gitleaks")
     if exe is None:
-        print("capture_harness: gitleaks is not installed; only the canary scan ran", file=sys.stderr)
+        if no_gitleaks:
+            print(
+                "capture_harness: WARNING: gitleaks is not installed and --no-gitleaks was passed; "
+                "only the canary scan ran. Run gitleaks yourself before committing the corpus.",
+                file=sys.stderr,
+            )
+        else:
+            problems.append(
+                "gitleaks is not installed; install it, or pass --no-gitleaks to scan canaries only"
+            )
     else:
         done = subprocess.run(
             [exe, "dir", str(directory), "--no-banner", "--redact"],
@@ -189,8 +202,14 @@ def _case_name(payload: Mapping[str, Any], seq: int) -> str:
     return f"{base}-{seq:02d}"
 
 
-def build_corpus(
-    raw_dir: Path, dest: Path, *, project: Path | None, home: Path | None = None, meta: dict[str, Any]
+def build_corpus(  # noqa: PLR0913 - keyword-only options
+    raw_dir: Path,
+    dest: Path,
+    *,
+    project: Path | None,
+    home: Path | None = None,
+    meta: dict[str, Any],
+    no_gitleaks: bool = False,
 ) -> int:
     """Scrub ``raw_dir`` into ``dest`` (written whole, or not at all). Returns the case count."""
     from agentgovern.intake.claude_code.adapter import ADAPTER  # noqa: PLC0415
@@ -225,7 +244,7 @@ def build_corpus(
                 json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
         (stage / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        problems = scan(stage)
+        problems = scan(stage, no_gitleaks=no_gitleaks)
         if problems:
             raise ScrubError("the scrubbed output was not written:\n  " + "\n  ".join(problems))
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -327,6 +346,11 @@ def main(argv: list[str]) -> int:
     sc.add_argument("raw_dir", type=Path)
     sc.add_argument("--project", type=Path, required=True)
     sc.add_argument("--harness-version", required=True)
+    sc.add_argument(
+        "--no-gitleaks",
+        action="store_true",
+        help="scan canaries only when gitleaks is not installed (prints a warning)",
+    )
     sc.add_argument("--corpus-root", type=Path, default=CORPUS_ROOT)
     args = parser.parse_args(argv)
     try:
@@ -353,7 +377,9 @@ def main(argv: list[str]) -> int:
             "source": "captured",
         }
         dest = args.corpus_root / HARNESS / args.harness_version
-        count = build_corpus(args.raw_dir, dest, project=args.project, meta=meta)
+        count = build_corpus(
+            args.raw_dir, dest, project=args.project, meta=meta, no_gitleaks=args.no_gitleaks
+        )
         print(f"wrote {count} cases to {dest}; review the diff before committing")
         return 0
     except ScrubError as exc:

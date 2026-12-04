@@ -126,7 +126,7 @@ def test_build_corpus_scrubs_and_replays(tmp_path: Path) -> None:
     )
     dest = tmp_path / "corpus" / "claude_code" / "2.1.300"
     meta = {"source": "captured", "scrubbed": True}
-    assert cap.build_corpus(raw, dest, project=project, meta=meta) == 4
+    assert cap.build_corpus(raw, dest, project=project, meta=meta, no_gitleaks=True) == 4
     assert json.loads((dest / "meta.json").read_text()) == meta
     assert sorted(p.name for p in (dest / "PreToolUse").iterdir()) == [
         "bash-01.expected.json",
@@ -187,8 +187,11 @@ def test_scan_runs_gitleaks_when_present_and_reports_its_failure(
 ) -> None:
     (tmp_path / "a.json").write_text("{}")
     monkeypatch.setattr(cap.shutil, "which", lambda _n: None)
-    assert cap.scan(tmp_path) == []
-    assert "gitleaks is not installed" in capsys.readouterr().err
+    assert cap.scan(tmp_path) == [  # M2-CR-CONF-13: fails closed
+        "gitleaks is not installed; install it, or pass --no-gitleaks to scan canaries only"
+    ]
+    assert cap.scan(tmp_path, no_gitleaks=True) == []
+    assert "WARNING: gitleaks is not installed" in capsys.readouterr().err
 
     class Done:
         returncode = 1
@@ -357,6 +360,7 @@ def test_main_end_to_end(
         "9.9.9",
         "--corpus-root",
         str(root),
+        "--no-gitleaks",
     ]
     assert cap.main(args) == 0
     meta = json.loads((root / "claude_code" / "9.9.9" / "meta.json").read_text())
