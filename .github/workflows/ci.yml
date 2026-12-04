@@ -48,6 +48,7 @@ jobs:
       - run: uv run mypy scripts/check_one_of_each.py
       - run: uv run mypy scripts/check_schema_changes.py
       - run: uv run mypy scripts/gen_compat.py
+      - run: uv run mypy scripts/live_record.py
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.os }})

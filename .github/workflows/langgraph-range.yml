@@ -1,0 +1,125 @@
+# LangGraph version-range legs (2.20, IN-81, D-61, design/intake.md §16.4, §20).
+#
+# Runs the LangGraph adapter tests and the conformance suite against the minimum of the tested
+# range, the newest version inside it, and (nightly, non-blocking) the newest release. No model is
+# called and no secret is used. Claude Code is not run live in 0.1.0 (design Q24), so there is no
+# Claude Code leg here.
+#
+# Each green leg writes a run record (the format tests/results/live/*.json uses) and uploads it as an
+# artifact. A record is committed only from a real run: see docs/guides/live-records.md.
+#
+# The main jobs in ci.yml keep the locked versions (`uv sync --locked`). A leg here syncs the same
+# lockfile, then installs its explicit pins over it in the leg's own environment; uv.lock is not
+# touched. Pins below must match the tested range in pyproject.toml and the adapter manifest.
+name: LangGraph range
+
+on:
+  push:
+    branches: [main, feat-v0.1.0]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: langgraph-range-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_PYTHON: "3.11"
+
+jobs:
+  range:
+    # Blocking legs: the minimum and the newest version inside the tested range.
+    name: langgraph ${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: minimum
+            pins: "langgraph==1.2.24 langgraph-prebuilt==1.1.3"
+          - leg: latest-in-range
+            # Newest releases the range allows; `<1.3` and `<1.2` are the range's upper bounds.
+            pins: "langgraph>=1.2.24,<1.3 langgraph-prebuilt>=1.1.3,<1.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Install this leg's versions
+        env:
+          PINS: ${{ matrix.pins }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          uv pip install --upgrade-package langgraph --upgrade-package langgraph-prebuilt $PINS
+      - name: LangGraph tests and conformance
+        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/conformance --no-cov
+      - name: Write the run record
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --out run-record/langgraph-${{ matrix.leg }}.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: langgraph-run-record-${{ matrix.leg }}
+          path: run-record/langgraph-${{ matrix.leg }}.json
+          if-no-files-found: error
+
+  nightly:
+    # Newest release, pre-releases allowed. It may fail without blocking; the failure is reported in
+    # the job summary and as a warning annotation.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: langgraph nightly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Install the newest releases
+        id: install
+        continue-on-error: true
+        run: uv pip install --pre --upgrade-package langgraph --upgrade-package langgraph-prebuilt langgraph langgraph-prebuilt
+      - name: LangGraph tests and conformance
+        id: tests
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/conformance --no-cov
+      - name: Write the run record
+        if: steps.tests.outcome == 'success'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --out run-record/langgraph-nightly.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.tests.outcome == 'success'
+        with:
+          name: langgraph-run-record-nightly
+          path: run-record/langgraph-nightly.json
+          if-no-files-found: error
+      - name: Report the nightly result
+        if: always()
+        env:
+          INSTALL: ${{ steps.install.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+        run: |
+          set -euo pipefail
+          versions="$(uv run --no-sync python -c "import importlib.metadata as m; print(m.version('langgraph'), m.version('langgraph-prebuilt'))")"
+          {
+            echo "### LangGraph nightly"
+            echo "- newest release installed: \`$versions\`"
+            echo "- install: $INSTALL"
+            echo "- tests: $TESTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$INSTALL" != "success" ] || [ "$TESTS" != "success" ]; then
+            echo "::warning title=LangGraph nightly failed::The newest LangGraph ($versions) failed (install: $INSTALL, tests: $TESTS). This leg does not block."
+          fi
