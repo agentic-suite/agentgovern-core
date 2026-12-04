@@ -32,6 +32,9 @@ value_flags = ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "--user", "
 value_flags = ["-u", "-C"]
 [wrappers.env]
 value_flags = ["-u", "-C", "--unset", "--chdir"]
+# env -S "<string>" splits the string into a command and its arguments: text this parser does not read.
+refuse_flags = ["--split-string"]
+refuse_chars = ["S"]
 [wrappers.command]
 value_flags = []
 [wrappers.nice]
@@ -50,6 +53,20 @@ value_flags = ["-c", "-n", "-p"]
 value_flags = ["-i", "-o", "-e"]
 [wrappers.timeout]
 value_flags = ["-s", "-k", "--signal", "--kill-after"]
+positional = 1
+[wrappers.builtin]
+value_flags = []
+[wrappers.busybox]
+value_flags = []
+[wrappers.fakeroot]
+value_flags = ["-l", "-f", "-i", "-s", "-u"]
+[wrappers.watch]
+value_flags = ["-n", "--interval"]
+[wrappers.flock]
+value_flags = ["-w", "--timeout", "-E", "--conflict-exit-code"]
+positional = 1
+[wrappers.chroot]
+value_flags = []
 positional = 1
 [wrappers.xargs]
 value_flags = ["-n", "-I", "-P", "-L", "-d", "-E", "-s", "-a"]
@@ -94,7 +111,7 @@ pair = "git.push"
 [[rules]]
 commands = ["git"]
 sub = ["push"]
-flags = ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete"]
+flags = ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "--prune"]
 pair = "git.force_push"
 
 [[rules]]
@@ -122,8 +139,14 @@ pair = "git.reset_hard"
 
 [[rules]]
 commands = ["git"]
-sub = ["checkout", "restore"]
-flags = ["--force", "--hard"]
+sub = ["checkout", "restore", "switch"]
+flags = ["--force", "--hard", "--discard-changes"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["checkout", "restore", "switch"]
+flag_chars = ["f"]
 pair = "git.reset_hard"
 
 # ---- files -------------------------------------------------------------------------------------
@@ -145,6 +168,53 @@ commands = ["find"]
 flags = ["-exec", "-execdir", "-ok", "-okdir"]
 pair = "shell.exec"
 
+# find writes a file with these actions.
+[[rules]]
+commands = ["find"]
+flags = ["-fprint", "-fprint0", "-fprintf", "-fls"]
+pair = "fs.write"
+
+# fd and ripgrep run a command (fd -x, rg --pre): not a listing or a search.
+[[rules]]
+commands = ["fd"]
+flags = ["-x", "-X", "--exec", "--exec-batch"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["fd"]
+flag_chars = ["x", "X"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["rg", "ag", "ack"]
+flags = ["--pre", "--pager", "--hostname-bin"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["tree", "sort"]
+flags = ["--output"]
+pair = "fs.write"
+
+[[rules]]
+commands = ["tree", "sort"]
+flag_chars = ["o"]
+pair = "fs.write"
+
+[[rules]]
+commands = ["sort"]
+flags = ["--compress-program"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["date"]
+flags = ["-s", "--set"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["man"]
+flags = ["-P", "--pager", "-H", "--html"]
+pair = "shell.exec"
+
 [[rules]]
 commands = ["cat", "head", "tail", "less", "more", "wc", "file", "md5sum", "sha256sum", "strings", "od", "xxd"]
 pair = "fs.read"
@@ -156,6 +226,22 @@ pair = "fs.stat"
 [[rules]]
 commands = ["cp", "rsync", "scp"]
 pair = "fs.copy"
+
+# rsync deletes files at the destination (or at the source) with these flags, and -e runs a command.
+[[rules]]
+commands = ["rsync"]
+flags = ["--delete", "--delete-before", "--delete-during", "--delete-after", "--delete-delay", "--delete-excluded", "--remove-source-files"]
+pair = "fs.delete"
+
+[[rules]]
+commands = ["rsync"]
+flags = ["--rsh"]
+pair = "shell.exec"
+
+[[rules]]
+commands = ["rsync"]
+flag_chars = ["e"]
+pair = "shell.exec"
 
 [[rules]]
 commands = ["mv"]
@@ -221,22 +307,69 @@ pair = "http.download"
 
 [[rules]]
 commands = ["curl"]
-token_re = "^(-x)?(post)$"
+token_re = "^(-[a-z]*x|--req[a-z]*=)?(post)$"
 pair = "http.post"
 
 [[rules]]
 commands = ["curl"]
-token_re = "^(-x)?(put|patch)$"
+token_re = "^(-[a-z]*x|--req[a-z]*=)?(put|patch)$"
 pair = "http.put"
 
 [[rules]]
 commands = ["curl"]
-token_re = "^(-x)?delete$"
+token_re = "^(-[a-z]*x|--req[a-z]*=)?delete$"
 pair = "http.delete"
 
 [[rules]]
 commands = ["wget"]
 pair = "http.download"
+
+[[rules]]
+commands = ["wget"]
+flags = ["--post-data", "--post-file", "--body-data", "--body-file"]
+pair = "http.post"
+
+[[rules]]
+commands = ["wget"]
+token_re = "^(--method=)?post$"
+pair = "http.post"
+
+[[rules]]
+commands = ["wget"]
+token_re = "^(--method=)?(put|patch)$"
+pair = "http.put"
+
+[[rules]]
+commands = ["wget"]
+token_re = "^(--method=)?delete$"
+pair = "http.delete"
+
+# HTTPie and xh: a method word is an argument (http DELETE url); a data item (key=value) or --form/--json
+# makes the request a POST.
+[[rules]]
+commands = ["http", "https", "xh"]
+flags = ["--form", "-f", "--json", "-j", "--multipart"]
+pair = "http.post"
+
+[[rules]]
+commands = ["http", "https", "xh"]
+token_re = "^[a-z0-9_.-]+(:=@?|=(?!=)@?)"
+pair = "http.post"
+
+[[rules]]
+commands = ["http", "https", "xh"]
+token_re = "^post$"
+pair = "http.post"
+
+[[rules]]
+commands = ["http", "https", "xh"]
+token_re = "^(put|patch)$"
+pair = "http.put"
+
+[[rules]]
+commands = ["http", "https", "xh"]
+token_re = "^delete$"
+pair = "http.delete"
 
 [[rules]]
 commands = ["nc", "ncat", "netcat", "telnet", "ssh", "ftp", "sftp"]

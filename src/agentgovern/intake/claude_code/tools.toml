@@ -23,7 +23,8 @@ Write = "fs.write"
 Edit = "fs.write"
 NotebookEdit = "fs.write"
 EnterWorktree = "fs.write"
-ExitWorktree = "fs.write"
+# ExitWorktree can remove the worktree and its branch (discard_changes): a delete, not a write.
+ExitWorktree = "fs.delete"
 # Web
 WebFetch = "http.get"
 WebSearch = "search.web"
