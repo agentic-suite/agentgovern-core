@@ -197,7 +197,7 @@ reply.payload (post, event) = { "ack": true, "seq": <int> }
 For each frame, on one worker thread, in this order:
 
 1. Parse the frame (base framing).
-2. `adapter.classify(raw)` → tool call, lifecycle event, or `unknown`.
+2. `adapter.classify(raw, ctx)` → tool call, lifecycle event, or `unknown`.
 3. Normalize (§4).
 4. Apply limits (§5).
 5. Redact (the one redactor, I9).
@@ -222,7 +222,8 @@ M3 builds the Cedar engine. M2 needs a decision on every action anyway. **Recomm
 
 ### 7.5 Backpressure, soak, M1 carry-overs
 
-- A bounded queue (default 1024 frames). When it is full, `pre` frames get an immediate deny with `engine_unavailable`, and `post`/`event` frames get `ok: false, busy`. The hook then spools them. Acceptance: 10,000 frames/min for 10 min with no loss (ledger count + spool drain = frames sent) and flat RSS.
+- A bounded queue (default 1024 frames). When it is full, only a guard-mode `pre` frame gets an immediate deny with `engine_unavailable`. The daemon spools that frame with the deny it gave, so the drain records it as the hook's deny. Every other frame gets `ok: false, busy`, and the hook spools it. If the daemon cannot spool the deny, it counts it in `spool_failed` and the deny has no record.
+- A guard `pre` frame that waited in the queue longer than `[capture] hook_deadline_ms` was already denied by the hook (static deny). The worker records it as the hook's deny and does not decide it. Acceptance: 10,000 frames/min for 10 min with no loss (ledger count + spool drain = frames sent) and flat RSS.
 - **Carried from M1:**
   - the daemon calls `recover_transactions` at writer start;
   - it opens a `coverage-window-open` at start and writes `coverage-window-close` on clean stop;
@@ -307,11 +308,17 @@ On `Stop`, `SubagentStop` and `SessionEnd`, the daemon reads `transcript_path` (
 
 **[DECIDE Q13]:** sync names match PRD 15 §1, and async twins take an `a` prefix. Internally both use one implementation, because decide and record are local and do no network I/O. `ask` returns an `ApprovalRequest` whose `wait()` resolves through M6. Until M6 it resolves `deny` with `human_approval_required`. `stop` is 0.1.1 (IN-30), and WBS 2.11 is amended to drop it.
 
-Results are typed models with reason codes. Errors are `AgentgovernError` subclasses with the same codes. No function returns a secret.
+Results are typed models with reason codes. No function returns a secret.
+
+- `evaluate` and `ask` never raise for a runtime failure. They return a deny with the failure's reason code (`audit_sink_error` when the record could not be written). A bad argument raises `ValueError` (for example a non-positive `expires_in`).
+- `trace_agent` and `span` raise `AgentgovernError` itself, not a subclass, when a run or step record cannot be written. They do not raise it while an error from the body is already on its way up.
+- `agentgovern.sdk.configure(store=, decider=)` chooses the store and, for tests, the decider. It is not exported at the top level, so it is not `agentgovern.configure`.
+- There is no flush function. Every record is written before the call returns (§13.2).
+- `ApprovalRequest.wait()` returns the stored resolution at once and ignores `expires_in`. Until M6 that resolution is always a deny.
 
 ### 13.2 Spans
 
-- `trace_agent(name, version)` is a context manager (and a decorator). It opens a run (`run.started`/`run.ended`) and puts the RunContext in a `contextvars` slot that wraps explicit passing and does not replace it (base §4.2).
+- `trace_agent(name, version=None, *, session_id=None, end_user=None)` is a context manager (and a decorator). It opens a run (`run.started`/`run.ended`) and puts the RunContext in a `contextvars` slot that wraps explicit passing and does not replace it (base §4.2).
 - `span("plan" | "tool" | "retrieval" | "memory" | "approval", name)` writes one `step` record at exit with `span_id`, `parent_span_id`, `duration_ms` and status.
 - Records are written synchronously. An `atexit` hook closes open spans as `status: interrupted`, so a normal process exit loses no span. A `SIGKILL` loses only open spans, and the run shows `end: absent`.
 
@@ -348,7 +355,7 @@ tools = agentgovern.govern_tools(tools, overrides={"search_docs": {"action_class
   - `action` is an optional canonical `domain.verb`.
 
   When `action` is absent, the Action's pair is `tool.<action_class>`. This needs a 14th domain, `tool`, in `vocabulary.toml` (Q15).
-- **Where the classes go on the Action:** `resource.data_class` and `resource.attributes.declaration = {action_class, human_gate, credential, source: builder | mcp_annotation | default, digest}`. Every decision record therefore shows the classes and their source.
+- **Where the classes go on the Action:** `data_class` is `resource.data_class`. `resource.attributes.declaration = {action_class, human_gate, credential, source: builder | mcp_annotation | default, digest}` holds the other classes, and `refused` when a lowering was refused. `data_class` is not in `declaration`. Every decision record therefore shows the classes and their source.
 - **Undeclared:** a tool with no declaration and no annotation gets `action_class: unknown`, and its Action is `unknown.unknown`. It never resolves to `allow` (decide denies `unknown_action`).
 - **MCP annotations (Q17):** they are untrusted hints, so they may **raise** a default, never lower it below `write`:
   - `destructiveHint: true` → `irreversible`;
@@ -430,9 +437,9 @@ class AdapterManifest(Model):           # agentgovern.adapter.v1, schema-validat
 
 class HookAdapter(Protocol):
     manifest: AdapterManifest
-    def classify(self, raw: bytes) -> Inbound: ...       # ToolCall(action) | Lifecycle(type, payload) | Unknown(reason)
-    def to_action(self, raw: bytes) -> Action: ...       # PRD 15 §3; = classify() for tool events
-    def answer(self, decision: Decision, event: str) -> HookAnswer: ...   # guard only; stdout + exit code
+    def classify(self, raw: bytes, ctx: RunContext) -> Inbound: ...   # ToolCall(action, surface, span_id) | Lifecycle(event_type, payload, surface) | Unknown(reason, surface?)
+    def to_action(self, raw: bytes, ctx: RunContext) -> Action: ...   # PRD 15 §3; = classify() for tool events
+    def answer(self, decision: Decision, surface: str) -> HookAnswer: ...   # guard only; HookAnswer(stdout, exit_code)
 
 class FrameworkAdapter(Protocol):
     manifest: AdapterManifest
@@ -446,14 +453,16 @@ class FrameworkAdapter(Protocol):
 
 ## 18. Conformance runner (2.16, IN-82)
 
-`agentgovern.testing.conformance` is a pytest plugin. `run(adapter, corpus)` checks:
+`agentgovern.testing.conformance` is a plain module, not a pytest plugin. `run(adapter, corpus_dir, work_dir, *, decode=None)` returns a `Report` and checks:
 
 1. the manifest is valid;
 2. every corpus case replays to its expected Action, record or answer, byte for byte in canonical form;
-3. every input listed in `known_gaps` raises an explicit gap and is never silently ignored;
+3. every `event:<Name>` gap in `known_gaps` has a corpus case that is reported as an explicit gap and never silently ignored. Gaps of any other kind (`approve:not-built`, `session_end:errored`) have no input to replay, so this check does not enforce them;
 4. replaying a frame twice gives one record;
 5. the fault matrix fails closed: malformed JSON, missing fields, wrong types, oversize input, unknown event, an `intake_adapter_failed` injection. Each gives deny plus one `hook-error`, never an allow;
 6. G31: no record-only event yields `enforced_by: hook`.
+
+The expected answers (the answer keys) are the `<case>.expected.json` files in the corpus. `expected_case(adapter, raw)` builds one from what the adapter does today, and the owner reviews it before it is committed. `Report.write_result(root)` writes `tests/results/conformance/<adapter>.json` for the compatibility table (§20). Nothing calls it automatically: the owner runs it and commits the file.
 
 `tests/fixtures/adapters/broken/` holds a sample adapter that answers `allow` on malformed input and sets `hook` on `PostToolUse`. A test asserts that the runner fails it. The CI job `conformance` is blocking.
 
@@ -517,11 +526,12 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 
 ## 22. Sampling (2.14, IN-35)
 
-- `[capture] sample_ratio`, default `1.0` (nothing sampled).
-- **Unit:** the session. Its sample bucket is `keyed_digest(session_id)` mod 10,000.
+- `[capture] sample_per_10000`, an integer share of 10,000 session buckets, default `10000` (nothing sampled). There is no `sample_ratio`.
+- **Unit:** the session. Its sample bucket is `keyed_digest(session_id)` mod 10,000. A session is kept when its bucket is below `sample_per_10000`.
 - **What may be sampled:** only `allow` decisions, `tool.result ok`, `step` and `usage` records in sampled-out sessions.
 - **Never sampled:** any non-allow decision, a record with a redaction hit or secret detection, errors, hook errors, approvals, stops, lifecycle records.
-- Each sampled-out session gets one `sampling-summary` per run end, with counts per step type (`gap:sampled`).
+- Each sampled-out session gets one `sampling-summary` per run end (`gap:sampled`). Counts are keyed by `step:<step_type>` for `step` records and by event type for the others (`decision.evaluated`, `tool.result`, `usage`).
+- The abandoned sweep (§10) writes the same summary after the `session.ended` it records.
 
 ## 23. `doctor` intake checks (2.21, X-3)
 
@@ -531,7 +541,7 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 | `hooks.claude_code.effective` | a local managed settings file (incl. `managed-settings.d/`) sets `allowManagedHooksOnly: true` or `disableAllHooks: true`: "blocked by managed policy", never shown as installed | server-managed or MDM settings cannot be read locally: `unknown`, with "confirmed only when a hook frame arrives" |
 | `hooks.claude_code.version` | the harness is below the tested range in guard mode | the version cannot be read (Q22) |
 | `hooks.claude_code.drift` | — | the last 100 frames carried fields the adapter does not know |
-| `adapters.langgraph.version` | — | the installed version is outside the range (degraded) |
+| `adapters.langgraph.version` | — | the installed version is outside the range (degraded). LangGraph not installed is `ok` |
 
 ## 24. Open questions [DECIDE]
 
@@ -566,6 +576,13 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 | Q27 | PRD 15 §3 adapter protocol | Split into `HookAdapter` (adds `classify`) and `FrameworkAdapter` (§17); amend PRD 15 §3 |
 | Q28 | Build order | WBS order with two swaps forced by dependencies: 2.15 before 2.3 (the daemon loads adapters); 2.22 and 2.23 before 2.12 (the LangGraph wrapper builds Actions from declarations) |
 | Q29 | Floats in hook payloads (e.g. `{"timeout": 1.5}`); the canonical encoder rejects floats (base §4) | **Owner, 2026-12-03:** at intake each float becomes `Decimal(repr(f))` before digest, limits and redaction, so the same value always gives the same digest and the record keeps the exact text. Done once, in the pipeline (2.3) |
+
+Open owner decisions from the 2.CR review. The code and the design differ, and the design's intent stands until the owner decides:
+
+- open (2.CR M2-CR-PIPE-9): code starts the hook client's deadline before it connects to the socket; design says the 100 ms is counted from the frame being written (§6.4).
+- open (2.CR M2-CR-PIPE-10): code makes a record-mode hook wait for the daemon's ack, and spools the frame if the daemon refuses; design says record mode returns as soon as the frame is written (§9.1).
+- open (2.CR M2-CR-PIPE-10): code does not use `spool_failed` as a `hook-error` reason; design lists it as one (§9.2, §21).
+- open (2.CR M2-CR-PIPE-11): code runs limits on the raw body before redaction (§7.2 steps 4 and 5); §5 says limits apply before redaction is stored. The owner says which order is meant.
 
 ## 25. Security and privacy
 
