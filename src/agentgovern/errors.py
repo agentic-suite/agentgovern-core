@@ -201,6 +201,7 @@ class Stage(enum.Enum):
     CREDENTIALS = "credentials"
     STOP = "stop"
     RECORD = "record"
+    INTAKE = "intake"
     SETUP = "setup"
     CLI = "cli"
 
@@ -318,6 +319,21 @@ reject_not_found | USAGE | The rejects entry does not exist
 reason_required | USAGE | A required reason was missing or blank
 """
 
+_INTAKE = """
+daemon_unreachable | FAIL_CLOSED | The hook could not reach the daemon; the frame was spooled
+daemon_timeout | FAIL_CLOSED | The daemon did not answer within the hook latency budget
+frame_too_large | FAIL_CLOSED | A hook frame exceeded the socket frame cap and was not sent
+stdin_invalid | FAIL_CLOSED | The hook input was not a JSON object
+spool_failed | FAIL_CLOSED | The hook could not write to the spool
+intake_adapter_failed | FAIL_CLOSED | An intake adapter raised an error; the call is denied
+adapter_unknown | USAGE | The config names an adapter that is not registered
+adapter_invalid | USAGE | An adapter's manifest failed validation at load
+adapter_degraded | FAIL_CLOSED | The harness or framework version is outside the adapter's tested range
+declaration_unsigned | FAIL_CLOSED | A tool declaration lowers risk below its default and is not signed
+already_executed | DENIED | The tool call already ran; it is not run again and its result is in the record
+outcome_unknown | DENIED | The tool call started but its outcome was not recorded; it is not run again
+"""
+
 _SETUP = """
 config_invalid | USAGE | The config could not be parsed or has a wrong type
 config_unknown_key | USAGE | The config has a key agentgovern does not know
@@ -352,6 +368,7 @@ REASON_CODES: dict[str, ReasonCode] = {
         (Stage.CREDENTIALS, _CREDENTIALS),
         (Stage.STOP, _STOP),
         (Stage.RECORD, _RECORD),
+        (Stage.INTAKE, _INTAKE),
         (Stage.SETUP, _SETUP),
         (Stage.CLI, _CLI),
     )

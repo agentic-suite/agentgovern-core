@@ -1,0 +1,66 @@
+{
+  "$id": "agentgovern.step.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "One SDK span: plan, tool, retrieval, memory or approval step (IN-30).",
+  "properties": {
+    "duration_ms": {
+      "minimum": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "parent_span_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Span Id"
+    },
+    "span_id": {
+      "title": "Span Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error",
+        "interrupted"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "step_type": {
+      "enum": [
+        "plan",
+        "tool",
+        "retrieval",
+        "memory",
+        "approval"
+      ],
+      "title": "Step Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_type",
+    "name",
+    "span_id",
+    "duration_ms",
+    "status"
+  ],
+  "title": "Step",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

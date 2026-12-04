@@ -1,0 +1,24 @@
+{
+  "$id": "agentgovern.sampling-summary.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Ordinary steps sampled out of a run, counted per step type (``gap:sampled``, IN-35).",
+  "properties": {
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Counts",
+      "type": "object"
+    }
+  },
+  "required": [
+    "counts"
+  ],
+  "title": "SamplingSummary",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

@@ -24,13 +24,13 @@ pytestmark = pytest.mark.req("IN-2", "IN-4")
 
 DOMAINS = {
     "fs", "shell", "http", "db", "git", "email", "cloud",
-    "secrets", "iam", "payment", "approval", "search", "notify",
+    "secrets", "iam", "payment", "approval", "search", "notify", "tool",
 }  # fmt: skip
 
 
-def test_exactly_the_thirteen_domains() -> None:
+def test_exactly_the_fourteen_domains() -> None:
     assert set(load_vocabulary().domains()) == DOMAINS
-    assert len(DOMAINS) == 13
+    assert len(DOMAINS) == 14
 
 
 def test_at_least_sixty_verbs_and_every_domain_has_some() -> None:

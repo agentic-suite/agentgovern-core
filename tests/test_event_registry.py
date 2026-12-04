@@ -163,8 +163,28 @@ def test_every_required_event_is_registered(event: str) -> None:
     assert entry.schema["$id"] == _t(event)
 
 
+#: Intake events of 0.1.0-M2 (design/intake.md §21). ``hook-error.v2`` supersedes v1 for hook
+#: failures with no reject (Q9); v1 stays the rejects record.
+INTAKE_M2 = [
+    "agentgovern.hook-error.v2",
+    *(
+        _t(e)
+        for e in (
+            "session.started", "session.ended", "subagent.started", "subagent.stopped",
+            "run.started", "run.ended", "prompt.submitted", "tool.started", "tool.result",
+            "usage", "step", "harness-event", "sampling-summary",
+        )
+    ),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("event", INTAKE_M2)
+def test_every_intake_event_is_registered(event: str) -> None:
+    assert resolve(event).schema["$id"] == event
+
+
 def test_registry_has_exactly_the_expected_types() -> None:
-    want = {_t(e) for e in {*RE31, *RE32_DECISION, *RE32_LATER, *RE13, *LEDGER}}
+    want = {_t(e) for e in {*RE31, *RE32_DECISION, *RE32_LATER, *RE13, *LEDGER}} | set(INTAKE_M2)
     assert {e.type for e in default_registry().entries()} == want
 
 

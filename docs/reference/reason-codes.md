@@ -109,6 +109,23 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="reject_not_found"></a>`reject_not_found` | 2 `USAGE` | The rejects entry does not exist |
 | <a id="reason_required"></a>`reason_required` | 2 `USAGE` | A required reason was missing or blank |
 
+## Intake
+
+| Code | Exit | Meaning |
+|---|---|---|
+| <a id="daemon_unreachable"></a>`daemon_unreachable` | 4 `FAIL_CLOSED` | The hook could not reach the daemon; the frame was spooled |
+| <a id="daemon_timeout"></a>`daemon_timeout` | 4 `FAIL_CLOSED` | The daemon did not answer within the hook latency budget |
+| <a id="frame_too_large"></a>`frame_too_large` | 4 `FAIL_CLOSED` | A hook frame exceeded the socket frame cap and was not sent |
+| <a id="stdin_invalid"></a>`stdin_invalid` | 4 `FAIL_CLOSED` | The hook input was not a JSON object |
+| <a id="spool_failed"></a>`spool_failed` | 4 `FAIL_CLOSED` | The hook could not write to the spool |
+| <a id="intake_adapter_failed"></a>`intake_adapter_failed` | 4 `FAIL_CLOSED` | An intake adapter raised an error; the call is denied |
+| <a id="adapter_unknown"></a>`adapter_unknown` | 2 `USAGE` | The config names an adapter that is not registered |
+| <a id="adapter_invalid"></a>`adapter_invalid` | 2 `USAGE` | An adapter's manifest failed validation at load |
+| <a id="adapter_degraded"></a>`adapter_degraded` | 4 `FAIL_CLOSED` | The harness or framework version is outside the adapter's tested range |
+| <a id="declaration_unsigned"></a>`declaration_unsigned` | 4 `FAIL_CLOSED` | A tool declaration lowers risk below its default and is not signed |
+| <a id="already_executed"></a>`already_executed` | 3 `DENIED` | The tool call already ran; it is not run again and its result is in the record |
+| <a id="outcome_unknown"></a>`outcome_unknown` | 3 `DENIED` | The tool call started but its outcome was not recorded; it is not run again |
+
 ## Setup
 
 | Code | Exit | Meaning |

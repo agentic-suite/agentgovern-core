@@ -1,5 +1,5 @@
 # Canonical vocabulary (agentgovern 0.17, design/base.md §11, PRD 05 IN-2 / IN-4, D-32).
-# 13 domains. Each verb has a baseline risk on the Decision criticality scale:
+# 14 domains (`tool` added in 0.1.0-M2 for declared tools, design/intake.md §14, Q15). Each verb has a baseline risk on the Decision criticality scale:
 # none | low | med | high | critical. Organizations override risk and disable domains in config.
 # An Action's (domain, verb) must be listed here, or be exactly (unknown, unknown).
 
@@ -359,3 +359,26 @@ description = "Page an on-call person."
 [domains.notify.verbs.webhook]
 risk = "med"
 description = "Call a notification webhook."
+
+[domains.tool]
+description = "A builder-declared tool with no more specific canonical action; the verb is its declared action class."
+
+[domains.tool.verbs.read]
+risk = "low"
+description = "A declared tool that only reads."
+
+[domains.tool.verbs.write]
+risk = "med"
+description = "A declared tool that changes state it owns."
+
+[domains.tool.verbs.external_send]
+risk = "high"
+description = "A declared tool that sends data outside the system."
+
+[domains.tool.verbs.irreversible]
+risk = "critical"
+description = "A declared tool whose effect cannot be undone."
+
+[domains.tool.verbs.money]
+risk = "critical"
+description = "A declared tool that moves money."

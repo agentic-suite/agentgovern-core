@@ -1,0 +1,31 @@
+{
+  "$id": "agentgovern.harness-event.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A harness event recorded for evidence only (permission prompt, compaction, notification, turn end).",
+  "properties": {
+    "attrs": {
+      "additionalProperties": true,
+      "title": "Attrs",
+      "type": "object"
+    },
+    "event": {
+      "title": "Event",
+      "type": "string"
+    },
+    "harness": {
+      "title": "Harness",
+      "type": "string"
+    }
+  },
+  "required": [
+    "harness",
+    "event"
+  ],
+  "title": "HarnessEvent",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

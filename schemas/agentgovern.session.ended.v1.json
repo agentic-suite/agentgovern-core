@@ -1,0 +1,40 @@
+{
+  "$id": "agentgovern.session.ended.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A harness session ended, with a distinct reason (IN-15).",
+  "properties": {
+    "harness_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Harness Reason"
+    },
+    "reason": {
+      "enum": [
+        "completed",
+        "interrupted-by-user",
+        "errored",
+        "abandoned",
+        "unknown"
+      ],
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "title": "SessionEnded",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

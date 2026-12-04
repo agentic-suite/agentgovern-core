@@ -1,0 +1,33 @@
+{
+  "$id": "agentgovern.subagent.stopped.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A subagent run stopped (IN-16).",
+  "properties": {
+    "subagent_id": {
+      "title": "Subagent Id",
+      "type": "string"
+    },
+    "subagent_type": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subagent Type"
+    }
+  },
+  "required": [
+    "subagent_id"
+  ],
+  "title": "SubagentStopped",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

@@ -68,6 +68,18 @@ class Capture(_Section):
     capture_arguments: bool = False
     max_field_bytes: PosInt = 4096
     max_record_bytes: PosInt = 65536
+    #: IN-7 limits beyond size (design/intake.md §5).
+    max_depth: PosInt = 32
+    max_list_items: PosInt = 1000
+    max_line_bytes: PosInt = 8192
+    #: Hook spool bound (design/intake.md §8).
+    spool_max_bytes: PosInt = 67_108_864
+    #: Guard-mode daemon reply deadline (IN-12b, design/intake.md §6.4).
+    hook_deadline_ms: PosInt = 100
+    #: Sessions with no end and no activity for this long end as ``abandoned`` (§10).
+    abandoned_after_seconds: PosInt = 86_400
+    #: Sampling as an integer share of 10,000 sessions; 10,000 = nothing sampled (IN-35, §22).
+    sample_per_10000: PosInt = 10_000
 
 
 class PolicySigning(_Section):

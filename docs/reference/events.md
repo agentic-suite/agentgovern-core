@@ -46,9 +46,11 @@ is a new type; old types stay readable.
 | `agentgovern.grant.revoked.v1` | 0.1.0 | no | none | A standing grant was revoked. |
 | `agentgovern.grant.used.v1` | 0.1.0 | no | none | A standing grant was used. |
 | `agentgovern.halted.v1` | 0.1.0 | no | none | A run, agent or the whole system was halted. |
+| `agentgovern.harness-event.v1` | 0.1.0 | no | `harness`, `event` | A harness event recorded for evidence only (permission prompt, compaction, notification, turn end). |
 | `agentgovern.hold.placed.v1` | 0.1.0 | yes | none | A legal or retention hold was placed. |
 | `agentgovern.hold.released.v1` | 0.1.0 | yes | none | A hold was released. |
 | `agentgovern.hook-error.v1` | 0.1.0 | yes | `reject_id`, `size`, `digest`, `reason` | Undecodable input was saved to the rejects store; the bytes are not in the ledger. |
+| `agentgovern.hook-error.v2` | 0.1.0 | yes | `reason`, `harness`, `mode`, `stage` | A hook failed (IN-13). In guard mode the call was denied. |
 | `agentgovern.illegal-transition-rejected.v1` | 0.1.0 | no | none | A state transition that the state machine forbids was refused. |
 | `agentgovern.incident-mode-changed.v1` | 0.1.0 | yes | none | Incident mode was entered or left. |
 | `agentgovern.key.rotated.v1` | 0.1.0 | yes | `purpose`, `old_key_id`, `new_key_id`, `new_public_key`, `alg`, `rotated_at`, `sig_old`, `sig_new` | A signing key was replaced. Signed by both keys (design §11.5). |
@@ -58,20 +60,32 @@ is a new type; old types stay readable.
 | `agentgovern.outcome-divergence.v1` | 0.1.0 | no | none | What happened differed from what was decided. |
 | `agentgovern.policy-fired.v1` | 0.1.0 | no | none | A policy rule matched. |
 | `agentgovern.privacy-mode-changed.v1` | 0.1.0 | yes | none | The privacy mode changed. |
+| `agentgovern.prompt.submitted.v1` | 0.1.0 | no | `length` | A user prompt was submitted. Content only when privacy and capture flags both allow (§11). |
 | `agentgovern.recorder-installed.v1` | 0.1.0 | yes | none | The recorder was installed into a harness. |
 | `agentgovern.recorder-uninstalled.v1` | 0.1.0 | yes | none | The recorder was removed from a harness. |
 | `agentgovern.recording-gap.v1` | 0.1.0 | yes | `from`, `to`, `last_seq`, `cause` | A span in which nothing was recorded (an unclean stop). One per outage. |
 | `agentgovern.retention-changed.v1` | 0.1.0 | yes | none | A retention setting changed. |
 | `agentgovern.revoked.v1` | 0.1.0 | no | none | Access or a grant was revoked. |
+| `agentgovern.run.ended.v1` | 0.1.0 | no | `status` | A library run ended (``trace_agent``, IN-30). |
+| `agentgovern.run.started.v1` | 0.1.0 | no | `name` | A library run started (``trace_agent``, IN-30). |
+| `agentgovern.sampling-summary.v1` | 0.1.0 | no | `counts` | Ordinary steps sampled out of a run, counted per step type (``gap:sampled``, IN-35). |
 | `agentgovern.sandbox-boundary.v1` | 0.1.0 | no | none | A sandbox boundary was crossed or tested. |
 | `agentgovern.secret-detected.v1` | 0.1.0 | no | none | A secret-shaped value was found and redacted. Never carries the value. |
 | `agentgovern.selftest-completed.v1` | 0.1.0 | yes | none | A self-test finished. |
+| `agentgovern.session.ended.v1` | 0.1.0 | no | `reason` | A harness session ended, with a distinct reason (IN-15). |
 | `agentgovern.session.purged.v1` | 0.1.0 | yes | `seqs`, `reason` | A session's records were purged. Names every tombstoned record in ``seqs``. |
+| `agentgovern.session.started.v1` | 0.1.0 | no | `source` | A harness session started (IN-15). Never synthesized when the start was not seen. |
 | `agentgovern.standing-rule-applied.v1` | 0.1.0 | no | none | A standing rule decided an action. |
+| `agentgovern.step.v1` | 0.1.0 | no | `step_type`, `name`, `span_id`, `duration_ms`, `status` | One SDK span: plan, tool, retrieval, memory or approval step (IN-30). |
 | `agentgovern.stop.completed.v1` | 0.1.1 | no | none | A stop completed. |
 | `agentgovern.stop.raised.v1` | 0.1.1 | no | none | A stop was raised. |
 | `agentgovern.store-access.v1` | 0.1.0 | yes | none | Someone read protected store content (for example ``rejects inspect --raw``). |
+| `agentgovern.subagent.started.v1` | 0.1.0 | no | `subagent_id` | A subagent run started under its parent run (IN-16). |
+| `agentgovern.subagent.stopped.v1` | 0.1.0 | no | `subagent_id` | A subagent run stopped (IN-16). |
 | `agentgovern.systemic-coverage-failure.v1` | 0.1.0 | yes | none | A coverage failure affecting the whole system. |
 | `agentgovern.tool-surface-changed.v1` | 0.1.0 | no | none | The set or shape of tools an agent can reach changed. |
+| `agentgovern.tool.result.v1` | 0.1.0 | no | `action_id`, `ok` | A tool call finished, ok or failed (post phase). |
+| `agentgovern.tool.started.v1` | 0.1.0 | no | `action_id` | A governed tool call is about to execute (the crash-resume marker, IN-31, §16.3). |
 | `agentgovern.trigger.rejected.v1` | 0.1.1 | no | none | A stop trigger was rejected. |
+| `agentgovern.usage.v1` | 0.1.0 | no | none | Token usage and model for one turn, from allow-listed transcript fields only (IN-17). |
 | `agentgovern.writeback-failed.v1` | 0.1.0 | no | none | A write-back to the ledger or an external system failed. |

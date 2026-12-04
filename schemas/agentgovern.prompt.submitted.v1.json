@@ -1,0 +1,46 @@
+{
+  "$id": "agentgovern.prompt.submitted.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A user prompt was submitted. Content only when privacy and capture flags both allow (§11).",
+  "properties": {
+    "content": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content"
+    },
+    "digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Digest"
+    },
+    "length": {
+      "minimum": 0,
+      "title": "Length",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "length"
+  ],
+  "title": "PromptSubmitted",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}
