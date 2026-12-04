@@ -396,3 +396,43 @@ def test_naming_a_lower_risk_action_is_lowering_even_when_the_class_stays() -> N
     (g2,) = govern_tools([t], overrides={"rm": {"action": "db.drop"}})
     assert declaration_of(g2).action_name() == ("db", "drop")
     assert declaration_of(g2).refused == ()
+
+
+# ---- data_class ranks too (2.CR M2-CR-LG-8) ----------------------------------------------------
+
+
+def _classified(data_class: str) -> Any:
+    @tool(action_class="read", data_class=data_class)
+    def f() -> None: ...
+
+    class W(FakeTool):
+        func = staticmethod(f)
+
+    return W("f")
+
+
+@pytest.mark.parametrize(
+    ("current", "requested"),
+    [("secret", "public"), ("secret", "customer"), ("customer", "internal"), ("internal", "public")],
+)
+def test_lowering_data_class_is_refused_unsigned(current: str, requested: str) -> None:
+    with pytest.warns(DeclarationRefused, match="declaration_unsigned"):
+        (g,) = govern_tools([_classified(current)], overrides={"f": {"data_class": requested}})
+    d = declaration_of(g)
+    assert d.data_class == current
+    assert d.refused[0]["reason"] == "declaration_unsigned"
+    assert d.refused[0]["requested_data_class"] == requested
+
+
+@pytest.mark.parametrize(
+    ("current", "requested"), [("public", "secret"), ("internal", "customer"), ("secret", "secret")]
+)
+def test_raising_or_keeping_data_class_loads(current: str, requested: str) -> None:
+    (g,) = govern_tools([_classified(current)], overrides={"f": {"data_class": requested}})
+    d = declaration_of(g)
+    assert (d.data_class, d.refused) == (requested, ())
+
+
+def test_data_class_on_an_undeclared_tool_is_not_a_lowering() -> None:
+    (g,) = govern_tools([FakeTool("u")], overrides={"u": {"data_class": "public"}})
+    assert declaration_of(g).data_class == "public"

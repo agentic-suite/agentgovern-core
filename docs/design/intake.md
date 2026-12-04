@@ -280,6 +280,8 @@ A planner in `install.HARNESS_PLANNERS` writes the hook entries through the M0 p
 | (no `SessionEnd`, no activity for `[capture] abandoned_after`, default 24 h) | `abandoned`, written by the daemon sweep |
 
   `interrupted-by-user` and `errored` are not reported by Claude Code at session level. The adapter declares them as known gaps, rather than inferring them.
+- **Open subagents at an end (2.CR M2-CR-SES-3):** when a session run ends, by `SessionEnd` or by the abandoned sweep, every subagent run of that session that is still open ends with it. Each gets a `subagent.stopped` record, written before the `session.ended`, and its run ends with the session's reason: `completed` or `unknown` from `SessionEnd`, `abandoned` from the sweep. `unknown` is the reason when nothing better is known. The record carries `reason` as an added payload key (the schema allows extra keys; no schema changes). A subagent that is still open after its session run ended (an orphan) is closed by the sweep as `abandoned`, with the same record. A `subagent.stopped` from a `SubagentStop` frame carries no `reason`.
+- **A second start on an open run (2.CR M2-CR-SES-4):** a `SessionStart` for a `session_id` that still has an open run (a resume or clear that arrived with no `SessionEnd` before it) first ends that run, then opens the new one. The ended run's subagent stops and its `session.ended` are written before the new `session.started`. The reason follows the start's `source` through the table above (`resume` and `clear` give `completed`, any other source gives `unknown`), and `harness_reason` is absent because no `SessionEnd` was seen. The same frame delivered twice (live, then from the spool) is recognized by its dedup key and does not end the run it started.
 - **Resume and fork:** `source: resume|fork` opens a new run. The parent link (`parent_session_id`) is set only if the harness exposes it. **[CONFIRM]** from captured transcripts whether a forked or resumed session names its origin. If it does not, the link is `null` with `parent: "not_reported_by_harness"` (R-2).
 - **Subagents (Q11):** `SubagentStart` opens a child run: new `run_id`, `parent_run_id` = the session's run, same `session_id`, same `agent_id`. The subagent identity `{id: agent_id, type: agent_type}` goes on `subagent.started/stopped` and on every record whose input carries `agent_id`. The trace id is derived once per session (`sha256(session_id)[:32]`), so the main agent and its subagents share it (IN-16).
 
@@ -363,6 +365,7 @@ tools = agentgovern.govern_tools(tools, overrides={"search_docs": {"action_class
   - `readOnlyHint` alone → `write`, not `read`.
 - **Lowering (D-84, Q16):**
   - rank: `read 0 < write 1 < external_send 2 < irreversible 3 = money 3`;
+  - `data_class` has a rank too (2.CR M2-CR-LG-8), in the order of the vocabulary: `public 0 < internal 1 < customer 2 < secret 3`. A declaration that moves `data_class` to a lower rank (`secret` to `public`) is a lowering, refused like a lowered action class, with `requested_data_class` in the `refused` entry. `unknown` has no rank, so the first declaration on an undeclared tool is not a lowering;
   - moving between the two rank-3 classes, or from `human_gate: required` to `default`, also counts as lowering;
   - a declaration that ranks below its default loads only with a signed policy change;
   - signed policy is M4, so in M2 every lowering declaration is refused at load (`declaration_unsigned`) and the tool stays at its default.
@@ -383,6 +386,7 @@ tools = agentgovern.govern_tools(tools, overrides={"search_docs": {"action_class
 
 - A missing `thread_id` gives a generated session id, with `labels.session_source = "generated"`.
 - `context(agent=..., version=..., session_id=...)` serves custom loops. A guarded call in five lines or fewer is a test.
+- **Limit with several calls at one level (2.CR M2-CR-LG-10):** `checkpoint_ns` names the node, not the call. When several tool calls run at one level, a child run may name a sibling call's run as its `parent_run_id`, because the config does not say which call spawned it. Records stay correct for `session_id` and the level; the exact parent among siblings is a known limit of 0.1.0.
 - D-65 acceptance is checked from the ledger: every `session_id` equals the `thread_id` used, and a subgraph's records name its parent run.
 
 ## 16. LangGraph adapter and governed ToolNode (2.12, 2.24, IN-31, BX-6)
@@ -413,7 +417,15 @@ tools_node = GovernedToolNode(tools)          # drop-in for ToolNode(tools, ...)
 - On re-entry:
   - `tool.result` exists → the tool is not run again, and the wrapper returns an error `ToolMessage` `already_executed`, saying the result is in the record (content is not replayed);
   - `tool.started` exists without `tool.result` → the tool is not run again, and the wrapper returns `outcome_unknown`.
+- **A reused `tool_call_id` (2.CR M2-CR-LG-5):** the `started` marker holds the call's `args_digest`. On re-entry, when a `result` or a `started` exists and the new call's `args_digest` differs from the recorded one, the id belongs to a different call. The wrapper returns `tool_call_id_reused` and does not run the tool. The same id with the same digest keeps `already_executed` or `outcome_unknown`. A marker written before this rule holds no digest, and reads as the same call.
+- **The 24 h window:** the markers are dedup rows, and a row is deleted once it is older than `[ledger] dedup_window_seconds` (default 24 h, 86 400 s). Inside the window a reused id is refused as above. After it, the id is free again, and a crash-resume that comes later than 24 h after the call can run the tool again. Resume inside the window is the supported case.
 - The builder's checkpointer keeps agent durability. Agentgovern keeps only approval and execution truth.
+
+### 16.5 Notes on the wrapper (2.CR)
+
+- **`enforced_by` is `hook` (2.CR M2-CR-LG-7).** The in-process wrapper records `enforced_by: hook`, though no hook is involved. The reason: the wrapper decides and blocks the call before `execute` runs, so a deny stops the tool. It is the same claim a guard hook makes, and it is true. No other value in the vocabulary fits (`none` says "not enforced"), so it stays `hook`.
+- **Approval binding is M6 work (2.CR M2-CR-LG-6).** The approval digest (`_action_digest`) binds the call id, the action pair, the tool and the argument digest. It does not include the session or the declaration digest. M6 adds both when the approval stage is built.
+- **A builder's inner wrapper (2.CR M2-CR-LG-11).** A `wrap_tool_call` that a builder passes runs inside ours, and it can change the arguments after the decision. The decision and the digest are of the arguments we saw. M6 either re-digests after the inner wrapper or documents it as a limit, with the approval work.
 
 ### 16.4 Version range (Q20)
 
@@ -520,7 +532,7 @@ The M2 payload of `decision.evaluated` and `denied` is `{action, decision, intak
 - `daemon_unreachable`, `daemon_timeout`, `frame_too_large`, `stdin_invalid`, `spool_failed` (hook-error reasons)
 - `intake_adapter_failed`, `adapter_unknown`, `adapter_invalid`, `adapter_degraded`
 - `declaration_unsigned`
-- `already_executed`, `outcome_unknown`
+- `already_executed`, `outcome_unknown`, `tool_call_id_reused` (2.CR M2-CR-LG-5)
 
 Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_action`, `human_approval_required`, `audit_sink_error`, `event_invalid`.
 
@@ -565,7 +577,7 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 | Q16 | Rank for "lowering" (D-84) | `read < write < external_send < irreversible = money`; a move between rank-3 classes or `human_gate` required → default also counts as lowering |
 | Q17 | MCP annotations | Untrusted: may raise a default, never lower it below `write` |
 | Q18 | LangGraph/LangChain run UUID vs ULID `run_id` | Re-encode the same 128 bits as ULID text (lossless) |
-| Q19 | Crash during or after `execute` | Never re-run: `already_executed` or `outcome_unknown` error `ToolMessage`; content is not replayed |
+| Q19 | Crash during or after `execute` | Never re-run: `already_executed` or `outcome_unknown` error `ToolMessage`; content is not replayed. A reused id with different arguments is `tool_call_id_reused` |
 | Q20 | LangGraph tested range | `>=1.2.24,<1.3` (prebuilt `>=1.1.3,<1.2`): only these were checked. Widening down needs a check per version |
 | Q21 | Where `init` writes Claude Code hooks | `.claude/settings.local.json`; `--scope user` for `~/.claude/settings.json` |
 | Q22 | Harness version for `doctor` and the table. PRD 06 §7 does not permit running `claude --version` | Amend PRD 06 §7 to allow a read-only version probe (argument list, 2 s timeout). Otherwise the version is `unknown` |
@@ -582,6 +594,13 @@ Open owner decisions from the 2.CR review. The code and the design differ, and t
 - open (2.CR M2-CR-PIPE-9): code starts the hook client's deadline before it connects to the socket; design says the 100 ms is counted from the frame being written (§6.4).
 - open (2.CR M2-CR-PIPE-10): code makes a record-mode hook wait for the daemon's ack, and spools the frame if the daemon refuses; design says record mode returns as soon as the frame is written (§9.1).
 - open (2.CR M2-CR-PIPE-10): code does not use `spool_failed` as a `hook-error` reason; design lists it as one (§9.2, §21).
+- decided 2026-12-04 (2.CR M2-CR-SES-3): a session end, or the abandoned sweep, writes `subagent.stopped` for every subagent run still open, with the session's end reason (§10).
+- decided 2026-12-04 (2.CR M2-CR-SES-4): a second `SessionStart` on an open run ends the previous run first, with the end records and the reason from `source` (§10).
+- decided 2026-12-04 (2.CR M2-CR-LG-5): a reused `tool_call_id` with a different `args_digest` is refused `tool_call_id_reused`; the same digest stays `already_executed`; the 24 h window is documented (§16.3).
+- decided 2026-12-04 (2.CR M2-CR-LG-8): `data_class` is ranked `public < internal < customer < secret`, and lowering it is refused unless signed (§14).
+- decided 2026-12-04 (2.CR M2-CR-LG-7): the in-process wrapper keeps `enforced_by: hook` (§16.5).
+- decided 2026-12-04 (2.CR M2-CR-LG-10): the sibling-parent limit is documented, no code change (§15).
+- decided 2026-12-04 (2.CR M2-CR-LG-6, M2-CR-LG-11): M6 work, noted in §16.5.
 - open (2.CR M2-CR-PIPE-11): code runs limits on the raw body before redaction (§7.2 steps 4 and 5); §5 says limits apply before redaction is stored. The owner says which order is meant.
 
 ## 25. Security and privacy
