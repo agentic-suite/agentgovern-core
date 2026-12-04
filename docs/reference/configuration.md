@@ -67,8 +67,8 @@ Types: `int >= 1` is a positive integer; `int >= 0` is a non-negative integer.
 | `enforce` | bool | `false` |
 | `capture_prompts` | bool | `false` |
 | `capture_arguments` | bool | `false` |
-| `max_field_bytes` | int >= 1 | `4096` |
-| `max_record_bytes` | int >= 1 | `65536` |
+| `max_field_bytes` | int >= 1 | `65536` |
+| `max_record_bytes` | int >= 1 | `262144` |
 
 ### `[policy]`
 

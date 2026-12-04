@@ -66,8 +66,8 @@ class Capture(_Section):
     enforce: bool = False
     capture_prompts: bool = False
     capture_arguments: bool = False
-    max_field_bytes: PosInt = 4096
-    max_record_bytes: PosInt = 65536
+    max_field_bytes: PosInt = 65_536
+    max_record_bytes: PosInt = 262_144
     #: IN-7 limits beyond size (design/intake.md §5).
     max_depth: PosInt = 32
     max_list_items: PosInt = 1000

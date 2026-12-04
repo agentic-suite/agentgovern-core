@@ -90,7 +90,7 @@ What the code enforces:
 - With the default registry (what `open_ledger` uses unless the caller injects an `is_registered` hook), the `ctx` rule and the payload are checked before anything is written. `Registry.check_ctx` and `Registry.normalize_payload` run first; an invalid event is refused with `event_invalid`, naming the type. Unknown payload fields are kept. With an injected `is_registered` hook (tests with ad-hoc types) only the type name is checked.
 - A decision record (the six types in `DECISION_EVENT_TYPES`) is normalized, not refused, when it lacks `record_phase` or `enforced_by`: it is stored with `unknown` for each missing one, so the stored payload and its digest carry them. A value the producer did give is never changed, and a wrong value is refused. No other default is added to any payload.
 - The redactor runs over the payload, and over `ctx.labels`, before the digest is taken. The digest is of what is stored.
-- A line longer than `4 x max_record_bytes` bytes is refused with `record_too_large`. `[capture] max_record_bytes` defaults to 65536, so the ceiling is 262144.
+- A line longer than `4 x max_record_bytes` bytes is refused with `record_too_large`. `[capture] max_record_bytes` defaults to 262144, so the ceiling is 1048576.
 - A batch is one sink write. If any record in it is refused, none is written.
 
 ## Tombstones

@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from agentgovern.record.ledger.transaction import Key, Participant, Transaction
 
 LOCK_NAME = "writer.lock"
-DEFAULT_MAX_RECORD_BYTES = 65536
+DEFAULT_MAX_RECORD_BYTES = 262_144
 DEFAULT_GAP_THRESHOLD_SECONDS = 5
 #: Types the ledger's own code writes (``append_reserved``); a caller's ``append`` refuses them.
 #: Written by ``record/sign/rotation.py`` with ``append_reserved`` (named here: signing is not imported).

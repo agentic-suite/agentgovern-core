@@ -48,7 +48,7 @@ BREAK_REASONS: dict[str, str] = {
     "store_format_unsupported": "store_format_unsupported",
 }
 
-#: Longest stored line a reader loads. The writer's ceiling is ``4 * max_record_bytes`` (256 KiB by
+#: Longest stored line a reader loads. The writer's ceiling is ``4 * max_record_bytes`` (1 MiB by
 #: default); this leaves room for a raised setting and still bounds memory.
 MAX_LINE_BYTES = 64 * 1024 * 1024
 

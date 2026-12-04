@@ -128,7 +128,7 @@ One entry, `action.normalize(raw: Inbound) -> Action`. It is used by every adapt
 ## 5. Producer and record limits (2.2, IN-6, IN-7)
 
 - `producer` is required on every intake record. `ProducerKind` (M0) is the closed set, and an unknown kind is rejected with reason `event_invalid`. Claude Code frames are `{kind: hook, name: "claude_code", version: <adapter version>}`. The library is `{kind: sdk, name: "agentgovern", version}`.
-- **Limits, Proposed defaults** (`[capture.limits]`): record 256 KiB, any one string field 64 KiB, nesting depth 32, list length 1000, text line 8 KiB. Limits apply **after** the digest is computed and **before** redaction is stored. Truncation always cuts at a UTF-8 boundary. Each cut adds `{field, original_bytes, rule}` to the record's `truncated[]`, and the record is still written (IN-7). A frame over the socket's 1 MiB cap (base §3.2) never reaches limits. The hook client spools it as a `hook-error` with reason `frame_too_large`, and a guard-mode hook denies.
+- **Limits, defaults (owner, 2026-12-03)** (`[capture]`): record 256 KiB, any one string field 64 KiB, nesting depth 32, list length 1000, text line 8 KiB. Limits apply **after** the digest is computed and **before** redaction is stored. Truncation always cuts at a UTF-8 boundary. Each cut adds `{field, original_bytes, rule}` to the record's `truncated[]`, and the record is still written (IN-7). A frame over the socket's 1 MiB cap (base §3.2) never reaches limits. The hook client spools it as a `hook-error` with reason `frame_too_large`, and a guard-mode hook denies.
 
 ## 6. Guard vs record, `enforced_by`, latency (2.7, IN-12, IN-12a, IN-12b)
 
@@ -565,6 +565,7 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 | Q26 | `enforced_by` value for "not enforced" | `none` (code, PRD 14); amend IN-12a's `not_enforced` |
 | Q27 | PRD 15 §3 adapter protocol | Split into `HookAdapter` (adds `classify`) and `FrameworkAdapter` (§17); amend PRD 15 §3 |
 | Q28 | Build order | WBS order with two swaps forced by dependencies: 2.15 before 2.3 (the daemon loads adapters); 2.22 and 2.23 before 2.12 (the LangGraph wrapper builds Actions from declarations) |
+| Q29 | Floats in hook payloads (e.g. `{"timeout": 1.5}`); the canonical encoder rejects floats (base §4) | **Owner, 2026-12-03:** at intake each float becomes `Decimal(repr(f))` before digest, limits and redaction, so the same value always gives the same digest and the record keeps the exact text. Done once, in the pipeline (2.3) |
 
 ## 25. Security and privacy
 
