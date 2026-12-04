@@ -605,3 +605,52 @@ def test_placeholder_count_counts_earlier_redactions() -> None:
     ).value
     assert placeholder_count(redacted) == 2
     assert placeholder_count({"plain": "text"}) == 0
+
+
+# ---------------------------------------------------------------------------- hook client frames
+
+
+def _error_frame(**over: Any) -> dict[str, Any]:
+    err = {
+        "reason": "daemon_unreachable",
+        "harness": "claude_code",
+        "event": "PreToolUse",
+        "mode": "guard",
+        "stage": "connect",
+    }
+    return {
+        "adapter": "claude_code",
+        "mode": "guard",
+        "observed_at": 5,
+        "spooled": True,
+        "hook_error": {**err, **over},
+    }
+
+
+def test_a_hook_error_frame_is_recorded_as_given(r: Rig) -> None:
+    reply = r.pipeline.handle("event", _error_frame(detail="OSError"), recovered=True)
+    body = only(r, "hook-error.v2")["payload"]
+    assert reply.ok
+    assert (body["reason"], body["stage"], body["mode"]) == ("daemon_unreachable", "connect", "guard")
+    assert body["detail"] == "OSError"
+    assert body["recovered"] is True
+
+
+@pytest.mark.parametrize("bad", [{"reason": ""}, {"mode": "other"}, {"stage": 3}])
+def test_a_malformed_hook_error_frame_is_refused(r: Rig, bad: dict[str, Any]) -> None:
+    assert r.pipeline.handle("event", _error_frame(**bad)).reason == "socket_protocol_error"
+
+
+def test_a_hook_error_frame_the_ledger_cannot_take_is_not_recorded(r: Rig) -> None:
+    r.ledger.close()
+    reply = r.pipeline.handle("event", _error_frame())
+    assert (reply.reason, reply.recorded) == ("audit_sink_error", False)
+
+
+def test_a_spooled_guard_frame_records_the_deny_the_hook_gave(r: Rig) -> None:
+    answer = {"stdout": "x", "exit": 0, "deny_reason": "daemon_timeout"}
+    r.pipeline.handle("pre", {**payload(tool_raw()), "spooled": True, "hook_answer": answer}, recovered=True)
+    body = only(r, "denied.v1")["payload"]
+    assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "daemon_timeout")
+    assert body["authorization"]["by"] == "system"
+    assert r.decider.calls == 0  # type: ignore[attr-defined]

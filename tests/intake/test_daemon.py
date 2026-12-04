@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from agentgovern.layout import ensure_store
 from agentgovern.record.events.registry import default_registry
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
-from tests.intake.hook_support import Daemon, FixedDecider, payload, raw_event, tool_raw, wait_for
+from tests.intake.hook_support import Daemon, FakeHook, FixedDecider, payload, raw_event, tool_raw, wait_for
 from tests.tx_participant import FilePart
 
 pytestmark = pytest.mark.req("IN-8", "X-6")
@@ -176,3 +177,25 @@ def test_a_lifecycle_frame_over_the_socket(rt: Path, tmp_path: Path) -> None:
     with Daemon(tmp_path / "s") as d:
         assert d.send("event", payload(raw_event("SessionStart"), mode="record"))["ok"] is True
     assert "session.started" in types(d.records())
+
+
+def test_an_adapter_factory_gets_the_config_and_a_store_keyed_digest(rt: Path, tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def factory(config: Config, digest_fn: Callable[[str], str]) -> AdapterRegistry:
+        seen.append(digest_fn("x"))
+        seen.append(config.capture.privacy)
+        return AdapterRegistry({"fake_hook": FakeHook()})
+
+    store = tmp_path / "s"
+    ensure_store(store)
+    stop = threading.Event()
+    t = threading.Thread(target=daemon.serve, args=(store, Config(), stop), kwargs={"adapters_for": factory})
+    t.start()
+    try:
+        wait_for(lambda: bool(seen))
+    finally:
+        stop.set()
+        t.join(timeout=20)
+    assert seen[0].startswith("hmac-sha256:")
+    assert seen[1] == "metadata-only"

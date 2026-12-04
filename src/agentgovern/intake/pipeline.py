@@ -115,6 +115,8 @@ class _Frame:
     raw: dict[str, Any]
     adapter: HookAdapter
     recovered: bool
+    #: What the hook printed when it spooled this frame (a static deny), or ``None``.
+    hook_answer: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +195,12 @@ class Pipeline:
 
     def handle(self, phase: str, payload: object, *, recovered: bool = False) -> Reply:
         """Take one frame body payload and answer it. Total: it never raises."""
+        if (
+            phase == "event"
+            and isinstance(payload, Mapping)
+            and isinstance(payload.get("hook_error"), Mapping)
+        ):
+            return self._client_error(payload, recovered)
         try:
             f = self._parse(phase, payload, recovered)
         except _FrameError as bad:
@@ -225,7 +233,9 @@ class Pipeline:
             raise _FrameError("the frame payload needs adapter, mode and raw")
         if type(observed) is not int or observed < 0:
             raise _FrameError("observed_at must be an integer in milliseconds")
-        return _Frame(phase, str(mode), observed, raw, self._hook_adapter(name), recovered)
+        given = payload.get("hook_answer")
+        answer = given if isinstance(given, Mapping) else None
+        return _Frame(phase, str(mode), observed, raw, self._hook_adapter(name), recovered, answer)
 
     def _hook_adapter(self, name: str) -> HookAdapter:
         adapter = self._adapters.get(name)
@@ -289,7 +299,30 @@ class Pipeline:
             return EnforcedBy.HOOK
         return EnforcedBy.NONE
 
+    def _hook_denied(self, f: _Frame, call: ToolCall, c: _Ctx, given: Mapping[str, Any]) -> Reply:
+        """A spooled guard frame the hook already denied: record what happened, do not decide again."""
+        action = call.action.model_copy(update={"ctx": c.ctx})
+        code = given.get("deny_reason")
+        decision = deny_decision(
+            code if isinstance(code, str) and code else "engine_unavailable",
+            "The hook denied this call because the daemon gave no answer in time.",
+        ).model_copy(update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.HOOK})
+        body = {
+            "action": self._action_doc(action),
+            "decision": decision.model_dump(mode="json"),
+            "record_phase": "pre",
+            "enforced_by": "hook",
+            "authorization": derive_authorization(Evidence(denied_by="system")).model_dump(
+                mode="json", exclude_none=True
+            ),
+            "hook_answer": {"exit": given.get("exit"), "deny_reason": decision.reason_code},
+        }
+        out = self._record(f, c, body, _Rec(T_DENIED, "pre", call.span_id))
+        return out if isinstance(out, Reply) else Reply(True, {"ack": True, "seq": out})
+
     def _pre(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
+        if f.hook_answer is not None:
+            return self._hook_denied(f, call, c, f.hook_answer)
         action = call.action.model_copy(update={"ctx": c.ctx})
         decision = self._decide(action, c.ctx).model_copy(
             update={"record_phase": RecordPhase.PRE, "enforced_by": self._enforcer(f, call.surface)}
@@ -543,6 +576,32 @@ class Pipeline:
         except Exception:  # the ledger refused or failed: the frame is not recorded
             return Reply(False, reason=reason, message=detail, recorded=False)
         return Reply(False, reason=reason, message=detail)
+
+    def _client_error(self, payload: Mapping[str, Any], recovered: bool) -> Reply:
+        """A ``hook-error`` frame from the hook client (IN-13): record it as given, once."""
+        err = payload["hook_error"]
+        text = [err.get(k) for k in ("reason", "harness", "stage")]
+        mode, event, detail = err.get("mode"), err.get("event"), err.get("detail")
+        if not all(isinstance(t, str) and t for t in text) or mode not in _MODES:
+            return self._reject(payload, "socket_protocol_error", "the hook-error frame is malformed")
+        body: dict[str, Any] = {
+            "reason": text[0],
+            "harness": text[1],
+            "event": event if isinstance(event, str) else None,
+            "mode": mode,
+            "stage": text[2],
+            "detail": self._redactor.text(detail).value if isinstance(detail, str) else None,
+            "observed_at": payload.get("observed_at"),
+        }
+        if recovered:
+            body["recovered"] = True
+        try:
+            seq = self._ledger.append(T_HOOK_ERROR, body).seq
+        except Exception:  # the ledger refused or failed: the frame is not recorded
+            return Reply(
+                False, reason="audit_sink_error", message="The record could not be written.", recorded=False
+            )
+        return Reply(True, {"ack": True, "seq": seq})
 
     def sweep(self, abandoned_after_seconds: int) -> int:
         """End runs with no activity as ``abandoned`` and record each ``session.ended`` (§10)."""

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agentgovern.clock import Clock, SystemClock, TimeGuard
@@ -20,7 +20,7 @@ from agentgovern.intake.pipeline import FALLBACK_TYPES, Pipeline
 from agentgovern.intake.registry import AdapterRegistry, load_adapters
 from agentgovern.intake.server import IntakeService
 from agentgovern.intake.sessions import SessionTracker
-from agentgovern.record.ledger.dedup import open_intake
+from agentgovern.record.ledger.dedup import keyed_digest, local_key, open_intake
 from agentgovern.record.ledger.state import StateRecorder
 from agentgovern.record.ledger.transaction import Participant, recover_transactions
 from agentgovern.record.ledger.writer import open_ledger
@@ -36,12 +36,31 @@ def main(stop: threading.Event | None = None) -> int:
     return run_service("daemon", stop)
 
 
+def _adapters(
+    given: AdapterRegistry | None,
+    factory: Callable[[Config, Callable[[str], str]], AdapterRegistry] | None,
+    config: Config,
+    key: bytes,
+) -> AdapterRegistry:
+    """The adapters to serve: the ones passed in, else ``factory(config, keyed_digest)``, else entry points.
+
+    A factory lets the caller build an adapter with the store's settings (``privacy``, ``capture_prompts``
+    and a store-keyed digest function) instead of its defaults.
+    """
+    if given is not None:
+        return given
+    if factory is not None:
+        return factory(config, lambda text: keyed_digest(key, text))
+    return load_adapters()
+
+
 def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may inject
     store: Path,
     config: Config,
     stop: threading.Event | None = None,
     *,
     adapters: AdapterRegistry | None = None,
+    adapters_for: Callable[[Config, Callable[[str], str]], AdapterRegistry] | None = None,
     decider: Decider | None = None,
     participants: Sequence[Participant] = (),
     env: Mapping[str, str] | None = None,
@@ -67,7 +86,7 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
         pipeline = Pipeline(
             ledger=ledger,
             intake=intake,
-            adapters=adapters if adapters is not None else load_adapters(),
+            adapters=_adapters(adapters, adapters_for, config, local_key(ledger)[0]),
             decider=decider if decider is not None else default_decider(),
             tracker=SessionTracker(AgentRegistry(store, wall), wall),
             capture=config.capture,
