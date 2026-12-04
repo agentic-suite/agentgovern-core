@@ -33,10 +33,21 @@ Loopback only by default, with a socket token for local producers. Answers are P
 ## 3. Extension protocols
 
 ```python
-class IntakeAdapter(Protocol):
-    name: str; capabilities: frozenset[str]; known_gaps: frozenset[str]; tested_versions: str
-    def to_action(self, raw: bytes) -> Action: ...
-    def answer(self, decision: Decision) -> bytes: ...           # guard mode only
+class AdapterManifest(Model):                                     # agentgovern.adapter.v1, validated at load
+    contract: Literal[1]; name: str; harness: HarnessName; kind: Literal["hook", "framework"]
+    version: str; tested_versions: str                            # PEP 440 specifier
+    capabilities: frozenset[str]                                  # "<stage>:<surface>", e.g. "guard:PreToolUse"
+    known_gaps: frozenset[str]                                    # "<kind>:<what>", e.g. "event:PostToolBatch"
+
+class HookAdapter(Protocol):                                      # bytes in, harness-native answer out
+    manifest: AdapterManifest
+    def classify(self, raw: bytes, ctx: RunContext) -> Inbound: ...      # ToolCall | Lifecycle | Unknown
+    def to_action(self, raw: bytes, ctx: RunContext) -> Action: ...
+    def answer(self, decision: Decision, surface: str) -> HookAnswer: ...  # guard mode only: stdout + exit code
+
+class FrameworkAdapter(Protocol):                                 # framework objects in, Action out
+    manifest: AdapterManifest
+    def to_action(self, call: object, ctx: RunContext) -> Action: ...
 
 class Channel(Protocol):
     name: str; can_answer: bool; assurance: str
@@ -127,7 +138,7 @@ Documented and versioned so other tools can interoperate without importing agent
 
 | Protocol | Covers |
 |---|---|
-| Daemon socket protocol | Framing, phases (`pre`, `post`, `event`, `ask`), hook-error and event frames, the decision reply |
+| Daemon socket protocol | Framing, phases (`pre`, `post`, `event`, `ask`), the hook frame (`adapter`, `adapter_version`, `mode`, `observed_at`, `raw`, `spooled`), hook-error frames, the decision reply, deadlines, backpressure and the spool. Written down in [reference/socket-protocol.md](../reference/socket-protocol.md) |
 | Credential channel | Resolve, issue, revoke; the reference and issuance contracts (`credref/1.0`, `issuance/1.0`) |
 | Approval contracts | `approval-request/1.0`, `resolution/1.0`, the HTTP endpoints |
 | Stop request and trigger | Stop request, signed trigger webhook, receipt and evidence schemas |

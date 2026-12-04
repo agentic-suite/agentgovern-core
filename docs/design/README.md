@@ -5,7 +5,7 @@
 - Load-bearing decisions: the [ADRs](../adr/README.md).
 - Design docs: here. A design doc may refine the PRD or an ADR but never contradict them. A contradiction is resolved by amending the PRD or adding an ADR, not inside the design doc.
 
-> **Status:** one design doc per area, in the build order of [PRD 09](../prd/09-roadmap.md) §2. `base.md` (M0) and `ledger.md` (M1) are reviewed. `intake.md` (M2) is a draft awaiting review (open questions marked `[DECIDE]`). The rest are planned.
+> **Status:** one design doc per area, in the build order of [PRD 09](../prd/09-roadmap.md) §2. `base.md` (M0), `ledger.md` (M1) and `intake.md` (M2) are reviewed. The rest are planned.
 
 | # | Design doc | Must decide or produce |
 |---|---|---|

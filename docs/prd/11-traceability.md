@@ -109,6 +109,46 @@ Built from the `pytest.mark.req(...)` markers in `tests/`. The third column name
 
 Every M1 requirement listed in the WBS has at least one test with its id. RE-34 is not in the M1 WBS table.
 
+## Requirement to test, 0.1.0-M2
+
+Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named relative to `tests/`. The third column names the modules that implement the requirement, under `src/agentgovern/` unless a path starts with `tests/` or `scripts/`. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part2-intake-decide.md). IN-30 and BX-11 have no test yet: the Python library and library mode (WBS 2.11, 2.25) are still in progress.
+
+| Requirement | Test files | Scope in M2 |
+|---|---|---|
+| IN-1 | `test_canonical.py`, `test_models.py`, `test_normalizer.py` | `action.py` (`normalize`), `intake/pipeline.py`: one normalizer entry used by every adapter, the daemon and the library |
+| IN-2 | `test_normalizer.py`, `test_vocabulary.py` | `action.py`, `intake/claude_code/tools.toml`, `data/vocabulary.toml`: tool-name skeleton, harness table, unmapped tool is `unknown.unknown` |
+| IN-3 | `test_dispatcher.py`, `test_normalizer.py` | `intake/dispatcher.py`: shell string to the highest-risk `domain.verb`, nothing executed or expanded |
+| IN-4 | `test_vocabulary.py` | `data/vocabulary.toml`: the 14th domain `tool` for declared tools |
+| IN-5 | `test_normalizer.py` | `intake/mcp.py`: `mcp__<server>__<tool>` parsing and MCP `tools/call` |
+| IN-6 | `test_intake_limits.py`, `test_models.py` | `intake/limits.py`, `intake/pipeline.py`: producer check on every intake record |
+| IN-7 | `test_intake_limits.py`, `test_models.py` | `intake/limits.py`: record, field, depth, list and line limits with `truncated[]` markers |
+| IN-8 | `intake/test_daemon.py`, `intake/test_end_to_end_claude_code.py`, `intake/test_pipeline.py`, `intake/test_server.py`, `intake/test_soak.py`, `test_ledger_dedup.py` | `intake/pipeline.py`, `intake/server.py`, `service/socket.py`, `service/daemon.py`: the daemon intake path, ledger append before the reply; see [socket-protocol.md](../reference/socket-protocol.md) |
+| IN-9 | `test_registry.py` | `registry.py`; unchanged since M0 |
+| IN-9a | `test_intake_sessions.py`, `test_registry.py` | `intake/sessions.py`: run, session and subagent map persisted in the registry |
+| IN-10 | `intake/claude_code/test_adapter.py`, `intake/claude_code/test_install.py` | `intake/claude_code/adapter.py`, `events.py`, `install.py`: the Claude Code adapter and its hook install |
+| IN-12 | `intake/claude_code/test_adapter.py`, `intake/claude_code/test_hookclient.py`, `intake/claude_code/test_install.py`, `intake/test_end_to_end_claude_code.py` | `intake/hookclient.py`, `intake/claude_code/adapter.py`, `install.py`: guard answers, record never answers, `init --enforce` |
+| IN-12a | `intake/claude_code/test_guard_record.py` | `intake/claude_code/events.py`, `intake/contract.py` (`can_guard`): `enforced_by` is `hook` or `none`, never inferred (G31) |
+| IN-12b | `intake/claude_code/test_guard_record.py` | `intake/hookclient.py`, `config.py`: the 100 ms reply deadline |
+| IN-13 | `intake/claude_code/test_hook_errors.py`, `test_intake_spool.py` | `intake/hookclient.py`, `intake/pipeline.py`, `intake/spool.py`: one `hook-error` per failure, a deny in guard mode |
+| IN-14 | `intake/claude_code/test_hookclient.py`, `test_intake_spool.py` | `intake/spool.py`, `intake/hookclient.py`, `intake/server.py`: bounded owner-only spool, ordered drain with a `recovered` mark |
+| IN-15 | `test_intake_sessions.py` | `intake/sessions.py`: a tool event with no session start opens a run marked `start: absent` |
+| IN-16 | `test_intake_sessions.py` | `intake/sessions.py`: subagent child runs share the session's trace |
+| IN-17 | `test_intake_usage.py` | `intake/usage.py`: allow-listed transcript fields only, with the canary test |
+| IN-30 | none yet | `sdk.py` (WBS 2.11, 2.25) is not on this branch; `stop` is 0.1.1 |
+| IN-31 | `intake/test_langgraph_adapter.py` | `intake/langgraph/adapter.py`, `recorder.py`: crash resume never runs a tool twice; see [langgraph.md](../guides/langgraph.md) |
+| IN-35 | `test_intake_sampling.py` | `intake/sampling.py`: session-level sampling and its never-sample list |
+| IN-36 | `intake/test_adapter_registry.py` | `intake/contract.py`, `intake/registry.py`: manifest, entry-point loading; see [adapter-contract.md](../reference/adapter-contract.md) |
+| IN-80 | `intake/test_compat_table.py` | `intake/compat.py`, `scripts/gen_compat.py`: the generated [compatibility table](../reference/compatibility.md) |
+| IN-81 | `intake/test_compat_table.py`, `test_live_record.py` | `intake/compat.py`, `scripts/live_record.py`: evidence labels; a live record for Claude Code is rejected (Q24) |
+| IN-82 | `conformance/test_conformance.py` | `testing/conformance/`: the six checks, the broken sample adapter must fail |
+| IN-83 | `intake/claude_code/test_corpus.py`, `test_harness_corpus_tools.py` | `tests/fixtures/harness/`, `scripts/capture_harness.py`, `scripts/check_harness_drift.py`: scrubbed golden corpus |
+| X-3 | `intake/claude_code/test_doctor_checks.py`, `test_doctor.py` | `doctor.py`, `intake/claude_code/health.py`: hook install, managed-policy, version and drift checks for Claude Code |
+| X-6 | `intake/test_daemon.py`, `intake/test_pipeline.py`, `intake/test_server.py`, `intake/test_soak.py`, `test_clock.py` | `intake/server.py`, `service/daemon.py`, `clock.py`: bounded queue and the 10,000 frames per minute soak; the full performance budget CI gate comes later |
+| BX-1 | `test_tool_declaration.py` | `tool.py`: `@tool`, `govern_tools`, lowering refused; see [tool-declaration.md](../reference/tool-declaration.md) |
+| BX-2 | `test_builders.py` | `builders.py`: `action_from_tool_call`, `context_from_config`, `context` |
+| BX-6 | `intake/test_langgraph_toolnode.py` | `intake/langgraph/toolnode.py`, `langgraph.py`: `GovernedToolNode` |
+| BX-11 | none yet | `sdk.py` (WBS 2.11, 2.25) is not on this branch; the lazy import rule is covered in `test_tool_declaration.py` |
+
 The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).
 
 Which release each journey passes in is in [PRD 04 §2](04-users-and-cujs.md#journeys-by-release); which release each requirement and gate ships in is the Release column of [PRD 05](05-features.md) and [PRD 07](07-success-metrics.md).
