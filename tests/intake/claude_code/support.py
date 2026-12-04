@@ -36,12 +36,32 @@ class Daemon:
             threading.Event().wait(self.delay)
         return self.reply(frame)
 
+    @property
+    def inputs(self) -> list[dict[str, Any]]:
+        """Frames that carry a hook input."""
+        return [f for f in self.frames if "hook_error" not in f["payload"]]
+
+    @property
+    def errors(self) -> list[dict[str, Any]]:
+        """The ``hook_error`` bodies the daemon was handed directly."""
+        return [f["payload"]["hook_error"] for f in self.frames if "hook_error" in f["payload"]]
+
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
         self.server.close()
 
 
-def spooled(store: Path) -> list[dict[str, Any]]:
+def _all(store: Path) -> list[dict[str, Any]]:
     d = store / "spool" / "hook"
     return [json.loads(p.read_bytes()) for p in sorted(d.glob("*.frame"))] if d.is_dir() else []
+
+
+def spooled(store: Path) -> list[dict[str, Any]]:
+    """The spooled hook frames that carry a hook input (not the ``hook-error`` frames)."""
+    return [f for f in _all(store) if "hook_error" not in f["payload"]]
+
+
+def hook_errors(store: Path) -> list[dict[str, Any]]:
+    """The ``hook_error`` bodies of every spooled ``hook-error`` frame."""
+    return [f["payload"]["hook_error"] for f in _all(store) if "hook_error" in f["payload"]]

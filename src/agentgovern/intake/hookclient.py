@@ -33,6 +33,7 @@ import secrets
 import socket
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
@@ -91,6 +92,7 @@ class _Options:
         self.spool_max_bytes = DEFAULT_SPOOL_MAX_BYTES
         self.valid = False
         args = list(argv)
+        unknown = False
         try:
             self.adapter, mode = args[0], args[1]
             self.mode = "record" if mode == "record" else "guard"
@@ -103,8 +105,8 @@ class _Options:
                 elif flag == "--spool-max-bytes":
                     self.spool_max_bytes = _positive(value)
                 else:
-                    raise ValueError(flag)
-            self.valid = self.adapter == ADAPTER and mode in {"guard", "record"}
+                    unknown = True  # keep reading: a later --store must still be honored
+            self.valid = self.adapter == ADAPTER and mode in {"guard", "record"} and not unknown
         except (IndexError, ValueError):
             self.valid = False
 
@@ -204,52 +206,102 @@ def _frame(opts: _Options, raw: Mapping[str, Any], observed_at_ms: int) -> dict[
     }
 
 
-def _spool(  # noqa: PLR0913 - one call site per failure path
-    opts: _Options,
-    store: Path,
-    frame: dict[str, Any],
-    observed_at_ms: int,
-    stderr: IO[str],
-    *,
-    timed_out: bool = False,
-) -> None:
-    """Spool the frame as it was, marked ``spooled``, with the deny the hook gave (§8).
+@dataclass
+class _State:
+    """What a run knows so far, so a failure at any step can still be reported once."""
 
-    A failure to spool is one line on stderr (§9.2).
-    """
-    verdict = unreachable_verdict(opts.mode, timed_out=timed_out)
-    payload = {**frame["payload"], "spooled": True}
-    if verdict.deny:
-        payload["hook_answer"] = {"stdout": STATIC_DENY, "exit": 0, "deny_reason": verdict.deny_reason}
+    opts: _Options
+    env: Mapping[str, str]
+    err: IO[str]
+    observed_at_ms: int
+    raw: dict[str, Any] | None = None
+    frame: dict[str, Any] | None = None
+    store: Path | None = None
+
+    def store_path(self) -> Path:
+        if self.store is None:
+            self.store = _store(self.opts, self.raw, self.env)
+        return self.store
+
+    def event(self) -> str | None:
+        name = (self.raw or {}).get("hook_event_name")
+        return name[:64] if isinstance(name, str) else None
+
+
+def _spool_body(state: _State, frame: Mapping[str, Any]) -> str | None:
+    """Spool one frame body. Returns the reason code when it could not be written, else ``None``."""
     try:
         spool_frame(
-            store,
-            observed_at_ms=observed_at_ms,
-            body=svc.encode_body({**frame, "payload": payload}),
-            max_bytes=opts.spool_max_bytes,
+            state.store_path(),
+            observed_at_ms=state.observed_at_ms,
+            body=svc.encode_body(dict(frame)),
+            max_bytes=state.opts.spool_max_bytes,
         )
     except AgentgovernError as exc:
-        stderr.write(f"agentgovern: hook frame not spooled ({exc.reason})\n")
+        return exc.reason
+    return None
 
 
-def main(
-    argv: Sequence[str] | None = None,
-    *,
-    stdin: IO[bytes] | None = None,
-    stdout: IO[str] | None = None,
-    stderr: IO[str] | None = None,
-    env: Mapping[str, str] | None = None,
-) -> int:
-    """Run one hook. Returns the process exit code. Never raises."""
-    out = sys.stdout if stdout is None else stdout
-    err = sys.stderr if stderr is None else stderr
-    opts = _Options(sys.argv[1:] if argv is None else argv)
-    environ = os.environ if env is None else env
+def _error_frame(state: _State, fail: _Fail, detail: str | None) -> dict[str, Any]:
+    """The ``hook-error`` frame (``hook-error.v2``, IN-13): the reason, where and a non-secret detail."""
+    error = {
+        "reason": fail.reason,
+        "harness": ADAPTER,
+        "event": state.event(),
+        "mode": state.opts.mode,
+        "stage": fail.stage,
+        "detail": detail,
+    }
+    return {
+        "v": svc.PROTOCOL_VERSION,
+        "id": secrets.token_hex(10),
+        "phase": "event",
+        "payload": {
+            "adapter": ADAPTER,
+            "adapter_version": __version__,
+            "mode": state.opts.mode,
+            "observed_at": state.observed_at_ms,
+            "hook_error": {k: v for k, v in error.items() if v is not None},
+            "spooled": True,
+        },
+    }
+
+
+def _report(state: _State, fail: _Fail) -> None:
+    """Write exactly one ``hook-error`` for a failure (IN-13, §9.2).
+
+    The original frame is spooled first, with the deny the hook gave (§8), unless it was too large to
+    send. The error is then delivered once: straight to the daemon when the input never became a frame
+    (the daemon is probably up), otherwise spooled. A spool that cannot take it is one line on stderr.
+    """
+    detail = fail.detail
+    if state.frame is not None and fail.reason != "frame_too_large":
+        verdict = unreachable_verdict(state.opts.mode, timed_out=fail.timed_out)
+        payload = {**state.frame["payload"], "spooled": True}
+        if verdict.deny:
+            payload["hook_answer"] = {"stdout": STATIC_DENY, "exit": 0, "deny_reason": verdict.deny_reason}
+        failed = _spool_body(state, {**state.frame, "payload": payload})
+        if failed is not None:
+            detail = f"{detail + '; ' if detail else ''}frame not spooled ({failed})"
+    error = _error_frame(state, fail, detail)
+    if fail.reason in _SEND_DIRECT and _send_error(state, error):
+        return
+    failed = _spool_body(state, error)
+    if failed is not None:
+        state.err.write(f"agentgovern: hook error not recorded ({fail.reason}; {failed})\n")
+
+
+def _send_error(state: _State, error: Mapping[str, Any]) -> bool:
+    """One attempt to hand the ``hook-error`` to the daemon. ``True`` only when it acknowledged."""
     try:
-        return _run(opts, sys.stdin.buffer if stdin is None else stdin, out, err, environ)
-    except Exception:  # the hook process must always end in a deny (guard) or silence (record)
-        err.write("agentgovern: hook client failed\n")
-        return _finish(opts, out)
+        reply = _exchange(svc.socket_path("daemon", dict(state.env)), error, state.opts.deadline_ms)
+    except (_Fail, svc.ServiceError):
+        return False
+    return reply.get("ok") is True
+
+
+#: Failures where no frame was built, so the daemon is probably reachable: try it before the spool.
+_SEND_DIRECT = frozenset({"stdin_invalid", "frame_too_large"})
 
 
 def _finish(opts: _Options, out: IO[str]) -> int:
@@ -260,40 +312,58 @@ def _finish(opts: _Options, out: IO[str]) -> int:
     return 0
 
 
-def _run(opts: _Options, stdin: IO[bytes], out: IO[str], err: IO[str], env: Mapping[str, str]) -> int:
-    clock = SystemClock()
-    observed_at_ms = int(clock.now().timestamp() * 1000)
-    raw: dict[str, Any] | None = None
-    frame: dict[str, Any] | None = None
-    store: Path | None = None
+def _attempt(state: _State, stdin: IO[bytes], out: IO[str]) -> int:
+    """The hook's work. Raises ``_Fail`` on any failure; returns the exit code otherwise."""
+    opts = state.opts
+    if not opts.valid:
+        raise _Fail("stdin_invalid", "argv", "bad command line")
+    state.raw = _read_stdin(stdin)
+    state.frame = _frame(opts, state.raw, state.observed_at_ms)
     try:
-        if not opts.valid:
-            raise _Fail("stdin_invalid", "argv", "bad command line")
-        raw = _read_stdin(stdin)
-        store = _store(opts, raw, env)
-        frame = _frame(opts, raw, observed_at_ms)
-        reply = _exchange(svc.socket_path("daemon", dict(env)), frame, opts.deadline_ms)
-        payload = reply.get("payload")
-        if opts.mode == "record":
-            if reply.get("ok") is not True:
-                raise _Fail("daemon_unreachable", "reply", "the daemon refused the frame")
-            return 0
-        if reply.get("ok") is not True:  # busy, audit_sink_error, ...: never an allow
-            raise _Fail("intake_adapter_failed", "reply", "the daemon gave no decision")
-        answer, code = _safe_answer(payload)
-    except _Fail as fail:
-        if store is None:
-            store = _store(opts, raw, env)
-        if frame is not None and fail.reason not in {"frame_too_large"}:
-            _spool(opts, store, frame, observed_at_ms, err, timed_out=fail.timed_out)
-        return _finish(opts, out)
-    except svc.ServiceError:  # the runtime directory is unusable: the daemon cannot be reached
-        if store is not None and frame is not None:
-            _spool(opts, store, frame, observed_at_ms, err)
-        return _finish(opts, out)
+        path = svc.socket_path("daemon", dict(state.env))
+    except svc.ServiceError as exc:  # the runtime directory is unusable: the daemon cannot be reached
+        raise _Fail("daemon_unreachable", "connect", "runtime directory unusable") from exc
+    reply = _exchange(path, state.frame, opts.deadline_ms)
+    if opts.mode == "record":
+        if reply.get("ok") is not True:
+            raise _Fail("daemon_unreachable", "reply", "the daemon refused the frame")
+        return 0
+    if reply.get("ok") is not True:  # busy, audit_sink_error, ...: never an allow
+        raise _Fail("intake_adapter_failed", "reply", "the daemon gave no decision")
+    answer, code = _safe_answer(reply.get("payload"))
     out.write(answer)
     out.flush()
     return code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stdin: IO[bytes] | None = None,
+    stdout: IO[str] | None = None,
+    stderr: IO[str] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Run one hook and return the process exit code. Never raises.
+
+    Any failure writes exactly one ``hook-error`` (IN-13); in guard mode it also prints the static deny.
+    """
+    out = sys.stdout if stdout is None else stdout
+    err = sys.stderr if stderr is None else stderr
+    opts = _Options(sys.argv[1:] if argv is None else argv)
+    try:
+        state = _State(
+            opts, os.environ if env is None else env, err, int(SystemClock().now().timestamp() * 1000)
+        )
+        try:
+            return _attempt(state, sys.stdin.buffer if stdin is None else stdin, out)
+        except _Fail as fail:
+            _report(state, fail)
+        except Exception as exc:  # a bug in the client is still a hook failure: report it, then deny
+            _report(state, _Fail("intake_adapter_failed", "client", type(exc).__name__))
+    except Exception:  # the hook process must always end in a deny (guard) or silence (record)
+        err.write("agentgovern: hook client failed\n")
+    return _finish(opts, out)
 
 
 if __name__ == "__main__":

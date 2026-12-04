@@ -162,7 +162,7 @@ def test_static_deny_is_a_deny_and_never_an_allow() -> None:
 @pytest.mark.parametrize("data", [b"not json", b"[1,2]", b"\xff"])
 def test_guard_denies_bad_stdin(env: dict[str, str], daemon: Daemon, store: Path, data: bytes) -> None:
     assert run(env, store, "guard", data)[1] == hookclient.STATIC_DENY
-    assert daemon.frames == []
+    assert daemon.inputs == []
 
 
 def test_guard_denies_oversize_stdin_without_sending(
@@ -170,7 +170,7 @@ def test_guard_denies_oversize_stdin_without_sending(
 ) -> None:
     big = syn.pre_tool("Write", {"content": "x" * (hookclient.MAX_STDIN + 10)})
     assert run(env, store, "guard", big)[1] == hookclient.STATIC_DENY
-    assert daemon.frames == []
+    assert daemon.inputs == []
     assert spooled(store) == []
 
 
@@ -190,7 +190,7 @@ def test_bad_command_line_fails_closed(env: dict[str, str], daemon: Daemon, argv
     out = io.StringIO()
     code = hookclient.main(argv, stdin=io.BytesIO(b"{}"), stdout=out, stderr=io.StringIO(), env=env)
     assert (code, out.getvalue()) == (0, hookclient.STATIC_DENY)
-    assert daemon.frames == []
+    assert daemon.inputs == []
 
 
 def test_unexpected_exception_still_denies(
@@ -199,12 +199,15 @@ def test_unexpected_exception_still_denies(
     def boom(*_: object, **__: object) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(hookclient, "_run", boom)
+    monkeypatch.setattr(hookclient, "_attempt", boom)
+    code, out, _ = run(env, store, "guard", syn.EVENTS["PreToolUse"])
+    assert (code, out) == (0, hookclient.STATIC_DENY)
+    code, out, _ = run(env, store, "record", syn.EVENTS["PreToolUse"])
+    assert (code, out) == (0, "")
+    monkeypatch.setattr(hookclient, "_report", boom)  # even the reporting failing must not allow
     code, out, err = run(env, store, "guard", syn.EVENTS["PreToolUse"])
     assert (code, out) == (0, hookclient.STATIC_DENY)
     assert "hook client failed" in err
-    code, out, _ = run(env, store, "record", syn.EVENTS["PreToolUse"])
-    assert (code, out) == (0, "")
 
 
 def test_spool_failure_is_one_line_on_stderr_and_still_denies(env: dict[str, str], tmp_path: Path) -> None:
@@ -213,7 +216,7 @@ def test_spool_failure_is_one_line_on_stderr_and_still_denies(env: dict[str, str
     code, out, err = run(env, blocked / "store", "guard", syn.EVENTS["PreToolUse"])
     assert (code, out) == (0, hookclient.STATIC_DENY)
     assert err.count("\n") == 1
-    assert "not spooled" in err
+    assert "not recorded" in err
 
 
 # ---------------------------------------------------------------- record mode
@@ -317,7 +320,7 @@ def test_a_frame_over_the_socket_cap_is_denied_and_not_spooled(
     assert len(json.dumps(near_cap)) < hookclient.MAX_STDIN
     code, out, _ = run(env, store, "guard", near_cap)
     assert (code, out) == (0, hookclient.STATIC_DENY)
-    assert daemon.frames == []
+    assert daemon.inputs == []
     assert spooled(store) == []
 
 
@@ -333,4 +336,4 @@ def test_an_unusable_runtime_directory_denies_and_spools(env: dict[str, str], st
 def test_the_spool_bound_option_is_honored(env: dict[str, str], store: Path) -> None:
     code, out, err = run(env, store, "record", syn.EVENTS["PostToolUse"], "--spool-max-bytes", "10")
     assert (code, out) == (0, "")
-    assert "not spooled" in err
+    assert "not recorded" in err
