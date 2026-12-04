@@ -33,6 +33,9 @@ jobs:
           code=$?
           cat drift-report.md
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -eq 0 ] && grep -q "no local capture" drift-report.md; then
+            echo "::warning title=Harness drift not checked::No captured corpus is committed under tests/fixtures/harness, so payload shapes were not compared. Capture one with scripts/capture_harness.py."
+          fi
           if [ "$code" -gt 1 ]; then exit "$code"; fi
       - name: Open an issue on drift
         if: steps.drift.outputs.code == '1'
@@ -42,8 +45,12 @@ jobs:
         run: |
           title="Claude Code payload shape drift"
           open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length')
-          if [ "$open" = "0" ]; then
-            gh issue create --title "$title" --body-file drift-report.md
-          else
+          # A closed issue with the same report means the owner has seen this drift: do not reopen it weekly.
+          last=$(gh issue list --state closed --search "\"$title\" in:title" --limit 1 --json body --jq '.[0].body // ""')
+          if [ "$open" != "0" ]; then
             echo "an issue for this drift is already open"
+          elif [ "$last" = "$(cat drift-report.md)" ]; then
+            echo "::notice title=Harness drift::the same drift was reported in an issue that is now closed; not opening another"
+          else
+            gh issue create --title "$title" --body-file drift-report.md
           fi

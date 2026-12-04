@@ -33,6 +33,7 @@ __all__ = [
     "plan_claude_code",
     "plan_hooks",
     "record_installed",
+    "record_uninstalled",
     "settings_path",
     "wrote_hooks",
 ]
@@ -183,6 +184,32 @@ def record_installed(project_dir: Path, *, env: Mapping[str, str], home: Path, m
     guard = TimeGuard(SystemClock(), store / HIGH_WATER_FILE)
     with open_ledger(store, config, guard=guard) as ledger:
         emit_state_change(ledger, "recorder-installed", HarnessName.CLAUDE_CODE.value, None, mode)
+
+
+def removed_hooks(project_dir: Path, paths: Iterable[Path]) -> bool:
+    """True when ``paths`` holds the project-scope Claude Code settings file (an uninstall restores it)."""
+    target = settings_path(project_dir)
+    return any(p == target for p in paths)
+
+
+def record_uninstalled(project_dir: Path, *, env: Mapping[str, str], home: Path) -> None:
+    """Write ``recorder-uninstalled`` for ``claude_code`` (mirrors :func:`record_installed`, M2-CR-CC-11).
+
+    Called by ``uninstall`` after the files are restored. The store and its ledger stay behind.
+    """
+    from agentgovern.clock import SystemClock, TimeGuard  # noqa: PLC0415
+    from agentgovern.config import load_default  # noqa: PLC0415
+    from agentgovern.context import HarnessName  # noqa: PLC0415
+    from agentgovern.doctor import HIGH_WATER_FILE  # noqa: PLC0415
+    from agentgovern.record.ledger.state import emit_state_change  # noqa: PLC0415
+    from agentgovern.record.ledger.writer import open_ledger  # noqa: PLC0415
+
+    store = project_dir / STORE_NAME
+    config = load_default(cwd=project_dir, home=home, env=env, flags={}).config
+    guard = TimeGuard(SystemClock(), store / HIGH_WATER_FILE)
+    with open_ledger(store, config, guard=guard) as ledger:
+        harness = HarnessName.CLAUDE_CODE.value
+        emit_state_change(ledger, "recorder-uninstalled", harness, "installed", "absent")
 
 
 def entries(settings: Mapping[str, Any]) -> list[dict[str, Any]]:

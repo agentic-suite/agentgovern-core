@@ -261,10 +261,12 @@ Every failure the client or daemon sees writes exactly one `hook-error` record, 
 
 A planner in `install.HARNESS_PLANNERS` writes the hook entries through the M0 plan, consent, backup and uninstall path:
 
-- **Where (Q21):** `.claude/settings.local.json` by default (not committed); `--scope user` writes `~/.claude/settings.json`.
+- **Where (Q21):** `.claude/settings.local.json` (not committed). `--scope user` (`~/.claude/settings.json`) is deferred to 0.1.1: the install manifest keys files by project-relative path, so writing under `~/.claude` needs a manifest redesign, and PRD 19 has no `--scope` option. The code's `scope` parameter is not wired to `init` (decided 2026-12-04, M2-CR-CC-9).
+- **When:** `init` plans Claude Code settings only when the project has a `.claude/` directory or a `CLAUDE.md` file. A project with neither gets the store and config only, and no `recorder-installed` record (decided 2026-12-04, M2-CR-CC-8).
 - **Record mode:** one entry per §6.1 event, `async: true` (PRD 19 `--sync-hooks` turns this off for debugging; Q4).
 - **`init --enforce`:** `PreToolUse` gets the guard command with `onFailure: "block"` and `timeout: 5`, and `[capture] enforce = true` is set.
-- `init` records `recorder-installed` (M1 carry-over). `uninstall` restores the file byte for byte (M0).
+- `init` records `recorder-installed` (M1 carry-over). `uninstall` restores the file byte for byte (M0) and, when it restored the Claude Code settings file, records `recorder-uninstalled` (`old: installed`, `new: absent`; decided 2026-12-04, M2-CR-CC-11). The store and ledger stay.
+- **Ledger failure in `init` (M2-CR-CC-12):** if the `recorder-installed` append fails after the files are written, `init` exits non-zero with the install applied and no record. This is kept on purpose: recording is audit-critical, so a missing record must be loud, and `uninstall` undoes the install.
 
 ## 10. Sessions, runs and subagents (2.9, IN-9a, IN-15, IN-16)
 
@@ -480,11 +482,11 @@ tests/fixtures/harness/<harness>/<harness-version>/
   - paths → `/home/user/project/…`;
   - ids → fixed fakes that keep their shape;
   - content → fixed placeholders;
-  - then gitleaks and the canary scan.
+  - then gitleaks and the canary scan. Without `gitleaks` installed, `scrub` fails closed; `--no-gitleaks` runs the canary scan only and prints a warning (M2-CR-CONF-13).
 
   Nothing unscrubbed is committed.
 - **Minimums (Q24):** Claude Code 40 cases, covering every §6.1 event and every built-in tool name. LangGraph 20 cases (allow, deny, ask, resume, parallel, subgraph, crash points).
-- **Drift:** a scheduled job compares live payload shapes (keys and types only) with the corpus, and opens a GitHub issue on any difference.
+- **Drift:** a scheduled job compares live payload shapes (keys and types only) with the corpus, and opens a GitHub issue on any difference. With no captured corpus committed it emits a `::warning::` that drift was not checked, and it does not open another issue for a report identical to the last closed one (M2-CR-CONF-14).
 
 ## 20. Compatibility table (2.19, IN-80, IN-81)
 
@@ -543,6 +545,8 @@ Existing codes reused: `engine_unavailable`, `policy_unavailable`, `unknown_acti
 | `hooks.claude_code.drift` | — | the last 100 frames carried fields the adapter does not know |
 | `adapters.langgraph.version` | — | the installed version is outside the range (degraded). LangGraph not installed is `ok` |
 
+`unknown` is shown as status `warn` with an `unknown:` prefix in the message (M2-CR-CC-10). `doctor` has no separate unknown status because the status enum has no such value; adding one is a schema and exit-code change, to be decided with the enum.
+
 ## 24. Open questions [DECIDE]
 
 | # | Question | Recommendation |
@@ -583,6 +587,11 @@ Open owner decisions from the 2.CR review. The code and the design differ, and t
 - open (2.CR M2-CR-PIPE-10): code makes a record-mode hook wait for the daemon's ack, and spools the frame if the daemon refuses; design says record mode returns as soon as the frame is written (§9.1).
 - open (2.CR M2-CR-PIPE-10): code does not use `spool_failed` as a `hook-error` reason; design lists it as one (§9.2, §21).
 - open (2.CR M2-CR-PIPE-11): code runs limits on the raw body before redaction (§7.2 steps 4 and 5); §5 says limits apply before redaction is stored. The owner says which order is meant.
+- decided 2026-12-04 (2.CR M2-CR-CC-8): `init` plans Claude Code settings only when `.claude/` or `CLAUDE.md` exists (§9.3).
+- decided 2026-12-04 (2.CR M2-CR-CC-9): `--scope user` is deferred to 0.1.1 (§9.3).
+- decided 2026-12-04 (2.CR M2-CR-CC-10, M2-CR-CC-12): `doctor` keeps `warn` with an `unknown:` prefix (§23); `init` keeps the non-zero exit when the ledger append fails (§9.3).
+- decided 2026-12-04 (2.CR M2-CR-CC-11): `uninstall` records `recorder-uninstalled` (§9.3).
+- decided 2026-12-04 (2.CR M2-CR-CONF-12): one gap format, `<stage>:not-built`, in every adapter manifest.
 
 ## 25. Security and privacy
 

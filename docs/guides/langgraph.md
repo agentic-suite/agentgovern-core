@@ -110,6 +110,6 @@ The adapter declares `guard:tool_call` and `record:tool_call`. It declares these
 |---|---|
 | `surface:tools_called_outside_toolnode` | a tool called by your own code, not through a governed node, is not seen |
 | `approve:not-built` | approvals arrive in M6 |
-| `credential:ships_in_0.1.1`, `stop:ships_in_0.1.1` | these stages ship in 0.1.1 |
+| `credential:not-built`, `stop:not-built` | these stages are not built in 0.1.0; they ship in 0.1.1 |
 
 The [compatibility table](../reference/compatibility.md) shows the evidence for each stage. A cell is `live-verified` only when a run record from a green CI run is committed. How those records are made and committed is in [live-records.md](live-records.md). The adapter contract and the conformance runner are in [adapter-contract.md](../reference/adapter-contract.md).
