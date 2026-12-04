@@ -12,6 +12,9 @@ from typing import TYPE_CHECKING, Any
 from agentgovern._version import __version__
 
 if TYPE_CHECKING:
+    from agentgovern.builders import action_from_tool_call as action_from_tool_call
+    from agentgovern.builders import context as context
+    from agentgovern.builders import context_from_config as context_from_config
     from agentgovern.tool import govern_tools as govern_tools
     from agentgovern.tool import tool as tool
 
@@ -21,6 +24,9 @@ __all__ = ["__version__"]
 _LAZY: dict[str, str] = {
     "tool": "agentgovern.tool",
     "govern_tools": "agentgovern.tool",
+    "action_from_tool_call": "agentgovern.builders",
+    "context_from_config": "agentgovern.builders",
+    "context": "agentgovern.builders",  # the module agentgovern.context is callable and forwards here
 }
 
 
