@@ -1,6 +1,6 @@
 # WBS 0.1.0 — Part 4: Approve (0.1.0-M6–0.1.0-M7)
 
-**BLUF:** **0.1.0-M6** builds the approval stage: the request contract and its intake paths, the durable store and one state machine, binding to the exact action, timeout = deny, the four-block card with untrusted-content rendering, the claim + principal answer pipeline, the terminal channel and `pending` list, escalation and flood control, and Claude Code approvals live. **0.1.0-M7** proves it: the single-principal shape and the scenario catalogue.
+**BLUF:** **0.1.0-M6** builds the approval stage: the request contract and its intake paths, the durable store and one state machine, binding to the exact action, timeout = deny, the four-block card with untrusted-content rendering, the claim + principal answer pipeline, the terminal channel and `pending` list, escalation and flood control, and Claude Code approvals fixture-verified (not run live in 0.1.0, design Q24). **0.1.0-M7** proves it: the single-principal shape and the scenario catalogue.
 
 > **Standard exit criteria + closure apply to every milestone** — see the [index](wbs-v0.1.0-index.md): **`.D0`** first, then implement one ticket at a time (test first), then **`.T` · `.C` ≥ 95% · `.L` · `.CR` · `.D` · `.CI` (push to `feat-v0.1.0`) · `.W`**.
 
@@ -37,7 +37,7 @@
 | 6.21 | Escalation ladder | Tiers with delays and channels; escalation changes who, never outcome or deadline; revokes earlier claims; last tier sees exact time left | `approve/escalation` | 3 a.m. fixture reaches on-call or denies (J4) | #336 | J4 | AP-42 |
 | 6.22 | Flood control | Per-agent, per-session, per-environment buckets (burst 20, 10/min, 30 s window), duplicate coalescing, one flood event, one digest; pre-flood requests stay answerable | `approve/flood` | 200 asks in 30 s → 20 answerable, 180 denied, 1 event, 1 digest (J5) | #337 | J5 | AP-43 |
 | 6.23 | Delivery + job bus | Every delivery attempt an event; bounded retry and failover; in-process and filesystem-spool bus drivers; redelivered job against a resolved request is a no-op | `approve/bus` | bus conformance suite passes | #338 | — | AP-44, AP-95 |
-| 6.24 | Live approval leg | Claude Code live approvals in nightly CI (G18, 0.1.0 part) | CI | live rows recorded | #339 | J3 | IN-81 |
+| 6.24 | Approval verification leg | LangGraph approvals live in CI on its tested range; Claude Code approvals fixture-verified against the golden corpus, not run live (G18, 0.1.0 part; design Q24) | CI | LangGraph approve row `live-verified` with a run id; Claude Code approve row `fixture-verified` | #339 | J3 | IN-81 |
 | 6.T | Tests | Contract, intake paths, trust, idempotency, store, state fuzz, binding, scheduler, resolution, card, untrusted corpus, claims, answer pipeline, races, anti-bypass, terminal channel, escalation, flood, bus | tests | all new paths covered | #340 | — | — |
 | 6.C | Coverage gate | Coverage ≥ 95% on 0.1.0-M6 modules | report | ≥ 95% | #341 | — | — |
 | 6.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #342 | — | — |
@@ -51,7 +51,7 @@
 - [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
 - [ ] No approval releases a different action; poisoned requests cause zero approvals (G6)
 - [ ] No path from expiry to allow (G7); floods become one event and one digest
-- [ ] The terminal answers only through the claim + principal pipeline; Claude Code approvals live-verified
+- [ ] The terminal answers only through the claim + principal pipeline; LangGraph approvals live-verified, Claude Code approvals fixture-verified (design Q24)
 
 **Docs (6.D, planned):** `docs/design/approve.md` · `docs/reference/approval-contract.md` · `docs/reference/approval-states.md` · `docs/reference/channels.md` · `docs/reference/escalation-and-flood.md`
 
