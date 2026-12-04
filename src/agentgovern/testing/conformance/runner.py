@@ -23,6 +23,7 @@ objects, so its caller passes ``decode`` (bytes of a corpus input to the object 
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -322,7 +323,9 @@ class _Runner:
     # ---- check 4 ------------------------------------------------------------------------------
 
     def one_record_per_frame(self, frames: list[tuple[Case, ToolCall | Lifecycle]]) -> None:
-        store = self.work_dir / "store"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        # a fresh store: a rerun in the same work dir must not see the earlier run's frames
+        store = Path(tempfile.mkdtemp(prefix="store-", dir=self.work_dir))
         ensure_store(store)
         guard = TimeGuard(FakeClock())  # frozen: a replay pair must not straddle a time bucket
         ledger = Ledger.open(

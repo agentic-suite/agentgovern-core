@@ -451,5 +451,12 @@ def test_committed_results_match_a_fresh_run(tmp_path: Path) -> None:
     assert set(fresh) == registered, "a registered adapter has no corpus in PASSING"
 
 
+def test_running_twice_in_one_work_dir_gives_the_same_report(tmp_path: Path) -> None:
+    first = run(GoodAdapter(), CORPUS, tmp_path)
+    second = run(GoodAdapter(), CORPUS, tmp_path)
+    assert first.passed, first.render()
+    assert second.passed, second.render()
+
+
 def test_registry_validation_is_public() -> None:
     assert validate_adapter("sample_good", GoodAdapter()).manifest.name == "sample_good"
