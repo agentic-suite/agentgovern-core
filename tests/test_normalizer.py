@@ -384,3 +384,20 @@ def test_riskiest() -> None:
     assert riskiest([("fs", "delete"), ("unknown", "unknown")]) == ("unknown", "unknown")
     with pytest.raises(ValueError, match="at least one"):
         riskiest([])
+
+
+# ---- 2.CR review (M2-CR-NORM-*, #252) -----------------------------------------------------------
+
+
+@pytest.mark.req("IN-2")
+def test_exit_worktree_can_delete_so_it_is_not_a_write() -> None:
+    from agentgovern.intake.claude_code.adapter import tool_table  # noqa: PLC0415
+
+    assert tool_table()["ExitWorktree"] == "fs.delete"
+
+
+@pytest.mark.req("IN-3")
+def test_a_shell_tool_with_an_expanded_flag_is_unknown_not_a_known_pair() -> None:
+    a = normalize(raw("Bash", {"command": "git push $FLAGS origin main"}))
+    assert pair(a) == "unknown.unknown"
+    assert a.resource.attributes["reason"] == "dispatcher_refused"
