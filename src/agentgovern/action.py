@@ -260,7 +260,7 @@ class Action(Model):
             from agentgovern.record.ledger.dedup import keyed_digest  # noqa: PLC0415 - keep import light
 
             args_digest = keyed_digest(key, exact)
-        redacted = DEFAULT.value(exact).value
+        redacted = DEFAULT.value(exact, "$.arguments").value
         return cls(
             id=id,
             principal=principal,

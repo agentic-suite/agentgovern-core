@@ -255,6 +255,23 @@ def test_when_even_the_spool_fails_it_is_one_line_on_stderr_and_still_a_deny(
     assert "hook error not recorded (daemon_unreachable; spool_failed)" in err
 
 
+def test_when_the_spool_fails_the_error_still_goes_to_a_daemon_that_is_up(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    daemon = Daemon(env)
+    daemon.reply = lambda f: (
+        {"v": 1, "id": f["id"], "ok": True, "payload": {"ack": True}}
+        if "hook_error" in f["payload"]
+        else svc.error_reply(f["id"], "engine_unavailable", "busy")
+    )
+    try:
+        code, out, err = call(env, tmp_path / "missing" / "store", "guard", tool_input())
+        assert (code, out, err) == (0, hookclient.STATIC_DENY, "")
+        assert [e["reason"] for e in daemon.errors] == ["intake_adapter_failed"]
+    finally:
+        daemon.close()
+
+
 def test_record_mode_is_silent_even_when_nothing_can_be_recorded(env: dict[str, str], tmp_path: Path) -> None:
     code, out, err = call(env, tmp_path / "missing" / "store", "record", tool_input())
     assert (code, out) == (0, "")

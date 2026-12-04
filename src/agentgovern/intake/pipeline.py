@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from agentgovern.action import Action, keyed_args_digest
 from agentgovern.canonical import decimalize, sorted_json
@@ -140,6 +140,11 @@ class _FrameError(Exception):
     """The frame cannot be taken (malformed)."""
 
 
+def _valid_ms(value: object) -> TypeGuard[int]:
+    """A frame time: an int of milliseconds that fits a spool file name (13 digits)."""
+    return type(value) is int and 0 <= value < 10**13
+
+
 def _iso(ms: int) -> str:
     return ts_text(datetime.fromtimestamp(ms / 1000, tz=UTC))
 
@@ -231,7 +236,7 @@ class Pipeline:
         name, mode, observed, raw = (payload.get(k) for k in ("adapter", "mode", "observed_at", "raw"))
         if not isinstance(name, str) or mode not in _MODES or not isinstance(raw, dict):
             raise _FrameError("the frame payload needs adapter, mode and raw")
-        if type(observed) is not int or observed < 0:
+        if not _valid_ms(observed):
             raise _FrameError("observed_at must be an integer in milliseconds")
         given = payload.get("hook_answer")
         answer = given if isinstance(given, Mapping) else None
@@ -582,7 +587,8 @@ class Pipeline:
         err = payload["hook_error"]
         text = [err.get(k) for k in ("reason", "harness", "stage")]
         mode, event, detail = err.get("mode"), err.get("event"), err.get("detail")
-        if not all(isinstance(t, str) and t for t in text) or mode not in _MODES:
+        observed = payload.get("observed_at")
+        if not all(isinstance(t, str) and t for t in text) or mode not in _MODES or not _valid_ms(observed):
             return self._reject(payload, "socket_protocol_error", "the hook-error frame is malformed")
         body: dict[str, Any] = {
             "reason": text[0],
@@ -591,10 +597,15 @@ class Pipeline:
             "mode": mode,
             "stage": text[2],
             "detail": self._redactor.text(detail).value if isinstance(detail, str) else None,
-            "observed_at": payload.get("observed_at"),
+            "observed_at": observed,
         }
         if recovered:
             body["recovered"] = True
+        limited = apply_limits(body, self._limits)  # the client's text is untrusted and unbounded (R-5)
+        body = limited.value
+        if limited.truncated:
+            body["truncated"] = [t.model_dump(mode="json") for t in limited.truncated]
+        body = self._redactor.value(body).value
         try:
             seq = self._ledger.append(T_HOOK_ERROR, body).seq
         except Exception:  # the ledger refused or failed: the frame is not recorded

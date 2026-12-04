@@ -249,7 +249,7 @@ class Redactor:
                     v,
                     f"{path}.{k}",
                     receipts,
-                    masked=masked or (bool(_SECRET_KEY.search(str(k))) and not _is_authorization(k, v)),
+                    masked=masked or (bool(_SECRET_KEY.search(str(k))) and not _is_authorization(path, k, v)),
                 )
                 for k, v in obj.items()
             }
@@ -266,19 +266,32 @@ class Redactor:
 
 
 _AUTHORIZATION_KEYS = frozenset({"source", "taxonomy", "by", "request_id", "grant_id"})
+_AUTHORIZATION_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 
-def _is_authorization(key: object, value: object) -> bool:
+def _is_authorization(parent: str, key: object, value: object) -> bool:
     """True for the record's own ``authorization: {source, taxonomy, ...}`` object (RE-33).
 
-    ``authorization`` is a credential word, so a bare value under it is masked. The taxonomy object holds
-    no secret, so it is kept as long as it has exactly that shape; its strings are still redacted.
+    ``authorization`` is a credential word, so a bare value under it is masked, and so is an object
+    anywhere but at the top of the record (a tool argument or an HTTP header dict is not the record's
+    taxonomy). At the top the object is kept only when every field has the taxonomy's own shape: a
+    known ``source``, an integer ``taxonomy``, a ``by`` from the closed set and identifier-shaped ids.
+    Its strings are still redacted.
     """
-    if key != "authorization" or not isinstance(value, Mapping) or not set(value) <= _AUTHORIZATION_KEYS:
+    if parent != "$" or key != "authorization" or not isinstance(value, Mapping):
         return False
-    from agentgovern.record.events.authz import SOURCES  # noqa: PLC0415 - the one taxonomy, loaded on use
+    if not set(value) <= _AUTHORIZATION_KEYS:
+        return False
+    from agentgovern.record.events.authz import DENIED_BY, SOURCES  # noqa: PLC0415 - the one taxonomy
 
-    return value.get("source") in SOURCES
+    taxonomy = value.get("taxonomy")
+    ids = (value.get("request_id"), value.get("grant_id"))
+    return (
+        value.get("source") in SOURCES
+        and (taxonomy is None or (type(taxonomy) is int))
+        and (value.get("by") is None or value.get("by") in DENIED_BY)
+        and all(i is None or (isinstance(i, str) and _AUTHORIZATION_ID.fullmatch(i) is not None) for i in ids)
+    )
 
 
 DEFAULT = Redactor(DEFAULT_RULES)
