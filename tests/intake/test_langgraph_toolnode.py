@@ -68,7 +68,7 @@ def test_replacing_toolnode_with_governedtoolnode_is_the_only_change() -> None:
     finally:
         lg.set_default_guard(None)
     assert counter.calls == 2  # the decider (injected) allowed both
-    assert rec.started_calls == ["c1", "c2"]
+    assert sorted(rec.started_calls) == ["c1", "c2"]  # parallel calls: start order is not fixed
     assert [m.content for m in tool_messages(after)] == [m.content for m in tool_messages(before)]
 
 
