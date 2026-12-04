@@ -155,6 +155,43 @@ def test_generate_reads_records_and_conformance(tmp_path: Path) -> None:
     assert stages["record"]["label"] == "fixture-verified"
 
 
+def _write_records(root: Path, files: dict[str, dict[str, object]]) -> None:
+    live = root / "tests" / "results" / "live"
+    live.mkdir(parents=True)
+    for name, record in files.items():
+        (live / name).write_text(json.dumps(record))
+
+
+def test_the_newest_run_record_per_stage_wins_whatever_the_file_name(tmp_path: Path) -> None:
+    _write_records(
+        tmp_path,
+        {
+            "z-old.json": {**_record(), "date": "2026-01-01", "ci_run_id": "1"},
+            "a-new.json": {**_record(), "date": "2026-02-01", "ci_run_id": "2"},
+        },
+    )
+    rows = build_table([_graph()], {}, compat.load_run_records(tmp_path))
+    cell = next(c for c in rows[0].cells if c.stage == "guard")
+    assert "run 2," in cell.evidence
+
+
+def test_run_records_on_the_same_date_are_ordered_by_file_name(tmp_path: Path) -> None:
+    _write_records(
+        tmp_path,
+        {
+            "b.json": {**_record(), "ci_run_id": "2"},
+            "a.json": {**_record(), "ci_run_id": "1"},
+        },
+    )
+    assert [r["ci_run_id"] for r in compat.load_run_records(tmp_path)] == ["1", "2"]
+
+
+def test_run_record_date_must_be_a_calendar_date(tmp_path: Path) -> None:
+    _write_records(tmp_path, {"a.json": {**_record(), "date": "12/04/2026"}})
+    with pytest.raises(AgentgovernError):
+        compat.load_run_records(tmp_path)
+
+
 @pytest.mark.parametrize(
     "content",
     ["not json", "[]", json.dumps({"adapter": "graph"}), json.dumps({**_record(), "stages": ["x"]})],

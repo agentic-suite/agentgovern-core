@@ -16,6 +16,7 @@ not run live in 0.1.0, so a live run record for it is rejected rather than trust
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +50,8 @@ CONFORMANCE_DIR = Path("tests") / "results" / "conformance"
 
 #: Harnesses that must not carry live evidence in 0.1.0 (owner decision, design Q24).
 NO_LIVE: frozenset[str] = frozenset({HarnessName.CLAUDE_CODE.value})
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ManifestSource = Callable[[], Iterable[AdapterManifest]]
 
@@ -97,17 +100,21 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def load_run_records(root: Path) -> list[dict[str, Any]]:
     """Run records in ``tests/results/live/``: ``adapter``, ``harness_version``, ``ci_run_id``,
-    ``date`` and ``stages`` (the stage names the run exercised)."""
-    out: list[dict[str, Any]] = []
-    for path in sorted((root / LIVE_DIR).glob("*.json")):
+    ``date`` (``YYYY-MM-DD``) and ``stages`` (the stage names the run exercised).
+
+    Oldest first: by ``date``, then by file name. :func:`build_table` lets a later record replace an
+    earlier one for the same adapter and stage, so the cell shows the newest run, and on a tie the
+    record whose file name sorts last."""
+    found: list[tuple[str, str, dict[str, Any]]] = []
+    for path in (root / LIVE_DIR).glob("*.json"):
         rec = _read_json(path)
         keys = ("adapter", "harness_version", "ci_run_id", "date", "stages")
         stages = rec.get("stages")
         ok = all(rec.get(k) for k in keys) and isinstance(stages, list) and set(stages) <= STAGES
-        if not ok:
+        if not ok or not (isinstance(rec["date"], str) and _DATE.match(rec["date"])):
             raise _bad(f"{path} is not a valid run record")
-        out.append(rec)
-    return out
+        found.append((rec["date"], path.name, rec))
+    return [rec for _, _, rec in sorted(found, key=lambda f: f[:2])]
 
 
 def load_conformance(root: Path) -> dict[str, bool]:
@@ -146,7 +153,10 @@ def build_table(
     conformance: Mapping[str, bool],
     run_records: Iterable[dict[str, Any]],
 ) -> list[Row]:
-    """The rows, sorted by adapter name. A cell with no evidence source has ``label=None``."""
+    """The rows, sorted by adapter name. A cell with no evidence source has ``label=None``.
+
+    ``run_records`` are taken in the order given (oldest first, as :func:`load_run_records` returns
+    them): a later record replaces an earlier one for the same adapter and stage."""
     by_name = {m.name: m for m in manifests}
     live: dict[tuple[str, str], dict[str, Any]] = {}
     for rec in run_records:
