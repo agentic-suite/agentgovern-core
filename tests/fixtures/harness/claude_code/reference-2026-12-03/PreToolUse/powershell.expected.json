@@ -35,15 +35,12 @@
     },
     "resource": {
       "attributes": {
-        "raw_tool": "PowerShell",
-        "segments": [
-          "shell.exec"
-        ]
+        "raw_tool": "PowerShell"
       },
       "data_class": "unknown",
       "environment": "unknown",
       "server": null,
-      "target": "get-childitem",
+      "target": "powershell",
       "tool": "powershell"
     },
     "result": null

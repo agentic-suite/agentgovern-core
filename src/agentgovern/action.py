@@ -302,6 +302,28 @@ _HTTP_VERBS = {
 }  # fmt: skip
 
 
+#: Request headers that make many servers and proxies treat a POST or GET as another method.
+_METHOD_OVERRIDE_HEADERS = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
+
+
+def fold_table(table: Mapping[str, str]) -> dict[str, str]:
+    """The harness table keyed by skeleton name. Two keys that fold to one name are an error (IN-2).
+
+    Without this check the later key would silently win and a lookup could return the wrong pair.
+    """
+    folded: dict[str, str] = {}
+    origin: dict[str, str] = {}
+    for key, value in table.items():
+        name = skeleton(key)
+        if name in folded:
+            raise ValueError(
+                f"harness table keys {origin[name]!r} and {key!r} collide after folding to {name!r}"
+            )
+        folded[name] = value
+        origin[name] = key
+    return folded
+
+
 def normalize_tool_name(name: str) -> str:
     """The form every tool-name lookup uses: NFKC, casefold, one space, confusables to ASCII (IN-2)."""
     return skeleton(name)
@@ -375,7 +397,33 @@ def _http(arguments: Mapping[str, Any], tool: str) -> _Classified:
     verb = _HTTP_VERBS.get(method.upper()) if isinstance(method, str) else None
     if verb is None:
         return _unknown(tool, "unknown_http_method")
-    return _Classified(("http", verb), tool)
+    pair = ("http", verb)
+    # A method-override header makes the server act on another method; the riskier of the two is used.
+    for override in _override_methods(arguments.get("headers")):
+        other = _HTTP_VERBS.get(override.upper())
+        if other is not None:
+            pair = riskiest([pair, ("http", other)])
+    return _Classified(pair, tool)
+
+
+def _override_methods(headers: object) -> Iterator[str]:
+    """Values of any method-override header, from a mapping, ``"Name: value"`` strings or name/value pairs."""
+    items: Iterable[Any]
+    if isinstance(headers, Mapping):
+        items = headers.items()
+    elif isinstance(headers, list | tuple):
+        items = headers
+    else:
+        return
+    for item in items:
+        if isinstance(item, str):
+            name, _, value = item.partition(":")
+        elif isinstance(item, list | tuple) and len(item) == 2:
+            name, value = item
+        else:
+            continue
+        if isinstance(name, str) and isinstance(value, str) and skeleton(name) in _METHOD_OVERRIDE_HEADERS:
+            yield value.strip()
 
 
 def _mcp(raw: RawCall, name: str) -> _Classified:

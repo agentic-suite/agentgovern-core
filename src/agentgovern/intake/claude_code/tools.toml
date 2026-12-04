@@ -10,8 +10,9 @@ schema = "agentgovern.claude-code-tools.v1"
 [tools]
 # Commands
 Bash = "@shell"
-PowerShell = "@shell"
 Monitor = "@shell"
+# PowerShell is not POSIX: it is a fixed pair, never parsed with the POSIX rules of the dispatcher.
+PowerShell = "shell.exec"
 REPL = "shell.exec"
 Workflow = "shell.exec"
 # Files
@@ -34,6 +35,9 @@ SendUserFile = "tool.external_send"
 SendFeedback = "tool.external_send"
 ShareOnboardingGuide = "tool.external_send"
 RemoteTrigger = "tool.external_send"
+# These set up a later autonomous run, so they send work out of this session.
+CronCreate = "tool.external_send"
+ScheduleWakeup = "tool.external_send"
 PushNotification = "notify.push"
 # Agent and session state it owns
 Agent = "tool.write"
@@ -48,9 +52,7 @@ TodoWrite = "tool.write"
 TaskCreate = "tool.write"
 TaskUpdate = "tool.write"
 TaskStop = "tool.write"
-CronCreate = "tool.write"
 CronDelete = "tool.write"
-ScheduleWakeup = "tool.write"
 ReportFindings = "tool.write"
 propose_skills = "tool.write"
 SuggestPluginInstall = "tool.write"

@@ -80,7 +80,7 @@ def test_homoglyph_and_case_do_not_escape_the_table() -> None:
 
 def test_shell_command_is_dispatched_and_unmapped_tool_is_unknown() -> None:
     rm = classify(syn.pre_tool("Bash", {"command": "rm -rf build"}))
-    assert (rm.action.action.domain, rm.action.action.verb) == ("fs", "delete")
+    assert (rm.action.action.domain, rm.action.action.verb) == ("shell", "exec_destructive")
     other = classify(syn.pre_tool("BrandNewTool", {}))
     assert (other.action.action.domain, other.action.action.verb) == ("unknown", "unknown")
 

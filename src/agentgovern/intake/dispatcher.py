@@ -71,6 +71,12 @@ class _Rule:
     flag_chars: frozenset[str]
     arg_prefix: tuple[str, ...]
     token_re: re.Pattern[str] | None
+    #: Every group needs one of its flags (``--long``, or ``-c`` for one letter inside a cluster).
+    require: tuple[tuple[str, ...], ...]
+    #: Any of these flags stops the rule from matching.
+    unless: tuple[str, ...]
+    min_positional: int
+    last_re: re.Pattern[str] | None
     pair: Pair
 
 
@@ -92,6 +98,10 @@ class _Rules:
     wrappers: Mapping[str, _Wrapper]
     value_flags: Mapping[str, frozenset[str]]
     rules: tuple[_Rule, ...]
+    #: ``git -c KEY=...`` keys known not to run a command; ``name.*`` is a section prefix.
+    safe_config: tuple[str, ...]
+    #: Environment names whose prefix assignment changes what a command loads or runs; ``NAME*`` is a prefix.
+    risky_assignments: tuple[str, ...]
 
 
 def _pair(text: str) -> Pair:
@@ -104,6 +114,7 @@ def _pair(text: str) -> Pair:
 
 def _rule(raw: Mapping[str, Any]) -> _Rule:
     pattern = raw.get("token_re")
+    last = raw.get("last_re")
     return _Rule(
         commands=frozenset(skeleton(c) for c in raw.get("commands", ())),
         prefix=skeleton(raw["command_prefix"]) if "command_prefix" in raw else None,
@@ -112,6 +123,10 @@ def _rule(raw: Mapping[str, Any]) -> _Rule:
         flag_chars=frozenset(raw.get("flag_chars", ())),
         arg_prefix=tuple(raw.get("arg_prefix", ())),
         token_re=re.compile(pattern) if pattern else None,
+        require=tuple(tuple(g) for g in raw.get("require", ())),
+        unless=tuple(raw.get("unless", ())),
+        min_positional=int(raw.get("min_positional", 0)),
+        last_re=re.compile(last) if last else None,
         pair=_pair(raw["pair"]),
     )
 
@@ -137,6 +152,8 @@ def load_rules() -> _Rules:
         },
         value_flags={name: frozenset(c["value_flags"]) for name, c in raw["commands"].items()},
         rules=tuple(_rule(r) for r in raw["rules"]),
+        safe_config=tuple(k.lower() for k in raw["git"]["safe_config"]),
+        risky_assignments=tuple(raw["assignments"]["risky"]),
     )
 
 
@@ -152,10 +169,67 @@ class _State:
 
 # ---- pass 1: substitutions and quoting ---------------------------------------------------------
 
+# `<<TAG`, `<<'TAG'`, `<<"TAG"`, `<<\TAG` and the `<<-` forms. A tag starts with a letter or `_`, so the
+# shift in `$((1 << 2))` is not read as a heredoc. `<<<` (a here-string) is not one.
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([A-Za-z_][A-Za-z0-9_.-]*))")
+
+
+@dataclass(frozen=True)
+class _Heredoc:
+    tag: str
+    #: A quoted tag: the body is literal text. An unquoted tag still expands ``$( )`` and backticks.
+    quoted: bool
+    #: ``<<-``: leading tabs are stripped from the terminator line.
+    strip: bool
+
+
+def _heredoc_at(text: str, i: int) -> tuple[_Heredoc, int] | None:
+    """The heredoc operator at ``i`` and the index after its tag, or ``None``."""
+    if text.startswith("<<<", i) or (i > 0 and text[i - 1] == "<"):
+        return None
+    m = _HEREDOC.match(text, i)
+    if m is None:
+        return None
+    single, double, backslash, bare = m.group(2), m.group(3), m.group(4), m.group(5)
+    tag = next(t for t in (single, double, bare) if t is not None)
+    return _Heredoc(
+        tag, single is not None or double is not None or bool(backslash), bool(m.group(1))
+    ), m.end()
+
+
+def _heredoc_body(text: str, start: int, hd: _Heredoc) -> tuple[str, int]:
+    """The body that begins at ``start`` and the index of the line break after its terminator line."""
+    i = start
+    while True:
+        nl = text.find("\n", i)
+        end = len(text) if nl < 0 else nl
+        line = text[i:end].removesuffix("\r")
+        if (line.lstrip("\t") if hd.strip else line) == hd.tag:
+            return text[start:i], end
+        if nl < 0:
+            raise _Refuse("unterminated heredoc")
+        i = nl + 1
+
+
+def _skip_line_break(text: str, i: int) -> int:
+    """Index after the line break at ``i`` (``\\r\\n`` is one)."""
+    return i + 2 if text.startswith("\r\n", i) else i + 1
+
+
+def _line_feeds_shell(line: str) -> bool:
+    """A shell word anywhere on the line that holds the heredoc: its body may be commands to run."""
+    try:
+        words = _tokens(line)
+    except _Refuse:
+        return True
+    shells = load_rules().shells
+    return any(skeleton(posixpath.basename(w.translate(_SHOW))) in shells for w in words)
+
 
 def _close_paren(text: str, start: int) -> int:
-    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes and escapes."""
+    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes, escapes and heredoc bodies."""
     depth, i, quote = 0, start, ""
+    pending: list[_Heredoc] = []
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
@@ -165,6 +239,16 @@ def _close_paren(text: str, start: int) -> int:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
+        elif c == "<" and (hd := _heredoc_at(text, i)) is not None:
+            pending.append(hd[0])
+            i = hd[1]
+            continue
+        elif c in "\r\n" and pending:
+            i = _skip_line_break(text, i)
+            for h in pending:
+                i = _heredoc_body(text, i, h)[1]
+            pending.clear()
+            continue
         elif c == "(":
             depth += 1
         elif c == ")":
@@ -193,10 +277,57 @@ def _comment_end(text: str, start: int) -> int:
     return min(ends) if ends else len(text)
 
 
-def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR0912
+def _substitution(text: str, i: int, st: _State, subst: int, shell: int) -> int | None:
+    """If ``$( )``, ``$(( ))`` or a backtick pair starts at ``i``: parse it, return the index after it."""
+    if text.startswith("$(", i):
+        end = _close_paren(text, i + 1)
+        if text.startswith("$((", i) and _close_paren(text, i + 2) == end - 1:
+            body = text[i + 3 : end - 1]
+            if "$(" in body or "`" in body:
+                raise _Refuse("command substitution inside arithmetic")
+        else:
+            _run(text[i + 2 : end], st, subst + 1, shell)
+        return end + 1
+    if text.startswith("`", i):
+        end = _backtick_end(text, i)
+        _run(text[i + 1 : end].replace("\\`", "`"), st, subst + 1, shell)
+        return end + 1
+    return None
+
+
+def _heredoc_bodies(  # noqa: PLR0913, PLR0917
+    text: str, i: int, pending: list[_Heredoc], line: str, st: _State, subst: int, shell: int
+) -> int:
+    """Skip the bodies of the heredocs opened on ``line`` (the break is at ``i``); return the index after.
+
+    A body is data for a reader such as ``cat``. A body fed to a shell is commands, so it is parsed. An
+    unquoted body still runs ``$( )`` and backticks, so those are parsed either way.
+    """
+    feeds_shell = _line_feeds_shell(line)
+    i = _skip_line_break(text, i)
+    for hd in pending:
+        body, i = _heredoc_body(text, i, hd)
+        if feeds_shell:
+            _run(body, st, subst + 1, shell)
+        elif not hd.quoted:
+            j = 0
+            while j < len(body):
+                if body[j] == "\\":
+                    j += 2
+                elif (end := _substitution(body, j, st, subst, shell)) is not None:
+                    j = end
+                else:
+                    j += 1
+    pending.clear()
+    return i
+
+
+def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
     """Replace substitutions with a placeholder (parsing their bodies) and hide quoted operators."""
     out: list[str] = []
     i, quote = 0, ""
+    pending: list[_Heredoc] = []
+    line_start = 0
     while i < len(text):
         c = text[i]
         if quote == "'":
@@ -207,21 +338,18 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR
             pair = text[i : i + 2]
             out.append(pair[0] + "".join(_LITERAL_ESCAPE.get(x, x) for x in pair[1:]))
             i += 2
-        elif c == "$" and text.startswith("$(", i):
-            end = _close_paren(text, i + 1)
-            if text.startswith("$((", i) and _close_paren(text, i + 2) == end - 1:
-                body = text[i + 3 : end - 1]
-                if "$(" in body or "`" in body:
-                    raise _Refuse("command substitution inside arithmetic")
-            else:
-                _run(text[i + 2 : end], st, subst + 1, shell)
+        elif c in "$`" and (end := _substitution(text, i, st, subst, shell)) is not None:
             out.append(_PLACEHOLDER)
-            i = end + 1
-        elif c == "`":
-            end = _backtick_end(text, i)
-            _run(text[i + 1 : end].replace("\\`", "`"), st, subst + 1, shell)
-            out.append(_PLACEHOLDER)
-            i = end + 1
+            i = end
+        elif c == "<" and not quote and (hd := _heredoc_at(text, i)) is not None:
+            pending.append(hd[0])
+            out.append(" << _ ")  # a redirect from a file named `_`; the body is read below
+            i = hd[1]
+        elif c in "\r\n" and not quote and pending:
+            line = "".join(out[line_start:])
+            out.append(" ; ")
+            i = _heredoc_bodies(text, i, pending, line, st, subst, shell)
+            line_start = len(out)
         else:
             if c in "'\"" and (not quote or c == quote):
                 quote = "" if quote else c
@@ -297,13 +425,23 @@ def _refused_wrapper_flag(wrapper: _Wrapper, flag: str) -> bool:
     return not flag.startswith("--") and any(c in wrapper.refuse_chars for c in flag[1:])
 
 
-def _peel(words: list[str], rules: _Rules) -> list[str]:
-    """Drop leading assignments, block keywords and wrappers; return the command word onward."""
+def _risky_assignment(head: str, rules: _Rules) -> bool:
+    name = head.split("=", 1)[0]
+    return any(name.startswith(r[:-1]) if r.endswith("*") else name == r for r in rules.risky_assignments)
+
+
+def _peel(words: list[str], rules: _Rules) -> tuple[list[str], bool]:
+    """Drop leading assignments, block keywords and wrappers; return the command word onward.
+
+    The flag is true when a dropped assignment sets a name that changes what the command loads or runs.
+    """
     tokens = words
+    risky = False
     while tokens:
         head = tokens[0]
         name = skeleton(posixpath.basename(head))
         if _ASSIGN.match(head) or head in rules.keywords:
+            risky = risky or (bool(_ASSIGN.match(head)) and _risky_assignment(head, rules))
             tokens = tokens[1:]
             continue
         wrapper = rules.wrappers.get(name)
@@ -319,8 +457,8 @@ def _peel(words: list[str], rules: _Rules) -> list[str]:
             i += 2 if rest[i] in wrapper.value_flags else 1
         tokens = rest[i + wrapper.positional :]
         if not tokens:
-            return [name]
-    return tokens
+            return [name], risky
+    return tokens, risky
 
 
 @dataclass(frozen=True)
@@ -358,8 +496,23 @@ def _in_scope(rule: _Rule, word: str, a: _Args) -> bool:
     return not rule.sub or bool(a.positional and skeleton(a.positional[0]) in rule.sub)
 
 
-def _matches(rule: _Rule, word: str, a: _Args) -> bool:
+def _has_flag(a: _Args, spec: str) -> bool:
+    """``--long`` (or an abbreviation), a ``-long`` word, or ``-c`` for one letter inside a short cluster."""
+    if len(spec) == 2 and not spec.startswith("--"):
+        return any(spec[1] in f[1:] for f in a.flags if not f.startswith("--"))
+    return any(_long_flag_hit(f, spec) for f in a.flags)
+
+
+def _matches(rule: _Rule, word: str, a: _Args) -> bool:  # noqa: PLR0911
     if not _in_scope(rule, word, a):
+        return False
+    if any(_has_flag(a, f) for f in rule.unless):
+        return False
+    if any(not any(_has_flag(a, f) for f in group) for group in rule.require):
+        return False
+    if len(a.positional) - (1 if rule.sub else 0) < rule.min_positional:
+        return False
+    if rule.last_re is not None and not (a.positional and rule.last_re.search(skeleton(a.positional[-1]))):
         return False
     if rule.flags and not any(_long_flag_hit(f, r) for f in a.flags for r in rule.flags):
         return False
@@ -394,6 +547,24 @@ def _shell_string(args: Sequence[str]) -> str | None:
     return None
 
 
+def _git_config_keys(args: Sequence[str], value_flags: frozenset[str]) -> Iterator[str]:
+    """Keys of ``-c KEY=VALUE`` and ``--config-env KEY=ENV`` (also ``=``) given before the subcommand."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        tok = args[i]
+        if tok in {"-c", "--config-env"}:
+            if i + 1 < len(args):
+                yield args[i + 1].split("=", 1)[0]
+        elif tok.startswith("--config-env="):
+            yield tok.removeprefix("--config-env=").split("=", 1)[0]
+        i += 2 if tok in value_flags else 1
+
+
+def _safe_config_key(key: str, rules: _Rules) -> bool:
+    k = skeleton(key)
+    return any(k.startswith(s[:-1]) if s.endswith(".*") else k == s for s in rules.safe_config)
+
+
 def _dynamic_args(args: Sequence[str]) -> bool:
     """An argument the shell will expand at run time: ``$x``, ``${x}``, ``$(..)``, a backtick, ``{a,b}``."""
     return any("$" in t or "`" in t or ("{" in t and ("," in t or ".." in t)) for t in args)
@@ -416,19 +587,24 @@ def _hidden_flag_risk(word: str, a: _Args, rules: _Rules, chosen: Pair, raw: Seq
     return any(
         (dyn_tail if r.sub else dyn_all)
         and _in_scope(r, word, a)
-        and (r.flags or r.flag_chars or r.arg_prefix or r.token_re)
+        and (r.flags or r.flag_chars or r.arg_prefix or r.token_re or r.require or r.unless)
         and r.pair != chosen
         and riskiest([chosen, r.pair]) == r.pair
         for r in rules.rules
     )
 
 
+def _unsafe_git_config(args: Sequence[str], rules: _Rules) -> bool:
+    flags = rules.value_flags.get("git", frozenset())
+    return any(not _safe_config_key(k, rules) for k in _git_config_keys(args, flags))
+
+
 def _classify(words: list[str], redirects: list[str], st: _State, subst: int, shell: int) -> None:
     rules = load_rules()
-    tokens = _peel(words, rules)
+    tokens, risky = _peel(words, rules)
     written = [("fs", "append" if r == ">>" else "write") for r in redirects]
     if not tokens:
-        for pair in written:
+        for pair in [*written, *([_SHELL_EXEC] if risky else [])]:
             st.add(pair, None)
         return
     raw_word = tokens[0]
@@ -446,11 +622,13 @@ def _classify(words: list[str], redirects: list[str], st: _State, subst: int, sh
         if shell >= _MAX_SHELL_DEPTH:
             raise _Refuse("nested sh -c")
         _run(inner, st, subst, shell + 1)
-        for pair in written:
+        for pair in [*written, *([_SHELL_EXEC] if risky else [])]:
             st.add(pair, None)
         return
     parsed = _args(args, rules.value_flags.get(word, frozenset()))
     candidates = [r.pair for r in rules.rules if _matches(r, word, parsed)] or [_SHELL_EXEC]
+    if risky or (word == "git" and _unsafe_git_config(args, rules)):
+        candidates.append(_SHELL_EXEC)
     chosen = riskiest([*candidates, *written])
     if _hidden_flag_risk(word, parsed, rules, chosen, raw_args):
         raise _Refuse(f"{word} has an argument built at run time that could hold a flag")

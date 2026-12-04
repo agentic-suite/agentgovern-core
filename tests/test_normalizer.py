@@ -219,7 +219,7 @@ def test_shell_tool_without_a_command_string_is_unknown(args: dict[str, Any]) ->
 @pytest.mark.req("IN-3")
 def test_a_bare_shell_string_input() -> None:
     a = normalize(raw("", {"command": "rm -rf /tmp/x"}, source="shell", harness_table=None))
-    assert pair(a) == "fs.delete"
+    assert pair(a) == "shell.exec_destructive"
     assert a.resource.tool == "shell"
     assert normalize(raw("", {"cmd": "git status"}, source="shell")).action.domain == "git"
     assert pair(normalize(raw("", {}, source="shell"))) == "unknown.unknown"
@@ -394,6 +394,92 @@ def test_exit_worktree_can_delete_so_it_is_not_a_write() -> None:
     from agentgovern.intake.claude_code.adapter import tool_table  # noqa: PLC0415
 
     assert tool_table()["ExitWorktree"] == "fs.delete"
+
+
+@pytest.mark.req("IN-2")
+@pytest.mark.parametrize("tool", ["CronCreate", "ScheduleWakeup", "RemoteTrigger"])
+def test_a_tool_that_schedules_a_later_run_sends_out(tool: str) -> None:
+    from agentgovern.intake.claude_code.adapter import tool_table  # noqa: PLC0415
+
+    assert tool_table()[tool] == "tool.external_send"
+
+
+@pytest.mark.req("IN-2")
+def test_powershell_is_a_fixed_pair_not_parsed_with_posix_rules() -> None:
+    from agentgovern.intake.claude_code.adapter import tool_table  # noqa: PLC0415
+
+    assert tool_table()["PowerShell"] == "shell.exec"
+    table = {"powershell": "shell.exec"}
+    a = normalize(raw("PowerShell", {"command": "Get-ChildItem 'it''s' | Out-Host"}, harness_table=table))
+    assert pair(a) == "shell.exec"
+    assert "segments" not in a.resource.attributes
+    assert a.resource.target == "powershell"
+
+
+@pytest.mark.req("IN-2")
+def test_table_keys_that_fold_to_one_name_are_rejected() -> None:
+    from agentgovern.action import fold_table  # noqa: PLC0415
+
+    with pytest.raises(ValueError, match="collide"):
+        fold_table({"bash": "@shell", "Bаsh": "fs.read"})
+    with pytest.raises(ValueError, match="collide"):
+        fold_table({"Read": "fs.read", "READ ": "fs.read"})
+    assert fold_table({"Read": "fs.read", "Write": "fs.write"}) == {"read": "fs.read", "write": "fs.write"}
+
+
+@pytest.mark.req("IN-2")
+def test_the_harness_table_load_checks_for_colliding_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentgovern.intake.claude_code import adapter  # noqa: PLC0415
+
+    assert adapter.tool_table()
+    monkeypatch.setattr(
+        adapter, "parse_toml", lambda _t: {"tools": {"Bash": "@shell", "ＢＡＳＨ": "fs.read"}}
+    )
+    adapter.tool_table.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="collide"):
+            adapter.tool_table()
+    finally:
+        monkeypatch.undo()
+        adapter.tool_table.cache_clear()
+
+
+@pytest.mark.req("IN-1")
+@pytest.mark.parametrize(
+    ("method", "headers", "expected"),
+    [
+        ("POST", {"X-HTTP-Method-Override": "DELETE"}, "http.delete"),
+        ("POST", {"x-http-method-override": "delete"}, "http.delete"),
+        ("POST", {"X-HTTP-Method": "PUT"}, "http.post"),  # PUT and POST are both med: the first stays
+        ("GET", {"X-Method-Override": "DELETE"}, "http.delete"),
+        ("GET", {"X-HTTP-Method": "POST"}, "http.post"),
+        ("POST", {"X-HTTP-Method-Override": "GET"}, "http.post"),  # lower: the call's own method stays
+        ("DELETE", {"X-HTTP-Method-Override": "GET"}, "http.delete"),
+        ("POST", {"X-Other": "DELETE"}, "http.post"),
+        ("POST", {"X-HTTP-Method-Override": "BOGUS"}, "http.post"),
+        ("POST", {"X-HTTP-Method-Override": 7}, "http.post"),
+    ],
+)
+def test_a_method_override_header_is_read_when_it_is_riskier(
+    method: str, headers: dict[str, Any], expected: str
+) -> None:
+    a = normalize(
+        raw("", {"method": method, "url": "https://x.example/a", "headers": headers}, source="http")
+    )
+    assert pair(a) == expected
+
+
+@pytest.mark.req("IN-1")
+def test_a_method_override_header_in_a_list_of_headers() -> None:
+    args = {"method": "POST", "url": "https://x.example/a"}
+    a = normalize(
+        raw("", {**args, "headers": ["Accept: */*", "X-HTTP-Method-Override: DELETE"]}, source="http")
+    )
+    assert pair(a) == "http.delete"
+    b = normalize(raw("", {**args, "headers": [["X-Method-Override", "DELETE"]]}, source="http"))
+    assert pair(b) == "http.delete"
+    c = normalize(raw("", {**args, "headers": "not headers"}, source="http"))
+    assert pair(c) == "http.post"
 
 
 @pytest.mark.req("IN-3")

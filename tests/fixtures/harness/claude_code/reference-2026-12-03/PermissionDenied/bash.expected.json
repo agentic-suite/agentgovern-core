@@ -1,8 +1,8 @@
 {
   "action": {
     "action": {
-      "domain": "fs",
-      "verb": "delete"
+      "domain": "shell",
+      "verb": "exec_destructive"
     },
     "args_digest": "sha256:2f3b94579f43fb59e8df8ecf8d8a231a288b641d262c4c425043c107e8e72b82",
     "arguments": {
@@ -39,7 +39,7 @@
         "denied_by": "classifier",
         "raw_tool": "Bash",
         "segments": [
-          "fs.delete"
+          "shell.exec_destructive"
         ]
       },
       "data_class": "unknown",
