@@ -136,8 +136,16 @@ class Result:
 
 
 HarnessPlanner = Callable[[Path, str], list[PlannedWrite]]
-#: M2 registers harness hook planners here. Empty in M0.
-HARNESS_PLANNERS: list[HarnessPlanner] = []
+
+
+def _claude_code_planner(project_dir: Path, profile: str) -> list[PlannedWrite]:
+    from agentgovern.intake.claude_code.install import plan_claude_code  # noqa: PLC0415 - avoids a cycle
+
+    return plan_claude_code(project_dir, profile)
+
+
+#: Harness hook planners (design/intake.md §9.3). Claude Code's plans nothing unless the project uses it.
+HARNESS_PLANNERS: list[HarnessPlanner] = [_claude_code_planner]
 
 # ---------------------------------------------------------------------------- helpers
 
