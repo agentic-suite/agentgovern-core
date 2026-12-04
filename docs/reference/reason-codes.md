@@ -125,6 +125,7 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="declaration_unsigned"></a>`declaration_unsigned` | 4 `FAIL_CLOSED` | A tool declaration lowers risk below its default and is not signed |
 | <a id="already_executed"></a>`already_executed` | 3 `DENIED` | The tool call already ran; it is not run again and its result is in the record |
 | <a id="outcome_unknown"></a>`outcome_unknown` | 3 `DENIED` | The tool call started but its outcome was not recorded; it is not run again |
+| <a id="tool_call_id_reused"></a>`tool_call_id_reused` | 3 `DENIED` | The tool call id was used before with other arguments; the call is not run |
 
 ## Setup
 

@@ -65,6 +65,10 @@ class Recorder(Protocol):
 
     def execution_state(self, ctx: RunContext, call_id: str) -> ExecState: ...
 
+    def recorded_args_digest(self, ctx: RunContext, call_id: str) -> str | None:
+        """The argument digest the ``started`` marker of ``call_id`` holds; ``None`` if it holds none."""
+        ...
+
     def started(self, ctx: RunContext, action: Action, request_id: str | None) -> None: ...
 
     def result(  # noqa: PLR0913 - one keyword per tool.result field
@@ -146,10 +150,16 @@ class LedgerRecorder:
                 return state
         return ExecState.NONE
 
-    def started(self, ctx: RunContext, action: Action, request_id: str | None) -> None:
-        self._record(
-            ctx, TOOL_STARTED, {"action_id": action.id, "request_id": request_id}, action.id, "started"
+    def recorded_args_digest(self, ctx: RunContext, call_id: str) -> str | None:
+        found = self._engine().call(
+            "lookup", session_id=ctx.session_id, span_id=call_id, step="started", field="args_digest"
         )
+        digest = found.get("args_digest")
+        return digest if isinstance(digest, str) else None
+
+    def started(self, ctx: RunContext, action: Action, request_id: str | None) -> None:
+        payload = {"action_id": action.id, "request_id": request_id, "args_digest": action.args_digest}
+        self._record(ctx, TOOL_STARTED, payload, action.id, "started")
 
     def result(  # noqa: PLR0913 - one keyword per tool.result field
         self,

@@ -92,7 +92,12 @@ When a graph is resumed from a checkpoint and re-enters the node for the same ca
 |---|---|---|
 | a `tool.result` | does not run the tool; returns an error `ToolMessage`. The result is in the record, but its content is not replayed | `already_executed` |
 | `tool.started` and no result | does not run the tool; returns an error `ToolMessage`. The effect may or may not have happened | `outcome_unknown` |
+| a record for this `tool_call_id`, but the arguments differ from the recorded ones | does not run the tool; returns an error `ToolMessage`. The id was used for a different call | `tool_call_id_reused` |
 | neither | decides and runs as usual | |
+
+The guard keeps the argument digest in `tool.started`. The same id with the same arguments is a re-entry (`already_executed` or `outcome_unknown`). The same id with other arguments is `tool_call_id_reused`, so a model that reuses an id cannot get a different call refused as if it had run.
+
+**The 24 h window.** These markers are dedup rows, kept for `[ledger] dedup_window_seconds` (default 86 400 s, 24 h). Inside the window a call that already ran is not run again. After it the row is gone, so a crash-resume that comes more than 24 h after the call can run the tool again, and the id can be used again. Resume a graph inside the window if the side effect must not repeat.
 
 So a crash during or after `execute` never runs a side effect twice. A re-entry is recorded as a `denied` record at the step `decision.reentry`. Your checkpointer keeps agent durability. agentgovern keeps only the truth about approvals and execution.
 

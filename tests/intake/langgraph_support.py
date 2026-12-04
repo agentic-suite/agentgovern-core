@@ -25,6 +25,7 @@ class MemoryRecorder:
         self.started_calls: list[str] = []
         self.results: list[dict[str, Any]] = []
         self.states: dict[str, ExecState] = {}
+        self.digests: dict[str, str] = {}
         self.resolutions: dict[str, Resolution] = {}
         self.failing = failing or set()
         self._lock = threading.Lock()
@@ -48,9 +49,14 @@ class MemoryRecorder:
         self._maybe("execution_state")
         return self.states.get(call_id, ExecState.NONE)
 
+    def recorded_args_digest(self, ctx: RunContext, call_id: str) -> str | None:
+        self._maybe("recorded_args_digest")
+        return self.digests.get(call_id)
+
     def started(self, ctx: RunContext, action: Action, request_id: str | None) -> None:
         self._maybe("started")
         with self._lock:
+            self.digests[action.id] = action.args_digest
             self.started_calls.append(action.id)
             self.states[action.id] = ExecState.STARTED
 
