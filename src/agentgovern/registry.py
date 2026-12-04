@@ -22,7 +22,7 @@ import re
 import shlex
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -109,6 +109,12 @@ class AgentEntry(Model):
 
 
 _SCHEMA = "CREATE TABLE IF NOT EXISTS agents (agent_id TEXT PRIMARY KEY, doc TEXT NOT NULL) WITHOUT ROWID"
+# Run records (session map, IN-9a, intake design §10). ``seq`` keeps insertion order within a session.
+_RUNS_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS runs (seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL UNIQUE, "
+    "session_id TEXT NOT NULL, open INTEGER NOT NULL, doc TEXT NOT NULL)"
+)
+_RUNS_INDEX = "CREATE INDEX IF NOT EXISTS runs_session ON runs (session_id)"
 
 
 _SIDECARS = ("-wal", "-shm")
@@ -187,6 +193,8 @@ class AgentRegistry:
             try:
                 con.execute("PRAGMA journal_mode=WAL").fetchone()  # persistent, cannot run in a tx
                 con.execute(_SCHEMA)
+                con.execute(_RUNS_SCHEMA)
+                con.execute(_RUNS_INDEX)
             finally:
                 con.close()
             _check_sidecars(self._path)
@@ -273,6 +281,31 @@ class AgentRegistry:
         with self._tx() as con:
             rows = con.execute("SELECT doc FROM agents ORDER BY agent_id").fetchall()
         return [self._decode(r[0]) for r in rows]
+
+    def save_run(self, run_id: str, session_id: str, doc: str, *, is_open: bool) -> None:
+        """Insert or update one run record (an opaque JSON document owned by ``intake.sessions``)."""
+        with self._tx() as con:
+            con.execute(
+                "INSERT INTO runs (run_id, session_id, open, doc) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET open = excluded.open, doc = excluded.doc",
+                (run_id, session_id, int(is_open), doc),
+            )
+
+    def load_run(self, run_id: str) -> str | None:
+        with self._tx() as con:
+            row = con.execute("SELECT doc FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def load_session_runs(self, session_id: str) -> Sequence[str]:
+        """Every run document of one session, oldest first."""
+        with self._tx() as con:
+            rows = con.execute("SELECT doc FROM runs WHERE session_id = ? ORDER BY seq", (session_id,))
+            return [str(r[0]) for r in rows.fetchall()]
+
+    def load_open_runs(self) -> Sequence[str]:
+        with self._tx() as con:
+            rows = con.execute("SELECT doc FROM runs WHERE open = 1 ORDER BY seq").fetchall()
+        return [str(r[0]) for r in rows]
 
     def set_class(self, agent_id: str, agent_class: str) -> AgentEntry:
         """A human sets the class; a probation agent becomes ``classified``."""
