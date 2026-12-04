@@ -41,7 +41,7 @@ from agentgovern.canonical import sorted_json
 from agentgovern.clock import SystemClock
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.claude_code.events import spec_for
-from agentgovern.intake.spool import spool_frame
+from agentgovern.intake.spool import spool_frame, unreachable_verdict
 from agentgovern.layout import resolve_store
 from agentgovern.service import socket as svc
 
@@ -204,14 +204,28 @@ def _frame(opts: _Options, raw: Mapping[str, Any], observed_at_ms: int) -> dict[
     }
 
 
-def _spool(opts: _Options, store: Path, frame: dict[str, Any], observed_at_ms: int, stderr: IO[str]) -> None:
-    """Spool the frame as it was, marked ``spooled``. A failure is one line on stderr (§9.2)."""
-    spooled = {**frame, "payload": {**frame["payload"], "spooled": True}}
+def _spool(  # noqa: PLR0913 - one call site per failure path
+    opts: _Options,
+    store: Path,
+    frame: dict[str, Any],
+    observed_at_ms: int,
+    stderr: IO[str],
+    *,
+    timed_out: bool = False,
+) -> None:
+    """Spool the frame as it was, marked ``spooled``, with the deny the hook gave (§8).
+
+    A failure to spool is one line on stderr (§9.2).
+    """
+    verdict = unreachable_verdict(opts.mode, timed_out=timed_out)
+    payload = {**frame["payload"], "spooled": True}
+    if verdict.deny:
+        payload["hook_answer"] = {"stdout": STATIC_DENY, "exit": 0, "deny_reason": verdict.deny_reason}
     try:
         spool_frame(
             store,
             observed_at_ms=observed_at_ms,
-            body=svc.encode_body(spooled),
+            body=svc.encode_body({**frame, "payload": payload}),
             max_bytes=opts.spool_max_bytes,
         )
     except AgentgovernError as exc:
@@ -239,7 +253,8 @@ def main(
 
 
 def _finish(opts: _Options, out: IO[str]) -> int:
-    if opts.mode != "record":
+    """Guard mode prints the static deny; record mode prints nothing (IN-14). Always exit 0."""
+    if unreachable_verdict(opts.mode).deny:
         out.write(STATIC_DENY)
         out.flush()
     return 0
@@ -270,7 +285,7 @@ def _run(opts: _Options, stdin: IO[bytes], out: IO[str], err: IO[str], env: Mapp
         if store is None:
             store = _store(opts, raw, env)
         if frame is not None and fail.reason not in {"frame_too_large"}:
-            _spool(opts, store, frame, observed_at_ms, err)
+            _spool(opts, store, frame, observed_at_ms, err, timed_out=fail.timed_out)
         return _finish(opts, out)
     except svc.ServiceError:  # the runtime directory is unusable: the daemon cannot be reached
         if store is not None and frame is not None:

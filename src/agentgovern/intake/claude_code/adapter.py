@@ -33,9 +33,9 @@ from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCal
 from agentgovern.canonical import digest, sorted_json
 from agentgovern.config import parse_toml
 from agentgovern.context import HarnessName, RunContext
-from agentgovern.decision import Decision, Outcome
+from agentgovern.decision import Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import reason
-from agentgovern.intake.claude_code.events import KNOWN_EVENT_GAPS, spec_for
+from agentgovern.intake.claude_code.events import KNOWN_EVENT_GAPS, enforced_by, spec_for
 from agentgovern.intake.contract import (
     AdapterManifest,
     HookAnswer,
@@ -296,6 +296,25 @@ class ClaudeCodeAdapter:
             if (message := _str(obj, "last_assistant_message")) is not None:
                 self._gated(message, attrs, "message")
         return {"harness": ADAPTER_NAME, "event": event, "attrs": attrs}
+
+    # ---------------------------------------------------------------- enforced_by (2.7, G31)
+
+    def settle(self, decision: Decision, surface: str, mode: str) -> Decision:
+        """Stamp ``enforced_by`` and ``record_phase`` on a decision before it is recorded.
+
+        ``enforced_by`` is ``hook`` only for a guardable event answered in guard mode, and ``none`` for
+        everything else. The decision itself is never changed: a record-only event is still decided and
+        recorded, it is just not shown as enforced (IN-12a, Q26).
+        """
+        spec = spec_for(surface)
+        enforced = EnforcedBy(enforced_by(surface, mode))
+        if enforced is EnforcedBy.HOOK and not self.manifest.can_guard(surface):  # table and manifest agree
+            enforced = EnforcedBy.NONE
+        phase = RecordPhase(spec.record_phase) if spec is not None and spec.record_phase else None
+        update: dict[str, Any] = {"enforced_by": enforced}
+        if phase is not None:
+            update["record_phase"] = phase
+        return decision.model_copy(update=update)
 
     # ---------------------------------------------------------------- answer
 

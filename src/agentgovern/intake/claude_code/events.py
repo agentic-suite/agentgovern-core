@@ -17,6 +17,7 @@ __all__ = [
     "KNOWN_EVENT_GAPS",
     "EventSpec",
     "FramePhase",
+    "enforced_by",
     "spec_for",
 ]
 
@@ -78,3 +79,14 @@ KNOWN_EVENT_GAPS: tuple[str, ...] = (
 def spec_for(event: object) -> EventSpec | None:
     """The spec for a hook event name, or ``None`` when the name is not one 0.1.0 handles."""
     return EVENTS.get(event) if isinstance(event, str) else None
+
+
+def enforced_by(event: object, mode: str) -> str:
+    """``enforced_by`` for a decision made on ``event`` in ``mode`` (G31, IN-12a, Q26).
+
+    ``"hook"`` only when the event is guardable AND the hook ran in guard mode: only then did the hook
+    deliver (or hold back) the answer. Every other case is ``"none"``: a record-only event, or record mode
+    (``[capture] enforce = false``). 0.1.0 has no lower layer (the proxy, credentials and stop are 0.1.1),
+    so ``none`` is the only honest value there. Returns the enum's string value, so this module stays light.
+    """
+    return "hook" if mode == "guard" and isinstance(event, str) and event in GUARDABLE else "none"

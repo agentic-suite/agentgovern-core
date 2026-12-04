@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +19,9 @@ import pytest
 
 from agentgovern.config import Capture
 from agentgovern.intake import hookclient
-from agentgovern.layout import ensure_store
 from agentgovern.service import socket as svc
 from tests.intake.claude_code import synthetic as syn
+from tests.intake.claude_code.support import Daemon, spooled
 
 pytestmark = pytest.mark.req("IN-12", "IN-14")
 
@@ -31,58 +31,6 @@ DENY_REPLY = {
     ),
     "exit": 0,
 }
-
-
-class Daemon:
-    """A fake daemon: records the frames it gets and answers with ``reply``."""
-
-    def __init__(self, env: dict[str, str]) -> None:
-        self.frames: list[dict[str, Any]] = []
-        self.reply: Callable[[dict[str, Any]], dict[str, Any]] = lambda f: {
-            "v": 1,
-            "id": f["id"],
-            "ok": True,
-            "payload": {"ack": True, "seq": 1},
-        }
-        self.delay = 0.0
-        self.server = svc.Server(svc.socket_path("daemon", env), self._handle)
-        self.server.start()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self.server.serve_forever, args=(self._stop,), daemon=True)
-        self._thread.start()
-
-    def _handle(self, raw: bytes) -> dict[str, Any]:
-        frame = json.loads(raw)
-        self.frames.append(frame)
-        if self.delay:
-            threading.Event().wait(self.delay)
-        return self.reply(frame)
-
-    def close(self) -> None:
-        self._stop.set()
-        self._thread.join()
-        self.server.close()
-
-
-@pytest.fixture
-def env() -> Iterator[dict[str, str]]:
-    d = Path(tempfile.mkdtemp(dir="/tmp", prefix="ag"))
-    yield {"XDG_RUNTIME_DIR": str(d)}
-    shutil.rmtree(d, ignore_errors=True)
-
-
-@pytest.fixture
-def daemon(env: dict[str, str]) -> Iterator[Daemon]:
-    d = Daemon(env)
-    yield d
-    d.close()
-
-
-@pytest.fixture
-def store(tmp_path: Path) -> Path:
-    path = tmp_path / ".agentgovern"
-    ensure_store(path)
-    return path
 
 
 def run(
@@ -98,11 +46,6 @@ def run(
         ["claude_code", mode, "--store", str(store), *extra], stdin=stdin, stdout=out, stderr=err, env=env
     )
     return code, out.getvalue(), err.getvalue()
-
-
-def spooled(store: Path) -> list[dict[str, Any]]:
-    d = store / "spool" / "hook"
-    return [json.loads(p.read_bytes()) for p in sorted(d.glob("*.frame"))] if d.is_dir() else []
 
 
 # ---------------------------------------------------------------- the module itself
