@@ -23,9 +23,10 @@ from pathlib import Path
 from typing import Any
 
 from agentgovern.clock import Clock, SystemClock
+from agentgovern.errors import AgentgovernError
 from agentgovern.intake.pipeline import Pipeline, Reply
-from agentgovern.intake.spool import DrainResult, Dropped, SpooledFrame, drain
-from agentgovern.service.socket import PROTOCOL_VERSION, PhaseHandler, error_reply
+from agentgovern.intake.spool import DEFAULT_MAX_BYTES, DrainResult, Dropped, SpooledFrame, drain, spool_frame
+from agentgovern.service.socket import PROTOCOL_VERSION, PhaseHandler, encode_body, error_reply
 
 __all__ = ["DEFAULT_QUEUE_SIZE", "IntakeService"]
 
@@ -46,6 +47,8 @@ class _Job:
     payload: object
     done: threading.Event = field(default_factory=threading.Event)
     reply: Reply | None = None
+    #: Monotonic ns when the connection thread queued it: how long the hook has been waiting.
+    queued_at: int = 0
 
 
 def _wire(req_id: object, reply: Reply) -> dict[str, Any]:
@@ -67,6 +70,8 @@ class IntakeService:
         wait: float = DEFAULT_WAIT,
         abandoned_after_seconds: int | None = None,
         clock: Clock | None = None,
+        spool_max_bytes: int = DEFAULT_MAX_BYTES,
+        hook_deadline_ms: int = 100,
     ) -> None:
         self._pipeline = pipeline
         self._store = store
@@ -75,7 +80,10 @@ class IntakeService:
         self._wait = wait
         self._abandoned = abandoned_after_seconds
         self._clock: Clock = clock if clock is not None else SystemClock()
+        self._spool_max = spool_max_bytes
+        self._deadline_ns = hook_deadline_ms * 1_000_000
         self.busy = 0  # frames refused because the queue was full
+        self.spool_failed = 0  # busy denies whose frame could not be spooled (no record of them)
         self.handled = 0
 
     # ------------------------------------------------------------------ connection side
@@ -87,21 +95,44 @@ class IntakeService:
     def submit(self, request: dict[str, Any]) -> dict[str, Any]:
         """Enqueue one validated request and wait for the worker's reply."""
         phase, req_id, payload = str(request["phase"]), request.get("id"), request.get("payload")
-        job = _Job(phase, payload)
+        job = _Job(phase, payload, queued_at=self._clock.monotonic_ns())
         try:
             self._queue.put_nowait(job)
         except queue.Full:
             self.busy += 1
-            return _wire(req_id, self._pipeline.deny_reply(phase, payload, _UNAVAILABLE, _BUSY))
+            reply = self._pipeline.deny_reply(phase, payload, _UNAVAILABLE, _BUSY)
+            if reply.ok:  # a deny the hook will print: leave the frame so the drain records it (§7.5)
+                self._spool_deny(request, reply)
+            return _wire(req_id, reply)
         if not job.done.wait(self._wait) or job.reply is None:
             return error_reply(req_id, _UNAVAILABLE, "The daemon did not answer in time.")
         return _wire(req_id, job.reply)
+
+    def _spool_deny(self, request: dict[str, Any], reply: Reply) -> None:
+        body = request.get("payload")
+        if not isinstance(body, dict) or type(body.get("observed_at")) is not int:
+            return
+        answer = {
+            "stdout": reply.payload.get("answer", ""),
+            "exit": reply.payload.get("exit"),
+            "deny_reason": _UNAVAILABLE,
+        }
+        spooled = {**request, "payload": {**body, "spooled": True, "hook_answer": answer}}
+        try:
+            spool_frame(
+                self._store,
+                observed_at_ms=body["observed_at"],
+                body=encode_body(spooled),
+                max_bytes=self._spool_max,
+            )
+        except AgentgovernError:
+            self.spool_failed += 1
 
     # ------------------------------------------------------------------ worker side
 
     def run(self, stop: threading.Event) -> None:
         """Serve the queue until ``stop`` is set and the queue is empty. Call from the writer's thread."""
-        self.drain_spool()
+        self._safe_drain()
         last = self._clock.monotonic_ns()
         while True:
             try:
@@ -111,7 +142,7 @@ class IntakeService:
                 if stop.is_set():
                     break
             if job is not None:
-                job.reply = self._pipeline.handle(job.phase, job.payload)
+                job.reply = self._pipeline.handle(job.phase, self._stale(job))
                 self.handled += 1
                 job.done.set()
             now = self._clock.monotonic_ns()
@@ -119,14 +150,36 @@ class IntakeService:
                 last = now
                 self.tick()
 
+    def _stale(self, job: _Job) -> object:
+        """The payload to take. A guard ``pre`` frame that waited past the hook's deadline was already denied
+        by the hook (static deny), so it is recorded as that deny; deciding now could record an allow for a
+        call that never ran."""
+        body = job.payload
+        waited = self._clock.monotonic_ns() - job.queued_at
+        if (
+            job.phase != "pre"
+            or waited <= self._deadline_ns
+            or not isinstance(body, dict)
+            or body.get("mode") != "guard"
+        ):
+            return body
+        answer = {"stdout": "", "exit": 0, "deny_reason": _UNAVAILABLE}
+        return {**body, "spooled": True, "hook_answer": answer}
+
     def tick(self) -> None:
         """The periodic work: drain the spool, end abandoned runs. Never raises."""
-        self.drain_spool()
+        self._safe_drain()
         if self._abandoned is not None:
             try:
                 self._pipeline.sweep(self._abandoned)
             except Exception:  # the sweep retries on the next tick; the intake must go on
                 return
+
+    def _safe_drain(self) -> None:
+        try:
+            self.drain_spool()
+        except Exception:  # an unreadable spool must not stop the worker; the next tick retries
+            return
 
     def drain_spool(self) -> DrainResult:
         """Replay spooled frames in order; stops at the first frame the ledger could not take."""

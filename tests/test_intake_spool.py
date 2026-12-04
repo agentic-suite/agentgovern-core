@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -308,3 +309,35 @@ def test_spool_failure_in_guard_still_denies(store: Path) -> None:
         put(store, 1, b"x" * 10, cap=1)
     assert exc.value.reason == "spool_failed"
     assert unreachable_verdict("guard").deny is True
+
+
+@pytest.mark.req("IN-14")
+def test_concurrent_drops_are_all_counted(store: Path) -> None:
+    spool_dir(store)
+
+    def hook(base: int) -> None:
+        for i in range(25):
+            with pytest.raises(AgentgovernError):
+                put(store, base + i, b"x" * 10, cap=1)  # over the bound: counted, then refused
+
+    threads = [threading.Thread(target=hook, args=(n * 100,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    dropped = read_dropped(spool_dir(store))
+    assert dropped is not None
+    assert dropped.count == 200
+
+
+@pytest.mark.req("IN-14")
+def test_a_drop_counted_while_the_gap_is_reported_is_kept(store: Path) -> None:
+    for ms in (10, 20, 30):
+        put(store, ms, b"x" * 100, cap=200)
+
+    def late(_gap: Dropped) -> None:
+        with pytest.raises(AgentgovernError):
+            put(store, 99, b"x" * 10, cap=1)  # a hook drops one more while the gap is being written
+
+    drain(store, Ledger().append, on_gap=late)
+    assert read_dropped(spool_dir(store)) == Dropped(1, 99, 99)

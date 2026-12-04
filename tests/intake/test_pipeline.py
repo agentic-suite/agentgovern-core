@@ -654,3 +654,12 @@ def test_a_spooled_guard_frame_records_the_deny_the_hook_gave(r: Rig) -> None:
     assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "daemon_timeout")
     assert body["authorization"]["by"] == "system"
     assert r.decider.calls == 0  # type: ignore[attr-defined]
+
+
+def test_an_abandoned_sampled_session_still_gets_its_sampling_summary(tmp_path: Path) -> None:
+    with rig(tmp_path / "s", config=_sampled_config()) as r:
+        pre(r, tool_raw(1), mode="record")
+        r.clock.advance(100_000)
+        assert r.pipeline.sweep(86_400) == 1
+        assert only(r, "session.ended.v1")["payload"]["reason"] == "abandoned"
+        assert only(r, "sampling-summary.v1")["payload"]["counts"] == {"decision.evaluated": 1}

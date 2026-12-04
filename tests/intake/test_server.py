@@ -251,3 +251,54 @@ def test_tick_without_a_sweep_limit_only_drains(r: Rig) -> None:
     spool(r.store, frame(tool_raw(1)), AT)
     service(r).tick()
     assert len(r.of_type("decision.evaluated.v1")) == 1
+
+
+# ---------------------------------------------------------------------------- 2.CR: every deny is on record
+
+
+def test_a_busy_guard_deny_is_spooled_and_recorded_as_a_hook_deny(r: Rig) -> None:
+    svc = service(r, queue_size=1, wait=0.2)
+    holder = threading.Thread(target=lambda: svc.submit(frame(tool_raw(1), rid="held")))
+    holder.start()
+    deadline = time.monotonic() + 5
+    while not svc._queue.full() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    reply = svc.submit(frame(tool_raw(2), rid="g"))
+    holder.join()
+    assert json.loads(reply["payload"]["answer"])["deny"] == "engine_unavailable"
+    assert len(list(spool_dir(r.store).glob("*.frame"))) == 1  # the deny left evidence
+    serve_while(svc, lambda: None)  # the worker drains the spool at start
+    denied = r.of_type("denied.v1")
+    assert len(denied) == 1
+    body = denied[0]["payload"]
+    assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "engine_unavailable")
+    assert body["recovered"] is True
+    assert body["intake"]["span_id"] == "tu-2"
+
+
+def test_a_guard_frame_that_waited_past_the_hook_deadline_is_recorded_as_the_hook_deny(r: Rig) -> None:
+    svc = service(r, hook_deadline_ms=100)
+    job_reply: list[dict[str, Any]] = []
+    t = threading.Thread(target=lambda: job_reply.append(svc.submit(frame(tool_raw(1)))))
+    t.start()
+    deadline = time.monotonic() + 5
+    while svc._queue.empty() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    r.clock.advance(1)  # the hook gave up 100 ms ago and printed its static deny
+    serve_while(svc, t.join)
+    assert r.of_type("decision.evaluated.v1") == []  # no "allow" for a call the hook denied
+    (denied,) = r.of_type("denied.v1")
+    assert denied["payload"]["enforced_by"] == "hook"
+
+
+def test_an_unreadable_spool_frame_does_not_kill_the_worker(r: Rig) -> None:
+    spool(r.store, frame(tool_raw(1)), AT)
+    (frame_file,) = spool_dir(r.store).glob("*.frame")
+    frame_file.chmod(0)
+    try:
+        svc = service(r)
+        result = svc.drain_spool()
+        assert result.stopped_at == frame_file.name
+        svc.tick()  # never raises
+    finally:
+        frame_file.chmod(0o600)

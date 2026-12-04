@@ -611,6 +611,9 @@ class Pipeline:
             self._append(
                 c, _Rec(f"{_P}session.ended.v1", "session.ended"), closed.event.model_dump(mode="json")
             )
+            summary = None if self._sampler is None else self._sampler.take_summary(c.ctx.session_id)
+            if summary is not None:
+                self._append(c, _Rec(T_SUMMARY, "sampling-summary"), summary)
             count += 1
         return count
 
