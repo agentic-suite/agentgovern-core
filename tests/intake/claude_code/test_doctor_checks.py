@@ -166,6 +166,29 @@ def test_version_states(tmp_path: Path) -> None:
     assert "adapter_degraded" in res.detail
 
 
+# --- langgraph version (design §23) -------------------------------------------------------------
+
+
+def lg(langgraph: str | None, prebuilt: str | None = "1.1.3") -> Any:
+    return lambda: {"langgraph": langgraph, "langgraph-prebuilt": prebuilt}
+
+
+def test_langgraph_version_states(tmp_path: Path) -> None:  # M2-CR-CC-5
+    check = "adapters.langgraph.version"
+    assert run(make_ctx(tmp_path, langgraph_versions=lg("1.2.24")), check).status == "ok"
+    old = run(make_ctx(tmp_path, langgraph_versions=lg("1.2.0")), check)
+    assert (old.status, "adapter_degraded" in old.detail) == ("warn", True)
+    assert run(make_ctx(tmp_path, langgraph_versions=lg("1.3.0")), check).status == "warn"
+    assert run(make_ctx(tmp_path, langgraph_versions=lg("1.2.30", "2.0.0")), check).status == "warn"
+    assert run(make_ctx(tmp_path, langgraph_versions=lg(None, None)), check).status == "ok"
+    assert run(make_ctx(tmp_path, langgraph_versions=lg("1.2.30", None)), check).status == "warn"
+
+
+def test_langgraph_degraded_never_fails_doctor(tmp_path: Path) -> None:  # M2-CR-CC-5
+    ctx = with_enforce(make_ctx(tmp_path, langgraph_versions=lg("9.9.9")))
+    assert run(ctx, "adapters.langgraph.version").status == "warn"
+
+
 # --- drift -------------------------------------------------------------------------------------
 
 

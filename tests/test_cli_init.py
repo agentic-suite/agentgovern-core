@@ -74,6 +74,48 @@ def test_init_posture_and_enforce(project: Path) -> None:
     assert "enforce = true" in config
 
 
+def ledger_text(project: Path) -> str:
+    return "".join(
+        p.read_text(errors="replace")
+        for p in sorted((project / ".agentgovern" / "ledger").rglob("*"))
+        if p.is_file()
+    )
+
+
+def test_init_records_recorder_installed_once_for_claude_code(  # M2-CR-CC-6
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(project / "home"))
+    (project / "home").mkdir()
+    (project / ".claude").mkdir()
+    assert main(["init", "--yes"]) == 0
+    text = ledger_text(project)
+    assert text.count("recorder-installed") == 1
+    assert "claude_code" in text
+    assert main(["init", "--yes"]) == 0
+    assert ledger_text(project).count("recorder-installed") == 1  # no change, no new record
+
+
+def test_init_without_a_harness_records_no_recorder_installed(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M2-CR-CC-6
+    monkeypatch.setenv("HOME", str(project / "home"))
+    (project / "home").mkdir()
+    assert main(["init", "--yes"]) == 0
+    assert "recorder-installed" not in ledger_text(project)
+
+
+def test_init_enforce_writes_the_guard_hook(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # M2-CR-CC-3
+    monkeypatch.setenv("HOME", str(project / "home"))
+    (project / "home").mkdir()
+    (project / ".claude").mkdir()
+    assert main(["init", "--yes", "--enforce"]) == 0
+    hooks = json.loads((project / ".claude" / "settings.local.json").read_text())["hooks"]
+    assert hooks["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
+
+
 def test_tty_confirmation_declined_writes_nothing(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")

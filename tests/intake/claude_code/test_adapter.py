@@ -287,3 +287,12 @@ def test_refusal_text_shape_and_no_argument_text() -> None:
     assert "retryable=false" in refusal_text(decision(Outcome.DENY, "default_deny"))
     unknown = refusal_text(decision(Outcome.DENY, "not_a_registered_code"))
     assert "The action was refused" in unknown
+
+
+@pytest.mark.parametrize("value", ["NaN", '"\\ud800"'])
+def test_payloads_normalize_cannot_take_are_unknown_not_a_crash(value: str) -> None:  # M2-CR-CC-4
+    raw = json.dumps(syn.pre_tool() | {"tool_input": {"a": 1}}).replace('{"a": 1}', '{"a": ' + value + "}")
+    inbound = ADAPTER.classify(raw.encode(), syn.ctx())
+    assert isinstance(inbound, Unknown)
+    assert inbound.reason == "tool_payload_invalid"
+    assert inbound.surface == "PreToolUse"

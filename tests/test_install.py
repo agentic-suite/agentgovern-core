@@ -512,7 +512,7 @@ def test_harness_planner_extension_point_goes_through_backup_and_uninstall(
     hook.chmod(0o640)
     before = snapshot(project)
 
-    def planner(proj: Path, _profile: str) -> list[install.PlannedWrite]:
+    def planner(proj: Path, _profile: str, _enforce: bool) -> list[install.PlannedWrite]:
         return [install.PlannedWrite(proj / "hook.json", "modify", b'{"a": 1}\n', b"{}\n", "")]
 
     monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
@@ -525,7 +525,7 @@ def test_harness_planner_extension_point_goes_through_backup_and_uninstall(
 def test_planner_writing_outside_the_project_is_refused(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def planner(proj: Path, _profile: str) -> list[install.PlannedWrite]:
+    def planner(proj: Path, _profile: str, _enforce: bool) -> list[install.PlannedWrite]:
         return [install.PlannedWrite(proj.parent / "x", "create", b"", None, "")]
 
     monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
@@ -618,7 +618,7 @@ def test_planned_path_through_a_symlinked_dir_is_refused(
     outside.mkdir()
     (project / ".hooks").symlink_to(outside)
 
-    def planner(project_dir: Path, _profile: str) -> list[install.PlannedWrite]:
+    def planner(project_dir: Path, _profile: str, _enforce: bool) -> list[install.PlannedWrite]:
         return [install.PlannedWrite(project_dir / ".hooks" / "h", "create", b"x", None, "")]
 
     monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])
@@ -703,7 +703,7 @@ def test_manifest_entry_with_missing_key_is_refused(project: Path) -> None:  # M
 def test_manifest_planner_path_is_accepted(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # M0-CR-05
-    def planner(project_dir: Path, _profile: str) -> list[install.PlannedWrite]:
+    def planner(project_dir: Path, _profile: str, _enforce: bool) -> list[install.PlannedWrite]:
         return [install.PlannedWrite(project_dir / "hook.sh", "create", b"#!/bin/sh\n", None, "")]
 
     monkeypatch.setattr(install, "HARNESS_PLANNERS", [planner])

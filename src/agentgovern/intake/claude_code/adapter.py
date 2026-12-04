@@ -168,7 +168,10 @@ class ClaudeCodeAdapter:
         if not isinstance(obj.get("session_id"), str) or not obj["session_id"]:
             return Unknown(reason="missing_field:session_id", surface=spec.name)
         if spec.name in _TOOL_EVENTS:
-            return self._tool_call(obj, ctx, spec.name)
+            try:
+                return self._tool_call(obj, ctx, spec.name)
+            except (ValueError, TypeError):  # NaN or a lone surrogate in the payload: Unknown, not a crash
+                return Unknown(reason="tool_payload_invalid", surface=spec.name)
         return self._lifecycle(obj, spec.name)
 
     def to_action(self, raw: bytes, ctx: RunContext) -> Action:

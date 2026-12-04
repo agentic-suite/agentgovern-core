@@ -235,6 +235,16 @@ def _cmd_init(args: argparse.Namespace) -> int:
     result = install.apply_init(
         plan, is_tty=_stdin_is_tty(), yes=args.yes, dry_run=args.dry_run, confirm=_confirm
     )
+    if result.applied and not result.dry_run:
+        from agentgovern.intake.claude_code import install as cc_install  # noqa: PLC0415
+
+        if cc_install.wrote_hooks(plan.project_dir, plan.writes):
+            cc_install.record_installed(
+                plan.project_dir,
+                env=dict(os.environ),
+                home=Path.home(),
+                mode="guard" if overrides.get("capture.enforce") is True else "record",
+            )
     return _declined_or_ok(result, args)
 
 

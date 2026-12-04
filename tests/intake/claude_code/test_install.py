@@ -150,3 +150,68 @@ def test_user_scope_targets_the_home_settings_file_without_reading_or_writing_it
     assert write.path == tmp_path / ".claude" / "settings.json"
     assert write.action == "create"
     assert not write.path.exists()
+
+
+def uninstall(project: Path) -> None:
+    install.apply_uninstall(
+        install.plan_uninstall(project), is_tty=False, yes=True, dry_run=False, confirm=no_confirm
+    )
+
+
+def test_uninstall_works_when_the_settings_file_was_since_broken(project: Path) -> None:  # M2-CR-CC-1
+    path = project / ".claude" / "settings.local.json"
+    original = b'{"x": 1}\n'
+    path.write_bytes(original)
+    path.chmod(0o600)
+    run_init(project)
+    path.write_bytes(b"{ broken by hand")
+    uninstall(project)
+    assert path.read_bytes() == original
+
+
+def test_uninstall_works_after_claude_code_files_were_deleted(project: Path) -> None:  # M2-CR-CC-1
+    run_init(project)
+    (project / ".claude" / "settings.local.json").unlink()
+    (project / ".claude").rmdir()
+    uninstall(project)
+    assert not (project / ".agentgovern").exists()
+
+
+def test_only_our_entry_is_dropped_from_a_group_that_also_holds_a_user_hook(
+    project: Path,
+) -> None:  # M2-CR-CC-2
+    path = project / ".claude" / "settings.local.json"
+    store = project / ".agentgovern"
+    data: dict[str, Any] = json.loads(cc.build_settings(None, store=store, enforce=False, path=path))
+    data["hooks"]["PreToolUse"][0]["hooks"].insert(0, {"type": "command", "command": "echo mine"})
+    second = json.loads(cc.build_settings(json.dumps(data).encode(), store=store, enforce=False, path=path))
+    commands = [h["command"] for g in second["hooks"]["PreToolUse"] for h in g["hooks"]]
+    assert "echo mine" in commands
+    assert sum(cc.MARKER in c for c in commands) == 1
+
+
+def test_a_project_with_only_claude_md_gets_its_claude_dir_and_uninstall_removes_it(
+    tmp_path: Path,
+) -> None:  # M2-CR-CC-7
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "CLAUDE.md").write_text("x")
+    run_init(bare)
+    assert (bare / ".claude" / "settings.local.json").is_file()
+    uninstall(bare)
+    assert not (bare / ".claude").exists()
+    assert (bare / "CLAUDE.md").read_text() == "x"
+
+
+def test_init_enforce_plans_the_guard_hook(project: Path) -> None:  # M2-CR-CC-3
+    plan = install.plan_init(project_dir=project, profile="solo", overrides={"capture.enforce": True})
+    (write,) = [w for w in plan.writes if w.path.name == "settings.local.json"]
+    guard = json.loads(write.new_bytes)["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert guard["onFailure"] == "block"
+    assert shlex.split(guard["command"])[5] == "guard"
+
+
+def test_init_without_enforce_plans_record_mode_only(project: Path) -> None:  # M2-CR-CC-3
+    plan = install.plan_init(project_dir=project, profile="solo", overrides={})
+    (write,) = [w for w in plan.writes if w.path.name == "settings.local.json"]
+    assert "onFailure" not in json.dumps(json.loads(write.new_bytes))

@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,7 +26,16 @@ from agentgovern.errors import AgentgovernError
 from agentgovern.install import STORE_NAME, PlannedWrite
 from agentgovern.intake.claude_code.events import EVENTS
 
-__all__ = ["MARKER", "build_settings", "hook_command", "plan_claude_code", "plan_hooks", "settings_path"]
+__all__ = [
+    "MARKER",
+    "build_settings",
+    "hook_command",
+    "plan_claude_code",
+    "plan_hooks",
+    "record_installed",
+    "settings_path",
+    "wrote_hooks",
+]
 
 #: Identifies an entry agentgovern wrote, so a later init replaces it instead of duplicating it.
 MARKER = "agentgovern.intake.hookclient"
@@ -71,13 +80,28 @@ def _conflict(path: Path, why: str) -> AgentgovernError:
     )
 
 
+def _is_ours_entry(entry: object) -> bool:
+    return isinstance(entry, dict) and MARKER in str(entry.get("command", ""))
+
+
 def _is_ours(group: object) -> bool:
     if not isinstance(group, dict):
         return False
     hooks = group.get("hooks")
-    return isinstance(hooks, list) and any(
-        isinstance(h, dict) and MARKER in str(h.get("command", "")) for h in hooks
-    )
+    return isinstance(hooks, list) and any(_is_ours_entry(h) for h in hooks)
+
+
+def _without_ours(groups: list[Any]) -> list[Any]:
+    """``groups`` minus agentgovern's entries. A group that also holds someone else's hook keeps it."""
+    kept: list[Any] = []
+    for group in groups:
+        if not _is_ours(group):
+            kept.append(group)
+            continue
+        others = [h for h in group["hooks"] if not _is_ours_entry(h)]
+        if others:
+            kept.append({**group, "hooks": others})
+    return kept
 
 
 def build_settings(existing: bytes | None, *, store: Path, enforce: bool, path: Path) -> bytes:
@@ -99,7 +123,7 @@ def build_settings(existing: bytes | None, *, store: Path, enforce: bool, path: 
         groups = hooks.get(name, [])
         if not isinstance(groups, list):
             raise _conflict(path, f"has a 'hooks.{name}' value that is not a list")
-        kept = [g for g in groups if not _is_ours(g)]
+        kept = _without_ours(groups)
         entry: dict[str, Any] = {"type": "command", "command": hook_command(store, "record"), "async": True}
         if enforce and name == "PreToolUse":
             entry = {
@@ -130,9 +154,35 @@ def plan_hooks(
     return [PlannedWrite(path, "create" if old is None else "modify", new, old, "")]
 
 
-def plan_claude_code(project_dir: Path, profile: str) -> list[PlannedWrite]:
-    """The planner registered in ``install.HARNESS_PLANNERS`` (record mode, project scope)."""
-    return plan_hooks(project_dir, profile)
+def plan_claude_code(project_dir: Path, profile: str, enforce: bool = False) -> list[PlannedWrite]:
+    """Record mode (guard with ``enforce``), project scope: the planner shape of ``install``."""
+    return plan_hooks(project_dir, profile, enforce=enforce)
+
+
+def wrote_hooks(project_dir: Path, writes: Iterable[PlannedWrite]) -> bool:
+    """True when ``writes`` holds the project-scope Claude Code settings file."""
+    target = settings_path(project_dir)
+    return any(w.path == target for w in writes)
+
+
+def record_installed(project_dir: Path, *, env: Mapping[str, str], home: Path, mode: str) -> None:
+    """Write ``recorder-installed`` for ``claude_code`` to the store's ledger (design §9.3, M1 carry-over).
+
+    Called by ``init`` after the files are written. Once per real change: a second ``init`` that
+    changes nothing writes nothing (the ledger's state recorder compares with what it already holds).
+    """
+    from agentgovern.clock import SystemClock, TimeGuard  # noqa: PLC0415
+    from agentgovern.config import load_default  # noqa: PLC0415
+    from agentgovern.context import HarnessName  # noqa: PLC0415
+    from agentgovern.doctor import HIGH_WATER_FILE  # noqa: PLC0415
+    from agentgovern.record.ledger.state import emit_state_change  # noqa: PLC0415
+    from agentgovern.record.ledger.writer import open_ledger  # noqa: PLC0415
+
+    store = project_dir / STORE_NAME
+    config = load_default(cwd=project_dir, home=home, env=env, flags={}).config
+    guard = TimeGuard(SystemClock(), store / HIGH_WATER_FILE)
+    with open_ledger(store, config, guard=guard) as ledger:
+        emit_state_change(ledger, "recorder-installed", HarnessName.CLAUDE_CODE.value, None, mode)
 
 
 def entries(settings: Mapping[str, Any]) -> list[dict[str, Any]]:
