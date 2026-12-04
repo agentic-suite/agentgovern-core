@@ -12,7 +12,8 @@ Usage::
     capture_harness.py script
 
 ``install`` writes only ``<project>/.claude/settings.local.json`` and refuses a project that already has
-one, the home directory or any directory above it, and a raw dir inside this repository. Raw payloads
+one, the home directory or any directory above it, a raw dir inside this repository, and a raw
+dir that exists and is not empty. Raw payloads
 are unscrubbed and stay in ``<raw-dir>``; delete it after ``scrub``. ``scrub`` writes into
 ``tests/fixtures/harness/claude_code/<harness-version>/`` only after the scrubbed output passes the
 canary scan and, when it is installed, gitleaks. Nothing unscrubbed is written to the corpus.
@@ -26,6 +27,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -67,6 +69,7 @@ CONTENT_KEYS = frozenset(
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _OTHER_HOME = re.compile(r"/(?:Users|home)/(?!user(?:/|$))[^/\s\"']+")
 _TRANSCRIPT = re.compile(r"[^\s\"']*/\.claude/projects/[^/\s\"']+/")
+_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ID_PREFIX = re.compile(r"^([A-Za-z]+_)(.+)$")
 
 
@@ -256,9 +259,11 @@ def install(project: Path, out: Path) -> Path:
     target = _settings(project)
     if target.exists():
         raise ScrubError(f"{target} already exists; use a fresh throwaway project")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise ScrubError(f"{out} exists and is not empty; give a new raw dir")
     out.mkdir(parents=True, exist_ok=True)
     out.chmod(0o700)
-    command = f"{sys.executable} -I {Path(__file__).resolve()} record --out {out}"
+    command = shlex.join([sys.executable, "-I", str(Path(__file__).resolve()), "record", "--out", str(out)])
     entry = {"hooks": [{"type": "command", "command": command}]}
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({"hooks": {name: [entry] for name in EVENTS}}, indent=2) + "\n")
@@ -280,11 +285,16 @@ def record(out: Path, stdin: bytes) -> Path:
     """The hook: keep the raw payload, write nothing to stdout. Always succeeds for the harness."""
     out.mkdir(parents=True, exist_ok=True)
     seq = len(list(out.glob("*.json"))) + 1
-    path = out / f"{seq:04d}.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(stdin)
-    return path
+    while True:  # hooks for parallel tool calls run at once: take the next free name, never overwrite
+        path = out / f"{seq:04d}.json"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            seq += 1
+            continue
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(stdin)
+        return path
 
 
 SESSION_SCRIPT = (
@@ -332,6 +342,8 @@ def main(argv: list[str]) -> int:
         if args.cmd == "uninstall":
             print("removed" if uninstall(args.project) else "nothing to remove")
             return 0
+        if not _VERSION.match(args.harness_version):
+            raise ScrubError(f"harness version {args.harness_version!r} must be a plain name, e.g. 2.1.295")
         meta = {
             "captured_at": _now(),
             "harness_version": args.harness_version,

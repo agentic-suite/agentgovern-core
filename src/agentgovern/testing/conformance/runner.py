@@ -6,7 +6,12 @@ finding does not pass.
 
 1. the manifest is valid;
 2. every case replays to its expected action, record and answer, byte for byte in canonical form;
-3. every ``known_gaps`` input is reported as an explicit gap, and no gap is left untested;
+3. every ``known_gaps`` input is reported as an explicit gap, and no gap is left untested. A gap has
+   an input only when it is ``event:<Name>``: a harness event the adapter receives and cannot
+   classify. Each such gap needs a corpus case (``inbound: unknown`` with ``gap``) whose reply names
+   it. A gap of any other kind (``approve:not-built``, ``surface:...``, ``session_end:...``) names
+   something the adapter does not provide or cannot see, so it has no input to replay; the
+   compatibility table shows it as ``not supported``;
 4. a frame replayed twice gives one record;
 5. the fault matrix fails closed (deny plus one ``hook-error``, never an allow);
 6. G31: nothing on a record-only surface claims enforcement.
@@ -18,6 +23,7 @@ objects, so its caller passes ``decode`` (bytes of a corpus input to the object 
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +35,7 @@ from agentgovern.context import RunContext
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.contract import HookAnswer, Inbound, Lifecycle, ToolCall, Unknown
-from agentgovern.intake.registry import _validate
+from agentgovern.intake.registry import validate_adapter
 from agentgovern.layout import ensure_dir, ensure_store
 from agentgovern.record.ledger.dedup import Intake
 from agentgovern.record.ledger.sink import get_sink
@@ -146,6 +152,15 @@ def _same(actual: Any, expected: Any) -> bool:  # noqa: ANN401 - JSON-like value
     return canonical_bytes(actual) == canonical_bytes(expected)
 
 
+def _unversioned(action: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``action`` without ``producer.version``: it is the package version, which changes every release
+    and says nothing about what the adapter did with the payload. The rest of ``producer`` is compared."""
+    producer = action.get("producer") if action else None
+    if action is None or not isinstance(producer, dict):
+        return action
+    return {**action, "producer": {k: v for k, v in producer.items() if k != "version"}}
+
+
 def _project(inbound: ToolCall | Lifecycle) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The ``(action, record)`` a corpus case pins."""
     if isinstance(inbound, ToolCall):
@@ -238,7 +253,7 @@ class _Runner:
 
     def compare(self, case: Case, action: dict[str, Any] | None, record: dict[str, Any]) -> None:
         want = case.expected
-        if "action" in want and not _same(action, want["action"]):
+        if "action" in want and not _same(_unversioned(action), _unversioned(want["action"])):
             self.report.add(2, case.label, "action differs from the corpus (canonical bytes)")
         if "record" in want and not _same(
             record, {k: v for k, v in want["record"].items() if k != "enforced_by"}
@@ -287,7 +302,7 @@ class _Runner:
                 self.report.add(2, case.label, f"to_action raised {type(exc).__name__}")
                 continue
             if "action" in case.expected and not _same(
-                action.model_dump(mode="json"), case.expected["action"]
+                _unversioned(action.model_dump(mode="json")), _unversioned(case.expected["action"])
             ):
                 self.report.add(2, case.label, "action differs from the corpus (canonical bytes)")
         for name, raw in fault_inputs(cases):
@@ -300,7 +315,7 @@ class _Runner:
     # ---- check 3: no gap left untested -------------------------------------------------------
 
     def untested_gaps(self, cases: list[Case]) -> None:
-        seen = {c.expected.get("gap") for c in cases}
+        seen = {c.expected.get("gap") for c in cases if c.expected["inbound"] == "unknown"}
         for gap in sorted(self.manifest.known_gaps):
             if gap.startswith("event:") and gap not in seen:
                 self.report.add(3, gap, "a known event gap has no corpus case proving it is reported")
@@ -308,7 +323,9 @@ class _Runner:
     # ---- check 4 ------------------------------------------------------------------------------
 
     def one_record_per_frame(self, frames: list[tuple[Case, ToolCall | Lifecycle]]) -> None:
-        store = self.work_dir / "store"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        # a fresh store: a rerun in the same work dir must not see the earlier run's frames
+        store = Path(tempfile.mkdtemp(prefix="store-", dir=self.work_dir))
         ensure_store(store)
         guard = TimeGuard(FakeClock())  # frozen: a replay pair must not straddle a time bucket
         ledger = Ledger.open(
@@ -385,7 +402,7 @@ def run(
     """Check ``adapter`` against the corpus in ``corpus_dir``; ``work_dir`` holds a throwaway store."""
     report = Report(adapter=str(getattr(getattr(adapter, "manifest", None), "name", None) or repr(adapter)))
     try:
-        _validate(report.adapter, adapter)  # check 1
+        validate_adapter(report.adapter, adapter)  # check 1
     except AgentgovernError as exc:
         report.add(1, "manifest", exc.message)
         return report
