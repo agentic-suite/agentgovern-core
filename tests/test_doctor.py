@@ -45,7 +45,20 @@ IDS = [
     "clock.skew",
     "python.version",
     "os.supported",
+    "hooks.claude_code.installed",
+    "hooks.claude_code.effective",
+    "hooks.claude_code.version",
+    "hooks.claude_code.drift",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _no_real_harness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI injects the live probe and managed paths; tests never touch the real ones."""
+    from agentgovern.intake.claude_code import health  # noqa: PLC0415
+
+    monkeypatch.setattr(health, "default_managed_dirs", lambda _platform: ())
+    monkeypatch.setattr(health, "probe_claude_version", lambda: None)
 
 
 def ctx_for(

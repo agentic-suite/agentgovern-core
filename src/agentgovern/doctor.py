@@ -56,6 +56,10 @@ class Check:
     fn: Callable[[DoctorContext], Outcome]
 
 
+def _no_probe() -> str | None:
+    return None
+
+
 def _free_bytes(path: Path) -> int:
     return shutil.disk_usage(path).free
 
@@ -76,6 +80,10 @@ class DoctorContext:
     python: tuple[int, int]
     platform: str
     free_bytes: Callable[[Path], int] = _free_bytes
+    #: Directories that may hold Claude Code managed settings (read-only). Empty: none are read.
+    managed_dirs: tuple[Path, ...] = ()
+    #: Harness version probe (Q22); ``None`` means "cannot be read". Inert unless the CLI injects it.
+    claude_probe: Callable[[], str | None] = _no_probe
 
 
 def build_context(  # noqa: PLR0913 - every input is an injected fact about the environment
@@ -86,6 +94,8 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
     clock: Clock | None = None,
     flag: Path | None = None,
     system: Path | None = SYSTEM_PATH,
+    managed_dirs: tuple[Path, ...] = (),
+    claude_probe: Callable[[], str | None] = _no_probe,
 ) -> DoctorContext:
     """Resolve the store, load the config (keeping the error) and the runtime directory path."""
     store = resolve_store(flag=flag, env=env, cwd=cwd, home=home)
@@ -107,6 +117,8 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
         uid=os.getuid(),
         python=(sys.version_info.major, sys.version_info.minor),
         platform=sys.platform,
+        managed_dirs=managed_dirs,
+        claude_probe=claude_probe,
     )
 
 
@@ -350,6 +362,91 @@ def _count(n: int, noun: str) -> str:
     return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
+# --- Claude Code intake checks (2.21, design/intake.md §23) ----------------------------------
+
+
+def _enforce(ctx: DoctorContext) -> bool:
+    return ctx.config is not None and ctx.config.config.capture.enforce
+
+
+def check_hooks_installed(ctx: DoctorContext) -> Outcome:
+    from agentgovern.intake.claude_code.health import inspect_install  # noqa: PLC0415
+
+    paths = (ctx.cwd / ".claude" / "settings.local.json", ctx.home / ".claude" / "settings.json")
+    report = inspect_install(paths, enforce=_enforce(ctx))
+    if not report.files:
+        return "warn", "no agentgovern hooks in the Claude Code settings files", "Run agentgovern init"
+    problems: list[str] = []
+    if report.missing_events:
+        problems.append("missing events: " + ", ".join(report.missing_events))
+    if not report.guard_ok:
+        problems.append("the PreToolUse guard hook is missing or lacks onFailure block")
+    if problems:
+        return "fail", "; ".join(problems), "Run agentgovern init again"
+    return "ok", "every hook event is installed in " + ", ".join(p.name for p in report.files), None
+
+
+def check_hooks_effective(ctx: DoctorContext) -> Outcome:
+    from agentgovern.intake.claude_code.health import managed_report  # noqa: PLC0415
+
+    report = managed_report(ctx.managed_dirs)
+    if report.blocking:
+        return (
+            "fail",
+            "blocked by managed policy: " + ", ".join(report.blocking) + "; these hooks do not run",
+            "Ask the administrator who owns the managed settings to allow agentgovern hooks",
+        )
+    if report.unreadable:
+        return (
+            "warn",
+            "unknown: a managed settings file cannot be read; confirmed only when a hook frame arrives",
+            None,
+        )
+    return (
+        "ok",
+        "no local managed policy blocks hooks; server-managed or MDM settings cannot be read here, "
+        "so this is confirmed only when a hook frame arrives",
+        None,
+    )
+
+
+def check_hooks_version(ctx: DoctorContext) -> Outcome:
+    from packaging.specifiers import SpecifierSet  # noqa: PLC0415
+    from packaging.version import InvalidVersion, Version  # noqa: PLC0415
+
+    from agentgovern.intake.claude_code.adapter import ClaudeCodeAdapter  # noqa: PLC0415
+
+    tested = ClaudeCodeAdapter.manifest.tested_versions
+    raw = ctx.claude_probe()
+    try:
+        version = Version(raw) if raw else None
+    except InvalidVersion:
+        version = None
+    if version is None:
+        return "warn", f"unknown: the Claude Code version cannot be read (tested {tested})", None
+    spec = SpecifierSet(tested)
+    if version in spec:
+        return "ok", f"Claude Code {version} is in the tested range {tested}", None
+    detail = f"Claude Code {version} is outside the tested range {tested} (adapter_degraded)"
+    below = any(s.operator in {">=", ">"} and version < Version(s.version) for s in spec)
+    if below and _enforce(ctx):
+        return "fail", detail + "; guard mode needs onFailure block", "Upgrade Claude Code"
+    return "warn", detail, "Use a Claude Code version inside the tested range"
+
+
+def check_hooks_drift(ctx: DoctorContext) -> Outcome:
+    from agentgovern.intake.claude_code.health import drift_fields  # noqa: PLC0415
+
+    examined, unknown = drift_fields(ctx.store.path / "spool" / "hook")
+    if unknown:
+        return (
+            "warn",
+            f"recent frames ({examined}) carried fields the adapter does not know: " + ", ".join(unknown[:8]),
+            "The harness may have changed its hook input; check the adapter and the compatibility table",
+        )
+    return "ok", f"no unknown fields in {examined} recent frames", None
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config.loads",
@@ -405,6 +502,30 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check("python.version", 80, "Only the tested Python versions are supported.", check_python),
     Check("os.supported", 90, "Owner-only sockets and file modes need macOS or Linux.", check_os),
+    Check(
+        "hooks.claude_code.installed",
+        100,
+        "Hooks that init did not write, or that lost an event, record nothing.",
+        check_hooks_installed,
+    ),
+    Check(
+        "hooks.claude_code.effective",
+        110,
+        "A managed policy can switch hooks off; they must never be shown as installed then.",
+        check_hooks_effective,
+    ),
+    Check(
+        "hooks.claude_code.version",
+        120,
+        "The adapter is only tested against one range of Claude Code versions.",
+        check_hooks_version,
+    ),
+    Check(
+        "hooks.claude_code.drift",
+        130,
+        "Unknown hook input fields mean the harness changed under the adapter.",
+        check_hooks_drift,
+    ),
 )
 
 
