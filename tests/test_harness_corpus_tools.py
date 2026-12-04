@@ -265,6 +265,66 @@ def test_record_keeps_the_raw_payload_owner_only_and_in_order(tmp_path: Path) ->
     assert first.stat().st_mode & 0o777 == 0o600
 
 
+def test_record_survives_two_hooks_racing_for_the_same_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parallel tool calls fire hooks at once; both read the same count, only one may win the name."""
+    out = tmp_path / "raw"
+    cap.record(out, b'{"a": 1}')
+    real_glob = cap.Path.glob
+    calls: list[int] = []
+
+    def glob(self: Path, pattern: str) -> Any:
+        calls.append(1)
+        # the first listing is from before the other hook wrote 0001.json
+        return iter([]) if len(calls) == 1 else real_glob(self, pattern)
+
+    monkeypatch.setattr(cap.Path, "glob", glob)
+    path = cap.record(out, b'{"b": 2}')
+    assert path.name == "0002.json"
+    assert (out / "0001.json").read_bytes() == b'{"a": 1}'
+
+
+def test_install_does_not_take_over_an_existing_raw_dir(tmp_path: Path) -> None:
+    project = tmp_path / "throwaway"
+    project.mkdir()
+    out = tmp_path / "existing"
+    out.mkdir()
+    out.chmod(0o755)
+    (out / "keep.txt").write_text("x")
+    with pytest.raises(cap.ScrubError, match="not empty"):
+        cap.install(project, out)
+    assert out.stat().st_mode & 0o777 == 0o755
+    assert not (project / ".claude").exists()
+
+
+def test_the_hook_command_survives_spaces_in_paths(tmp_path: Path) -> None:
+    import shlex  # noqa: PLC0415
+
+    project = tmp_path / "my project"
+    project.mkdir()
+    out = tmp_path / "raw captures"
+    settings = cap.install(project, out)
+    command = json.loads(settings.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(command)[-1] == str(out.resolve())
+    assert cap.uninstall(project) is True
+
+
+@pytest.mark.parametrize("version", ["../../escape", "a/b", "", ".hidden", "x y"])
+def test_scrub_refuses_a_harness_version_that_is_not_a_plain_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "0001.json").write_text(json.dumps(pre_tool(cwd=str(tmp_path))))
+    root = tmp_path / "corpus"
+    args = ["scrub", str(raw), "--project", str(tmp_path), "--harness-version", version]
+    assert cap.main([*args, "--corpus-root", str(root)]) == 1
+    assert "harness version" in capsys.readouterr().err
+    assert not root.exists()
+    assert not (tmp_path / "escape").exists()
+
+
 def test_main_end_to_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
