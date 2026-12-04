@@ -51,7 +51,26 @@ def _adapters(
         return given
     if factory is not None:
         return factory(config, lambda text: keyed_digest(key, text))
-    return load_adapters()
+    return configured_adapters(config, lambda text: keyed_digest(key, text))
+
+
+def configured_adapters(config: Config, digest: Callable[[str], str]) -> AdapterRegistry:
+    """The registered adapters, with Claude Code built from the store's capture settings.
+
+    The entry-point instance records metadata only and writes no digest (Q23), so the daemon replaces it
+    with one that follows ``[capture] privacy`` and ``capture_prompts`` and digests under the store key.
+    """
+    from agentgovern.intake.claude_code.adapter import ADAPTER_NAME, ClaudeCodeAdapter  # noqa: PLC0415
+
+    registered = load_adapters()
+    adapters = {name: registered.get(name) for name in registered.names()}
+    if ADAPTER_NAME in adapters:
+        adapters[ADAPTER_NAME] = ClaudeCodeAdapter(
+            privacy=config.capture.privacy,
+            capture_prompts=config.capture.capture_prompts,
+            keyed_digest=digest,
+        )
+    return AdapterRegistry(adapters)
 
 
 def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may inject
