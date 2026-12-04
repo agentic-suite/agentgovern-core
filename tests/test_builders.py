@@ -207,3 +207,14 @@ def test_import_agentgovern_is_light() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_context_is_the_same_object_on_first_and_later_access() -> None:
+    """``agentgovern.context`` is the callable module on every access, not a function on the first."""
+    code = (
+        "import agentgovern; first = agentgovern.context; "
+        "import agentgovern.context as m; second = agentgovern.context; "
+        "print(first is m, second is m, first(agent='a').harness.name.value, hasattr(first, 'RunContext'))"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "True True raw True"

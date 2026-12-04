@@ -382,3 +382,17 @@ def test_twenty_langchain_tools_governed_with_one_call() -> None:
     assert all(
         declaration_of(t).action_name() in {("tool", "write"), ("unknown", "unknown")} for t in governed
     )
+
+
+def test_naming_a_lower_risk_action_is_lowering_even_when_the_class_stays() -> None:
+    """D-84: the action pair carries the risk, so ``action="fs.read"`` on a destructive tool is a lowering."""
+    t = FakeTool("rm", metadata={"destructiveHint": True})  # tool.irreversible, critical
+    with pytest.warns(DeclarationRefused, match="declaration_unsigned"):
+        (g,) = govern_tools([t], overrides={"rm": {"action_class": "irreversible", "action": "fs.read"}})
+    d = declaration_of(g)
+    assert d.action_name() == ("tool", "irreversible")
+    assert d.refused[0]["requested_action"] == "fs.read"
+    # a named action at or above the default risk loads
+    (g2,) = govern_tools([t], overrides={"rm": {"action": "db.drop"}})
+    assert declaration_of(g2).action_name() == ("db", "drop")
+    assert declaration_of(g2).refused == ()

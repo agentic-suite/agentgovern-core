@@ -171,6 +171,9 @@ class _State:
 class _Go:
     ctx: RunContext
     action: Action
+    #: The action the ``started`` and ``result`` markers are keyed by: ``action`` itself for the first
+    #: attempt, a copy with an attempt-numbered id after the tool paused on its own ``interrupt()``.
+    marker: Action
 
 
 def _graph_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -218,6 +221,23 @@ def _bubble_up() -> type[BaseException]:
 
         return _Never
     return GraphBubbleUp
+
+
+def _attempt_id(call_id: str, attempt: int) -> str:
+    return call_id if attempt == 0 else f"{call_id}~{attempt}"
+
+
+def _attempt(rec: Recorder, ctx: RunContext, call_id: str) -> tuple[ExecState, int]:
+    """What the record says about the latest attempt at a call, and that attempt's number.
+
+    A tool that paused on its own ``interrupt()`` runs again on resume (LangGraph re-runs the node), and
+    each run is an attempt with its own ``started`` and ``result`` markers. Without that, a crash after
+    the second run's side effects would still read as "interrupted" and run the tool a third time.
+    """
+    attempt = 0
+    while (state := rec.execution_state(ctx, _attempt_id(call_id, attempt))) is ExecState.INTERRUPTED:
+        attempt += 1
+    return state, attempt
 
 
 def _summary(code: str) -> str:
@@ -289,18 +309,20 @@ class LangGraphGuard:
         return out
 
     async def awrap_tool_call(self, request: Any, execute: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401
-        begun = self._begin(request)
+        # The recorder does file and sqlite work, so it runs off the event loop. ``to_thread`` copies the
+        # context, so ``interrupt()`` still finds its graph config.
+        begun = await asyncio.to_thread(self._begin, request)
         if not isinstance(begun, _Go):
             return begun
         try:
             out = await execute(request)
         except _bubble_up():
-            self._end(begun, ok=False, interrupt=True)
+            await asyncio.to_thread(self._end, begun, ok=False, interrupt=True)
             raise
         except Exception as exc:
-            self._end(begun, ok=False, error=type(exc).__name__)
+            await asyncio.to_thread(self._end, begun, ok=False, error=type(exc).__name__)
             raise
-        self._end(begun, out=out)
+        await asyncio.to_thread(self._end, begun, out=out)
         return out
 
     # ---- internals --------------------------------------------------------------------------
@@ -346,7 +368,7 @@ class LangGraphGuard:
         if self.status.degraded:
             raise _Deny("adapter_degraded")
         rec = self._rec()
-        state = self._io(rec.execution_state, ctx, action.id)
+        state, attempt = self._io(_attempt, rec, ctx, action.id)
         if state is ExecState.DONE:
             raise _Deny("already_executed")
         if state is ExecState.STARTED:
@@ -367,8 +389,9 @@ class LangGraphGuard:
             self._ask(rec, ctx, action, decision, request_id)
         elif decision.outcome is not Outcome.ALLOW:
             raise _Deny(decision.reason_code, record=False)
-        self._io(rec.started, ctx, action, request_id)
-        return _Go(ctx, action)
+        marker = action if attempt == 0 else action.model_copy(update={"id": _attempt_id(action.id, attempt)})
+        self._io(rec.started, ctx, marker, request_id)
+        return _Go(ctx, action, marker)
 
     def _ask(
         self, rec: Recorder, ctx: RunContext, action: Action, decision: Decision, request_id: str
@@ -441,7 +464,7 @@ class LangGraphGuard:
         # a started marker without a result reads as outcome_unknown on the next entry
         with contextlib.suppress(Exception):
             self._rec().result(
-                go.ctx, go.action, ok=ok, is_interrupt=interrupt, content_digest=content_digest, error=error
+                go.ctx, go.marker, ok=ok, is_interrupt=interrupt, content_digest=content_digest, error=error
             )
 
 

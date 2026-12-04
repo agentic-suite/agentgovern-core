@@ -802,3 +802,108 @@ def test_a_failed_intake_open_releases_the_ledger(tmp_path: Path, monkeypatch: p
     again = open_recorder(tmp_path)  # the writer lock was released
     assert again.execution_state(ctx, "c1") is ExecState.NONE
     again.close()
+
+
+def test_async_path_does_not_block_the_event_loop_on_the_recorder() -> None:
+    """The recorder does file and sqlite work; the async wrapper must not run it on the loop thread."""
+    import time  # noqa: PLC0415
+
+    class SlowRecorder(MemoryRecorder):
+        def execution_state(self, ctx: RunContext, call_id: str) -> ExecState:
+            time.sleep(0.3)
+            return super().execution_state(ctx, call_id)
+
+        def result(self, ctx: RunContext, action: Any, **kw: Any) -> None:
+            time.sleep(0.3)
+            super().result(ctx, action, **kw)
+
+    guard, _, _ = make_guard(recorder=SlowRecorder())
+    request = request_for(make_tools(Counter()), tool_call("lookup", "c1", order_id="o"))
+
+    async def execute(req: Any) -> Any:
+        return await asyncio.sleep(0, result=None)
+
+    async def main() -> float:
+        worst, stop = 0.0, False
+
+        async def ticker() -> None:
+            nonlocal worst
+            last = time.perf_counter()
+            while not stop:
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                worst, last = max(worst, now - last), now
+
+        task = asyncio.create_task(ticker())
+        await guard.awrap_tool_call(request, execute)
+        stop = True
+        await task
+        return worst
+
+    assert asyncio.run(main()) < 0.2
+
+
+def test_async_ask_pauses_and_an_approval_lets_the_call_run_once() -> None:
+    """``interrupt()`` works from the worker thread the async path uses for the recorder."""
+    counter, rec, saver = Counter(), MemoryRecorder(), InMemorySaver()
+    guard, _, _ = make_guard(Outcome.ASK, recorder=rec)
+
+    async def run() -> Any:
+        node = ToolNode(make_tools(counter), awrap_tool_call=guard.awrap_tool_call)
+        graph = build_graph(node, ai(tool_call("refund", "c1", order_id="o1")), saver)
+        cfg = thread("run-a")
+        await graph.ainvoke({"messages": []}, cfg)
+        info = pending(graph, cfg)
+        assert counter.calls == 0
+        rec.resolutions[info["request_id"]] = Resolution("allow", info["action_digest"])
+        return await graph.ainvoke(Command(resume="pointer"), cfg)
+
+    assert tool_messages(asyncio.run(run()))[0].content == "refunded o1"
+    assert counter.calls == 1
+
+
+def _run_with_ledger(tmp_path: Path) -> tuple[lg.LangGraphGuard, LedgerRecorder, Counter, Any]:
+    counter = Counter()
+    rec = LedgerRecorder.for_store(tmp_path / "store")
+    guard = lg.LangGraphGuard(decider=FixedDecider(Outcome.ALLOW), recorder=rec, versions=OK_VERSIONS)
+    return guard, rec, counter, request_for(make_tools(counter), tool_call("lookup", "c1", order_id="o"))
+
+
+def test_a_crash_after_a_resumed_tool_ran_does_not_run_it_a_third_time(tmp_path: Path) -> None:
+    """The tool paused on its own interrupt(), was resumed and ran its side effect, then the process died."""
+    guard, rec, counter, request = _run_with_ledger(tmp_path)
+
+    class Crash(BaseException):
+        pass
+
+    def pause(_req: Any) -> Any:
+        raise GraphInterrupt()
+
+    def effect_then_crash(_req: Any) -> Any:
+        counter.hit()
+        raise Crash
+
+    with pytest.raises(GraphInterrupt):
+        guard.wrap_tool_call(request, pause)
+    with pytest.raises(Crash):
+        guard.wrap_tool_call(request, effect_then_crash)
+    out = guard.wrap_tool_call(request, lambda _r: counter.hit())
+    rec.close()
+    assert counter.calls == 1
+    assert "outcome_unknown" in out.content
+
+
+def test_a_tool_may_pause_on_interrupt_more_than_once_and_then_finishes(tmp_path: Path) -> None:
+    guard, rec, counter, request = _run_with_ledger(tmp_path)
+
+    def pause(_req: Any) -> Any:
+        raise GraphInterrupt()
+
+    for _ in range(3):
+        with pytest.raises(GraphInterrupt):
+            guard.wrap_tool_call(request, pause)
+    assert guard.wrap_tool_call(request, lambda _r: "done") == "done"
+    out = guard.wrap_tool_call(request, lambda _r: counter.hit())
+    rec.close()
+    assert counter.calls == 0
+    assert "already_executed" in out.content
