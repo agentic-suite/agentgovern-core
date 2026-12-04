@@ -5,5 +5,35 @@
     "documented",
     "not supported"
   ],
-  "rows": []
+  "rows": [
+    {
+      "adapter": "claude_code",
+      "adapter_version": "0.1.0.dev0",
+      "harness": "claude_code",
+      "kind": "hook",
+      "stages": {
+        "approve": {
+          "evidence": "approve:not-built",
+          "label": "not supported"
+        },
+        "credential": {
+          "evidence": "credential:not-built",
+          "label": "not supported"
+        },
+        "guard": {
+          "evidence": "in the manifest only",
+          "label": "documented"
+        },
+        "record": {
+          "evidence": "in the manifest only",
+          "label": "documented"
+        },
+        "stop": {
+          "evidence": "stop:not-built",
+          "label": "not supported"
+        }
+      },
+      "tested_versions": ">=2.1.295,<3"
+    }
+  ]
 }

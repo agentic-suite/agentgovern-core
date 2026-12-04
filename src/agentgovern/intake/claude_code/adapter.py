@@ -86,6 +86,8 @@ def _manifest() -> AdapterManifest:
     }
     gaps = {f"event:{name}" for name in KNOWN_EVENT_GAPS}
     gaps |= {f"session_end:{reason_}" for reason_ in CLAUDE_CODE_END_GAPS}
+    # Stages this adapter does not provide yet; the compatibility table shows them as not supported.
+    gaps |= {"approve:not-built", "credential:not-built", "stop:not-built"}
     return AdapterManifest(
         name=ADAPTER_NAME,
         harness=HarnessName.CLAUDE_CODE,
