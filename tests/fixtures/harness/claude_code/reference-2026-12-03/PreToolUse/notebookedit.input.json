@@ -1,0 +1,13 @@
+{
+  "cwd": "/home/user/project",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "tool_input": {
+    "new_source": "<content>",
+    "notebook_path": "/home/user/project/n.ipynb"
+  },
+  "tool_name": "NotebookEdit",
+  "tool_use_id": "toolu_01SYNTH021",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

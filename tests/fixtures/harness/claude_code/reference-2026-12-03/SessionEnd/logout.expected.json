@@ -1,0 +1,11 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "session.ended",
+    "payload": {
+      "harness_reason": "logout",
+      "reason": "completed"
+    },
+    "surface": "SessionEnd"
+  }
+}

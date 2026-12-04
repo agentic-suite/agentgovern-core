@@ -1,0 +1,14 @@
+{
+  "cwd": "/home/user/project",
+  "error": "exit 1 token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "hook_event_name": "PostToolUseFailure",
+  "is_interrupt": true,
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "tool_input": {
+    "command": "false"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_01SYNTH",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

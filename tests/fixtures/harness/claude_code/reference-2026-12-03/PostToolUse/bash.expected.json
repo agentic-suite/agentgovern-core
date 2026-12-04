@@ -1,0 +1,72 @@
+{
+  "action": {
+    "action": {
+      "domain": "fs",
+      "verb": "list"
+    },
+    "args_digest": "sha256:1df8bccaec747dc615b50678f35bf5b51756a45f9b2b77b247c7a617fde58b3e",
+    "arguments": {
+      "command": "ls -la"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_01SYNTH",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 12,
+        "raw_tool": "Bash",
+        "segments": [
+          "fs.list"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "ls",
+      "tool": "bash"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:d4c8f89739bab09f872df801a130ea5c8c060142291c263b153306e2de32aeda",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_01SYNTH",
+    "surface": "PostToolUse"
+  }
+}

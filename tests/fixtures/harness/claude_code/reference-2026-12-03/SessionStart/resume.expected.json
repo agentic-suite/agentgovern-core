@@ -1,0 +1,11 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "session.started",
+    "payload": {
+      "model": "claude-synthetic",
+      "source": "resume"
+    },
+    "surface": "SessionStart"
+  }
+}

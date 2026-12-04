@@ -1,0 +1,64 @@
+{
+  "action": {
+    "action": {
+      "domain": "http",
+      "verb": "get"
+    },
+    "args_digest": "sha256:282e115f0e5bb673c1777424514d8037aa70f141506eeb089ddd29c8efa226d5",
+    "arguments": {
+      "prompt": "summarize",
+      "url": "https://example.com"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_01SYNTH050",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "WebFetch"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "example.com",
+      "tool": "webfetch"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agentgovern refused this action (conformance_probe). The action was refused. Use a narrower action or ask the owner to change the policy. retryable=false\"}}"
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_01SYNTH050",
+    "surface": "PreToolUse"
+  }
+}

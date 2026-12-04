@@ -1,0 +1,17 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 12,
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "tool_input": {
+    "command": "ls -la"
+  },
+  "tool_name": "Bash",
+  "tool_response": {
+    "stderr": "",
+    "stdout": "x"
+  },
+  "tool_use_id": "toolu_01SYNTH",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

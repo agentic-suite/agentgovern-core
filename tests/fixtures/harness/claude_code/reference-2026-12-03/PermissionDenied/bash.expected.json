@@ -1,0 +1,68 @@
+{
+  "action": {
+    "action": {
+      "domain": "fs",
+      "verb": "delete"
+    },
+    "args_digest": "sha256:2f3b94579f43fb59e8df8ecf8d8a231a288b641d262c4c425043c107e8e72b82",
+    "arguments": {
+      "command": "rm -rf /"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_01SYNTH",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "denial_reason": "[Irreversible Local Destruction]",
+        "denied_by": "classifier",
+        "raw_tool": "Bash",
+        "segments": [
+          "fs.delete"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "rm",
+      "tool": "bash"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_01SYNTH",
+    "surface": "PermissionDenied"
+  }
+}

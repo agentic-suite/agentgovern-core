@@ -1,0 +1,12 @@
+{
+  "cwd": "/home/user/project",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "tool_input": {
+    "skill": "review"
+  },
+  "tool_name": "Skill",
+  "tool_use_id": "toolu_01SYNTH037",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

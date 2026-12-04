@@ -16,6 +16,7 @@ import pytest
 from agentgovern.action import Action
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decision import Decision
+from agentgovern.intake.claude_code.adapter import ADAPTER
 from agentgovern.intake.contract import Inbound, Lifecycle, ToolCall, Unknown
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
 from agentgovern.testing.conformance import CorpusError, fail_closed, fault_inputs, load_corpus, run
@@ -27,8 +28,13 @@ from tests.intake.sample_adapters import SampleFramework, make_manifest
 pytestmark = pytest.mark.req("IN-82")
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "adapters" / "corpus"
+#: The golden harness corpus (2.17): ``<harness>/<harness-version>/``, one directory per version.
+HARNESS_CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "harness"
 #: Adapters that must pass on their corpus. A real adapter adds a row in the item that builds it.
-PASSING: list[tuple[Any, Path]] = [(GoodAdapter(), CORPUS)]
+PASSING: list[tuple[Any, Path]] = [
+    (GoodAdapter(), CORPUS),
+    *((ADAPTER, version) for version in sorted((HARNESS_CORPUS / "claude_code").iterdir())),
+]
 
 
 def checks(report: Report) -> set[int]:
@@ -50,11 +56,15 @@ def edit(corpus: Path, case: str, **changes: Any) -> None:
     path.write_text(json.dumps(doc))
 
 
-@pytest.mark.parametrize(("adapter", "corpus_dir"), PASSING, ids=lambda v: getattr(v, "name", None))
+@pytest.mark.parametrize(
+    ("adapter", "corpus_dir"),
+    PASSING,
+    ids=[f"{a.manifest.name}:{c.name}" for a, c in PASSING],
+)
 def test_conforming_adapters_pass(adapter: Any, corpus_dir: Path, tmp_path: Path) -> None:
     report = run(adapter, corpus_dir, tmp_path)
     assert report.passed, report.render()
-    assert report.cases == 4
+    assert report.cases == len(load_corpus(corpus_dir))
 
 
 def test_broken_sample_fails_on_faults_and_g31(tmp_path: Path) -> None:

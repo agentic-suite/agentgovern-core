@@ -1,0 +1,49 @@
+# Scheduled payload-shape drift check (2.17, IN-83, design/intake.md §19, Q24).
+# Claude Code is not run here. The check compares keys and types of the corpus built from the hooks
+# reference with the corpus the owner captured locally. It opens an issue on any difference.
+name: Harness drift
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  UV_PYTHON: "3.11"
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Compare payload shapes
+        id: drift
+        run: |
+          set +e
+          uv run --no-project python scripts/check_harness_drift.py > drift-report.md
+          code=$?
+          cat drift-report.md
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+      - name: Open an issue on drift
+        if: steps.drift.outputs.code == '1'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title="Claude Code payload shape drift"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length')
+          if [ "$open" = "0" ]; then
+            gh issue create --title "$title" --body-file drift-report.md
+          else
+            echo "an issue for this drift is already open"
+          fi
