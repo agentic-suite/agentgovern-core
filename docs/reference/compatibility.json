@@ -21,12 +21,12 @@
           "label": "not supported"
         },
         "guard": {
-          "evidence": "in the manifest only",
-          "label": "documented"
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
         },
         "record": {
-          "evidence": "in the manifest only",
-          "label": "documented"
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
         },
         "stop": {
           "evidence": "stop:not-built",

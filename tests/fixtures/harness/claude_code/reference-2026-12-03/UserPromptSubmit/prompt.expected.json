@@ -1,0 +1,10 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "prompt.submitted",
+    "payload": {
+      "length": 26
+    },
+    "surface": "UserPromptSubmit"
+  }
+}

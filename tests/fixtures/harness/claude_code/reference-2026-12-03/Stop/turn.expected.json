@@ -1,0 +1,15 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "harness-event",
+    "payload": {
+      "attrs": {
+        "message_length": 8,
+        "stop_hook_active": false
+      },
+      "event": "turn_end",
+      "harness": "claude_code"
+    },
+    "surface": "Stop"
+  }
+}

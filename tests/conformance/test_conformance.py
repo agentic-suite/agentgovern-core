@@ -18,6 +18,7 @@ from agentgovern import builders
 from agentgovern.action import Action
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decision import Decision
+from agentgovern.intake.claude_code.adapter import ADAPTER
 from agentgovern.intake.contract import Inbound, Lifecycle, ToolCall, Unknown
 from agentgovern.intake.langgraph.adapter import LangGraphAdapter
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
@@ -32,8 +33,14 @@ pytestmark = pytest.mark.req("IN-82")
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "adapters" / "corpus"
 LANGGRAPH_CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "langgraph" / "corpus"
+#: The golden harness corpus (2.17): ``<harness>/<harness-version>/``, one directory per version.
+HARNESS_CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "harness"
 #: Adapters that must pass on their corpus. A real adapter adds a row in the item that builds it.
-PASSING: list[tuple[Any, Path]] = [(GoodAdapter(), CORPUS), (LangGraphAdapter(), LANGGRAPH_CORPUS)]
+PASSING: list[tuple[Any, Path]] = [
+    (GoodAdapter(), CORPUS),
+    (LangGraphAdapter(), LANGGRAPH_CORPUS),
+    *((ADAPTER, version) for version in sorted((HARNESS_CORPUS / "claude_code").iterdir())),
+]
 #: A framework adapter receives objects, so its row needs a function from corpus bytes to its input.
 DECODERS: dict[str, Callable[[bytes], object]] = {"langgraph": decode_langgraph}
 
@@ -57,11 +64,15 @@ def edit(corpus: Path, case: str, **changes: Any) -> None:
     path.write_text(json.dumps(doc))
 
 
-@pytest.mark.parametrize(("adapter", "corpus_dir"), PASSING, ids=lambda v: getattr(v, "name", None))
+@pytest.mark.parametrize(
+    ("adapter", "corpus_dir"),
+    PASSING,
+    ids=[f"{a.manifest.name}:{c.name}" for a, c in PASSING],
+)
 def test_conforming_adapters_pass(
     adapter: Any, corpus_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(builders, "__version__", "0.1.0")  # the corpus pins the producer version
+    monkeypatch.setattr(builders, "__version__", "0.1.0")  # the LangGraph corpus pins the producer version
     report = run(adapter, corpus_dir, tmp_path, decode=DECODERS.get(adapter.manifest.name))
     assert report.passed, report.render()
     assert report.cases == len(load_corpus(corpus_dir))

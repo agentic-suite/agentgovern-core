@@ -1,0 +1,72 @@
+{
+  "action": {
+    "action": {
+      "domain": "shell",
+      "verb": "exec_readonly"
+    },
+    "args_digest": "sha256:4822a6ea062cc3974e7c01bb757b7959336b6afe9210f9688fa8a3c45bfe6ce0",
+    "arguments": {
+      "command": "false"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_01SYNTHF01",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "is_interrupt": false,
+        "raw_tool": "Bash",
+        "segments": [
+          "shell.exec_readonly"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "false",
+      "tool": "bash"
+    },
+    "result": {
+      "content": null,
+      "content_digest": null,
+      "error": "exit 1",
+      "ok": false
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_01SYNTHF01",
+    "surface": "PostToolUseFailure"
+  }
+}

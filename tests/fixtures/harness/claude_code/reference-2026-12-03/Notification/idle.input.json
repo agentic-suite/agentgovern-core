@@ -1,0 +1,9 @@
+{
+  "cwd": "/home/user/project",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting",
+  "notification_type": "idle_prompt",
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

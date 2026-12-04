@@ -1,0 +1,65 @@
+{
+  "action": {
+    "action": {
+      "domain": "unknown",
+      "verb": "unknown"
+    },
+    "args_digest": "sha256:ba8ca0a6970d1729f2dd9dbd83b097adcd185b7364031e044c1d67668df6bd20",
+    "arguments": {
+      "body": "b",
+      "title": "t"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_01SYNTH054",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "mcp__github__create_issue",
+        "reason": "mcp_undeclared"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": "github",
+      "target": "create_issue",
+      "tool": "create_issue"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agentgovern refused this action (conformance_probe). The action was refused. Use a narrower action or ask the owner to change the policy. retryable=false\"}}"
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_01SYNTH054",
+    "surface": "PreToolUse"
+  }
+}

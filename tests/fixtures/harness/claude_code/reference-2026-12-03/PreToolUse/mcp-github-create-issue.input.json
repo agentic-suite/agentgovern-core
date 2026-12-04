@@ -1,0 +1,13 @@
+{
+  "cwd": "/home/user/project",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "tool_input": {
+    "body": "b",
+    "title": "t"
+  },
+  "tool_name": "mcp__github__create_issue",
+  "tool_use_id": "toolu_01SYNTH054",
+  "transcript_path": "/home/user/.claude/projects/p/t.jsonl"
+}

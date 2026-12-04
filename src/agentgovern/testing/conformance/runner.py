@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from agentgovern.canonical import canonical_bytes, sorted_json
-from agentgovern.clock import SystemClock, TimeGuard
+from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.context import RunContext
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import AgentgovernError
@@ -36,7 +36,7 @@ from agentgovern.record.ledger.sink import get_sink
 from agentgovern.record.ledger.writer import Ledger
 from agentgovern.testing.conformance.corpus import Case, CorpusError, load_corpus
 
-__all__ = ["Finding", "Report", "fail_closed", "fault_inputs", "run"]
+__all__ = ["Finding", "Report", "expected_case", "fail_closed", "fault_inputs", "run"]
 
 #: The record type conformance replays frames as. The runner owns it; it is not a shipped event.
 FRAME_TYPE = "agentgovern.conformance.frame.v1"
@@ -154,6 +154,42 @@ def _project(inbound: ToolCall | Lifecycle) -> tuple[dict[str, Any] | None, dict
             "span_id": inbound.span_id,
         }
     return None, {"event_type": inbound.event_type, "payload": inbound.payload, "surface": inbound.surface}
+
+
+def expected_case(adapter: Any, raw: bytes) -> dict[str, Any]:  # noqa: ANN401
+    """The ``.expected.json`` document that pins what ``adapter`` does with ``raw`` today.
+
+    Used to write a corpus case from a scrubbed input. The owner reviews the result before it is
+    committed, so a wrong adapter behaviour is not pinned by accident. An input the adapter cannot
+    classify gives ``{"inbound": "unknown"}`` plus ``gap`` when the reason names a known gap.
+    """
+    manifest = adapter.manifest
+    ctx = RunContext(**_CTX, harness={"name": manifest.harness.value})
+    inbound: Inbound = adapter.classify(raw, ctx)
+    kind = _INBOUND_NAMES[type(inbound)]
+    if isinstance(inbound, Unknown):
+        doc: dict[str, Any] = {"inbound": kind}
+        gap = inbound.reason.removeprefix("gap:")
+        if inbound.reason.startswith("gap:") and gap in manifest.known_gaps:
+            doc["gap"] = gap
+        return doc
+    action, record = _project(inbound)
+    doc = {"inbound": kind, "record": record}
+    if action is not None:
+        doc["action"] = action
+    if not isinstance(inbound, ToolCall):
+        return doc
+    enforced = manifest.can_guard(inbound.surface)
+    doc["answer"] = {
+        name: {
+            "stdout": (
+                got := adapter.answer(_probe(outcome, inbound.surface, enforced), inbound.surface)
+            ).stdout,
+            "exit_code": got.exit_code,
+        }
+        for name, outcome in _PROBES.items()
+    }
+    return doc
 
 
 class _Failing:
@@ -274,7 +310,7 @@ class _Runner:
     def one_record_per_frame(self, frames: list[tuple[Case, ToolCall | Lifecycle]]) -> None:
         store = self.work_dir / "store"
         ensure_store(store)
-        guard = TimeGuard(SystemClock())
+        guard = TimeGuard(FakeClock())  # frozen: a replay pair must not straddle a time bucket
         ledger = Ledger.open(
             ensure_dir(store, "ledger"), sink=get_sink("jsonl"), guard=guard, is_registered=lambda _t: True
         )

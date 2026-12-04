@@ -1,0 +1,14 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "harness-event",
+    "payload": {
+      "attrs": {
+        "notification_type": "permission_prompt"
+      },
+      "event": "notification",
+      "harness": "claude_code"
+    },
+    "surface": "Notification"
+  }
+}
