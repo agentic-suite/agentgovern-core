@@ -160,10 +160,25 @@ def _validate(given: Mapping[str, Any]) -> None:
             raise ValueError(f"action {action!r} is not a canonical domain.verb")
 
 
+_RISK_ORDER = ("none", "low", "med", "high", "critical")
+
+
+def _pair_risk(action_class: str, action: str | None) -> int | None:
+    """Baseline risk rank of the Action pair a declaration gives; ``None`` for ``unknown.unknown``."""
+    pair = ToolDeclaration(action_class=action_class, action=action).action_name()
+    if pair == (UNKNOWN, UNKNOWN):
+        return None
+    return _RISK_ORDER.index(load_vocabulary().risk(*pair).value)
+
+
 def _lowers(current: ToolDeclaration, merged: Mapping[str, Any]) -> bool:
-    """D-84, Q16: below the current rank, a rank-3 class move, or human gate required to default."""
+    """D-84, Q16: below the current rank, a rank-3 class move, a named action with a lower baseline risk
+    (the pair carries the risk, so the class alone does not tell), or human gate required to default."""
     old, new = current.action_class, str(merged["action_class"])
     if old in _RANK and new in _RANK and (_RANK[new] < _RANK[old] or (_RANK[old] == 3 and old != new)):
+        return True
+    before, after = _pair_risk(old, current.action), _pair_risk(new, merged["action"])
+    if before is not None and after is not None and after < before:
         return True
     return current.human_gate == "required" and merged["human_gate"] != "required"
 
@@ -211,6 +226,8 @@ def _apply(
         entry = {"reason": "declaration_unsigned", "requested": str(merged["action_class"])}
         if current.human_gate == "required" and merged["human_gate"] != "required":
             entry["requested_human_gate"] = str(merged["human_gate"])
+        if merged["action"] != current.action:
+            entry["requested_action"] = str(merged["action"])
         refused.append(entry)
         warnings.warn(
             f"declaration for tool {name!r} lowers risk below its default and is not signed "
