@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from agentgovern._model import Model
-from agentgovern.canonical import digest
+from agentgovern.canonical import digest, text_sha256
 from agentgovern.clock import Clock, SystemClock
 from agentgovern.context import RandomSource, RunContext
 from agentgovern.errors import AgentgovernError
@@ -74,8 +74,8 @@ def claude_code_end_reason(harness_reason: str | None) -> EndReason:
 
 
 def trace_id_for(session_id: str) -> str:
-    """The trace id of a session: 32 hex characters of the digest of the session id (IN-16)."""
-    return digest(session_id).removeprefix("sha256:")[:32]
+    """The trace id of a session: the first 32 hex characters of ``sha256(session_id)`` (IN-16, §10)."""
+    return text_sha256(session_id)[:32]
 
 
 @dataclass(frozen=True)

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from agentgovern.canonical import digest
 from agentgovern.clock import FakeClock
 from agentgovern.context import valid_traceparent
 from agentgovern.errors import AgentgovernError
@@ -234,7 +234,7 @@ def test_subagent_shares_trace_id(tracker: SessionTracker) -> None:
     sub = tracker.start_subagent("s1", ORIGIN, subagent_id="a1", subagent_type=None).run
     assert main.trace_id == sub.trace_id == trace_id_for("s1")
     assert len(main.trace_id) == 32
-    assert main.trace_id == digest("s1")[len("sha256:") : len("sha256:") + 32]
+    assert main.trace_id == hashlib.sha256(b"s1").hexdigest()[:32]  # design 10: sha256(session_id)[:32]
     for run in (main, sub):
         tp = run.context.traceparent
         assert tp is not None

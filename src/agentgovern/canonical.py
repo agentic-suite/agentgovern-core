@@ -103,6 +103,15 @@ def digest(obj: Any) -> str:  # noqa: ANN401 - any JSON-like value
     return "sha256:" + hashlib.sha256(canonical_bytes(obj)).hexdigest()
 
 
+def text_sha256(text: str) -> str:
+    """Hex SHA-256 of the UTF-8 bytes of ``text`` itself (no JSON quoting), for ids defined as
+    ``sha256(text)`` such as the trace id (design/intake.md 10). Not a digest of canonical data."""
+    try:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError as exc:
+        raise ValueError("string is not valid UTF-8 (lone surrogate)") from exc
+
+
 def sorted_json(obj: Any, *, indent: int | None = None) -> str:  # noqa: ANN401 - any JSON-like value
     """Sorted-key JSON text for output that is never hashed: CLI documents, generated files,
     socket transport. Unlike :func:`canonical_bytes` it accepts floats. The one place in the
