@@ -1,0 +1,1 @@
+{"command": "ls -la", "event": "PreToolUse", "tool": "Bash", "tool_use_id": "tu_pre_1"}

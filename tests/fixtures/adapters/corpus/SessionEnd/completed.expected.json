@@ -1,0 +1,10 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "agentgovern.session.ended.v1",
+    "payload": {
+      "reason": "completed"
+    },
+    "surface": "SessionEnd"
+  }
+}
