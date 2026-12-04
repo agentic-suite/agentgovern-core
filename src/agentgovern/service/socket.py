@@ -16,7 +16,7 @@ import stat
 import struct
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,8 @@ _CLOCK = SystemClock()
 _ACCEPT_POLL = 0.1
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
+#: Answers one validated request of a phase other than ``ping`` (the request object in, the reply out).
+PhaseHandler = Callable[[dict[str, Any]], dict[str, Any]]
 PeerUid = Callable[["_socket.socket"], int]
 
 
@@ -199,10 +201,11 @@ def _parse(raw: bytes) -> tuple[object, str | None]:
         return None, "body is not valid JSON"
 
 
-def handle_request(raw: bytes) -> dict[str, Any]:
-    """M0 protocol: ``ping`` only; unknown version or phase gets an ok:false reply.
+def handle_request(raw: bytes, phases: Mapping[str, PhaseHandler] | None = None) -> dict[str, Any]:
+    """Validate one request; ``ping`` is answered here, any other phase by ``phases`` (daemon intake).
 
-    Total: any malformed input yields a ``socket_protocol_error`` reply, never an exception.
+    A phase with no handler gets an ok:false reply. Total: any malformed input yields a
+    ``socket_protocol_error`` reply, never an exception.
     """
     obj, problem = _parse(raw)
     if problem is not None or not isinstance(obj, dict):
@@ -215,7 +218,10 @@ def handle_request(raw: bytes) -> dict[str, Any]:
     if not isinstance(phase, str) or phase not in PHASES:
         return error_reply(req_id, REASON_PROTOCOL, "unknown phase")
     if phase != "ping":
-        return error_reply(req_id, REASON_PROTOCOL, "phase not implemented in this release")
+        handler = (phases or {}).get(phase)
+        if handler is None:
+            return error_reply(req_id, REASON_PROTOCOL, "phase not implemented in this release")
+        return handler(obj)
     return {"v": PROTOCOL_VERSION, "id": req_id, "ok": True, "payload": {"pong": True}}
 
 

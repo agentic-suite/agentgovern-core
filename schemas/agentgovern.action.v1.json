@@ -298,7 +298,7 @@
       "$ref": "#/$defs/ActionName"
     },
     "args_digest": {
-      "pattern": "^sha256:[0-9a-f]{64}$",
+      "pattern": "^(sha256|hmac-sha256):[0-9a-f]{64}$",
       "title": "Args Digest",
       "type": "string"
     },

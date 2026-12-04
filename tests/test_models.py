@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -160,9 +161,13 @@ def test_action_roundtrip_and_golden() -> None:
     assert canonical_bytes(again.model_dump(mode="json")) == canonical_bytes(act.model_dump(mode="json"))
 
 
-def test_action_float_args_rejected() -> None:
+def test_action_float_args_become_decimals_before_the_digest() -> None:
+    """Q29: a float is `Decimal(repr(f))` at intake, so the same value always gives the same digest."""
+    action = make_action({"x": 1.5})
+    assert action.args_digest == digest({"x": Decimal("1.5")})
+    assert action.arguments == {"x": Decimal("1.5")}
     with pytest.raises(FloatNotAllowedError, match="float"):
-        make_action({"x": 1.5})
+        canonical_bytes({"x": 1.5})  # the encoder itself still refuses a float
 
 
 def test_action_unknown_and_bad_names() -> None:
