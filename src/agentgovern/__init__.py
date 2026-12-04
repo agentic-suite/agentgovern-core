@@ -26,14 +26,18 @@ _LAZY: dict[str, str] = {
     "govern_tools": "agentgovern.tool",
     "action_from_tool_call": "agentgovern.builders",
     "context_from_config": "agentgovern.builders",
-    "context": "agentgovern.builders",  # the module agentgovern.context is callable and forwards here
+    "context": "agentgovern.context",  # a callable module that forwards to builders.context
 }
+
+# Names that are also submodules. Both modules are callable (see tool.py and context.py), and the import
+# system binds the submodule over the name, so the lazy name returns the module too: the same object on
+# every access, whichever came first.
+_CALLABLE_MODULES = frozenset({"tool", "context"})
 
 
 def __getattr__(name: str) -> Any:  # noqa: ANN401
     module = _LAZY.get(name)
     if module is None:
         raise AttributeError(f"module 'agentgovern' has no attribute {name!r}")
-    # For ``tool`` the module itself is callable (see agentgovern/tool.py), so either binding works.
     mod = import_module(module)
-    return mod if name == "tool" else getattr(mod, name)
+    return mod if name in _CALLABLE_MODULES else getattr(mod, name)
