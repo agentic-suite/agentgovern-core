@@ -272,6 +272,34 @@ def test_cli_rejects_unknown_flag_on_built_command(
     assert "unrecognized arguments: --bogus" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"token": "hunter2-opaque"},
+        {"source": "rule", "by": "hunter2-opaque"},
+        {"source": "human-once", "request_id": "hunter2 opaque secret!"},
+        {"source": "human-remembered", "grant_id": "x" * 200},
+        {"source": "rule", "taxonomy": "hunter2-opaque"},
+    ],
+)
+def test_an_authorization_object_that_is_not_the_taxonomy_is_masked(value: dict[str, object]) -> None:
+    out = DEFAULT.value({"authorization": value}).value
+    assert "hunter2" not in json.dumps(out)
+    assert out == {"authorization": dict.fromkeys(value, "secret:credential[redacted]")}
+
+
+def test_an_authorization_object_nested_in_arguments_or_headers_is_masked() -> None:
+    shaped = {"source": "human-once", "request_id": "opaque-credential-1"}
+    out = DEFAULT.value({"action": {"arguments": {"headers": {"authorization": shaped}}}}).value
+    assert "opaque-credential-1" not in json.dumps(out)
+    assert DEFAULT.value({"authorization": shaped}).value == {"authorization": shaped}  # the record's own
+
+
+def test_the_records_own_authorization_object_is_kept() -> None:
+    own = {"source": "denied", "by": "policy", "taxonomy": 1}
+    assert DEFAULT.value({"authorization": own, "x": 1}).value == {"authorization": own, "x": 1}
+
+
 def test_cli_preview_with_nothing_found(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

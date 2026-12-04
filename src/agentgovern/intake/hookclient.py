@@ -287,6 +287,8 @@ def _report(state: _State, fail: _Fail) -> None:
     if fail.reason in _SEND_DIRECT and _send_error(state, error):
         return
     failed = _spool_body(state, error)
+    if failed is not None and fail.reason not in _SEND_DIRECT and _send_error(state, error):
+        return  # the spool is unusable but the daemon is up: it can still take the error
     if failed is not None:
         state.err.write(f"agentgovern: hook error not recorded ({fail.reason}; {failed})\n")
 

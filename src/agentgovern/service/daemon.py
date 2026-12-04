@@ -117,6 +117,8 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             store,
             abandoned_after_seconds=config.capture.abandoned_after_seconds,
             clock=wall,
+            spool_max_bytes=config.capture.spool_max_bytes,
+            hook_deadline_ms=config.capture.hook_deadline_ms,
             **({} if queue_size is None else {"queue_size": queue_size}),
         )
         server = Server(

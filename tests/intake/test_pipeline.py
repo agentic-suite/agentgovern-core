@@ -654,3 +654,43 @@ def test_a_spooled_guard_frame_records_the_deny_the_hook_gave(r: Rig) -> None:
     assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "daemon_timeout")
     assert body["authorization"]["by"] == "system"
     assert r.decider.calls == 0  # type: ignore[attr-defined]
+
+
+def test_an_abandoned_sampled_session_still_gets_its_sampling_summary(tmp_path: Path) -> None:
+    with rig(tmp_path / "s", config=_sampled_config()) as r:
+        pre(r, tool_raw(1), mode="record")
+        r.clock.advance(100_000)
+        assert r.pipeline.sweep(86_400) == 1
+        assert only(r, "session.ended.v1")["payload"]["reason"] == "abandoned"
+        assert only(r, "sampling-summary.v1")["payload"]["counts"] == {"decision.evaluated": 1}
+
+
+def _client_error_payload(**over: Any) -> dict[str, Any]:
+    err = {"reason": "daemon_unreachable", "harness": "claude_code", "stage": "send", "mode": "record"}
+    return {
+        "adapter": "fake_hook",
+        "mode": "record",
+        "observed_at": 1_764_000_000_000,
+        "hook_error": err,
+        **over,
+    }
+
+
+@pytest.mark.parametrize("bad", [1.5, "x", -5, 10**30, True])
+def test_a_client_hook_error_with_a_bad_observed_at_is_recorded_once_as_a_protocol_error(
+    r: Rig, bad: object
+) -> None:
+    reply = r.pipeline.handle("event", _client_error_payload(observed_at=bad), recovered=True)
+    assert reply.recorded is True  # never a retryable failure: a replay would block the spool for ever
+    assert [x["payload"]["reason"] for x in r.of_type("hook-error.v2")] == ["socket_protocol_error"]
+
+
+def test_a_client_hook_error_is_bounded_and_redacted(r: Rig) -> None:
+    secret = "sk-ant-" + "A" * 40
+    given = _client_error_payload()
+    given["hook_error"] = {**given["hook_error"], "detail": "x" * 900_000, "stage": secret}
+    r.pipeline.handle("event", given)
+    body = only(r, "hook-error.v2")["payload"]
+    assert len(json.dumps(body)) < 300_000
+    assert secret not in json.dumps(body)
+    assert body["truncated"]

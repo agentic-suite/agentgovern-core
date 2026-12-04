@@ -13,11 +13,13 @@ under ``[capture] spool_max_bytes``.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +45,9 @@ __all__ = [
 ]
 
 DROPPED_NAME = "dropped.json"
+_LOCK_NAME = ".dropped.lock"
+#: ``[capture] spool_max_bytes`` default.
+DEFAULT_MAX_BYTES = 67_108_864
 _FRAME = re.compile(r"(\d{13})-(\d+)-([0-9a-f]{20})\.frame")
 _SUFFIX = ".frame"
 
@@ -132,14 +137,43 @@ def _frames(directory: Path) -> list[tuple[int, str, int]]:
 
 def read_dropped(directory: Path) -> Dropped | None:
     """The drop counter, or ``None`` when no frame was dropped (or the counter is unreadable)."""
+    return read_dropped_file(directory / DROPPED_NAME)
+
+
+def _dropped_body(d: Dropped) -> bytes:
+    body = {
+        "count": d.count,
+        "first_observed_at": d.first_observed_at,
+        "last_observed_at": d.last_observed_at,
+    }
+    return json.dumps(body).encode("utf-8")
+
+
+def read_dropped_file(path: Path) -> Dropped | None:
     try:
-        raw = json.loads((directory / DROPPED_NAME).read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
         return Dropped(int(raw["count"]), int(raw["first_observed_at"]), int(raw["last_observed_at"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
+@contextlib.contextmanager
+def _counter_lock(directory: Path) -> Iterator[None]:
+    """One exclusive ``flock`` around every read-modify-write of ``dropped.json``."""
+    fd = os.open(directory / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
 def _note_dropped(directory: Path, observed: list[int]) -> None:
+    with _counter_lock(directory):
+        _note_dropped_locked(directory, observed)
+
+
+def _note_dropped_locked(directory: Path, observed: list[int]) -> None:
     previous = read_dropped(directory)
     first, last, count = min(observed), max(observed), len(observed)
     if previous is not None:
@@ -218,20 +252,64 @@ def drain(
             body = path.read_bytes()
         except FileNotFoundError:  # drained by another process
             continue
+        except OSError:  # unreadable: stop here so order is kept; the next run retries
+            result.stopped_at = name
+            return result
         observed = int(name[:13])
         try:
             append(SpooledFrame(name=name, observed_at_ms=observed, body=body))
         except Exception:
             result.stopped_at = name
             return result
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:  # recorded but not removed: the replay is deduplicated, so stop and retry
+            result.stopped_at = name
+            return result
         result.drained += 1
-    gap = read_dropped(directory)
-    if gap is not None and on_gap is not None:
+    if on_gap is not None:
+        result.gap = _report_gap(directory, on_gap)
+    return result
+
+
+def _restore(directory: Path, claimed: Path) -> None:
+    """Merge a claimed counter back into ``dropped.json``. Caller holds the lock."""
+    mine = read_dropped_file(claimed)
+    if mine is not None:
+        live = read_dropped(directory)
+        if live is not None:
+            mine = Dropped(
+                mine.count + live.count,
+                min(mine.first_observed_at, live.first_observed_at),
+                max(mine.last_observed_at, live.last_observed_at),
+            )
+        write_file_atomic(directory / DROPPED_NAME, _dropped_body(mine))
+    claimed.unlink(missing_ok=True)
+
+
+def _report_gap(directory: Path, on_gap: Callable[[Dropped], None]) -> Dropped | None:
+    """Hand the counter to ``on_gap`` and clear it, without losing a drop counted in between.
+
+    The counter is claimed under the lock (renamed away), so a concurrent hook starts a fresh one. If
+    ``on_gap`` fails, or a crash left a claim, the claimed counts are merged back.
+    """
+    claimed = directory / f"{DROPPED_NAME}.claimed"
+    with _counter_lock(directory):
+        if claimed.exists():
+            _restore(directory, claimed)
+        try:
+            os.replace(directory / DROPPED_NAME, claimed)
+        except FileNotFoundError:
+            return None
+    gap = read_dropped_file(claimed)
+    if gap is not None:
         try:
             on_gap(gap)
         except Exception:
-            return result
-        (directory / DROPPED_NAME).unlink(missing_ok=True)
-        result.gap = gap
-    return result
+            gap = None
+    with _counter_lock(directory):
+        if gap is None:
+            _restore(directory, claimed)
+        else:
+            claimed.unlink(missing_ok=True)
+    return gap
