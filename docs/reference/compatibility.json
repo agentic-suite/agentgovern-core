@@ -5,5 +5,35 @@
     "documented",
     "not supported"
   ],
-  "rows": []
+  "rows": [
+    {
+      "adapter": "langgraph",
+      "adapter_version": "0.1.0.dev0",
+      "harness": "langgraph",
+      "kind": "framework",
+      "stages": {
+        "approve": {
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
+        },
+        "credential": {
+          "evidence": "credential:ships_in_0.1.1",
+          "label": "not supported"
+        },
+        "guard": {
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
+        },
+        "record": {
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
+        },
+        "stop": {
+          "evidence": "stop:ships_in_0.1.1",
+          "label": "not supported"
+        }
+      },
+      "tested_versions": ">=1.2.24,<1.3"
+    }
+  ]
 }

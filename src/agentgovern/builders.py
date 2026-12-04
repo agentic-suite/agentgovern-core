@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from importlib import import_module
 from typing import Any
 
@@ -146,13 +146,14 @@ def _config_value(config: Mapping[str, Any], key: str) -> Any:  # noqa: ANN401
     return config.get(key)
 
 
-def context_from_config(
+def context_from_config(  # noqa: PLR0913 - one keyword per RunContext input
     config: Mapping[str, Any] | None,
     *,
     agent: str,
     version: str | None = None,
     end_user: str | None = None,
     traceparent: str | None = None,
+    runs: MutableMapping[tuple[str, str], str] | None = None,
 ) -> RunContext:
     """A RunContext from a LangGraph or LangChain ``RunnableConfig`` (design §15 table).
 
@@ -163,6 +164,10 @@ def context_from_config(
       stable id derived from the session and the namespace.
     * ``run_id`` is the run's id, the same 128 bits as ULID text (Q18). A run id that is not a UUID
       is not trusted as an id: the level gets the stable derived id instead.
+    * ``runs`` (optional) remembers the run id each ``(session, namespace)`` level used. A child names
+      its parent by the id the parent level really used when it was seen, so a root run that took the
+      framework's ``run_id`` is still the child's ``parent_run_id``. A parent level that was never
+      seen (no governed call ran there) gets the stable derived id.
     """
     cfg: Mapping[str, Any] = config or {}
     thread = _config_value(cfg, "thread_id")
@@ -176,14 +181,23 @@ def context_from_config(
     levels = [p for p in str(ns).split(_NS_SEPARATOR) if p] if ns else []
     raw_run = _config_value(cfg, "run_id")
     run_id = ulid_from_uuid(str(raw_run)) if raw_run is not None else None
+    level = _NS_SEPARATOR.join(levels)
+    run_id = run_id or _derived_run_id(session_id, level)
+    parent_run_id = None
+    if levels:
+        parent_ns = _NS_SEPARATOR.join(levels[:-1])
+        seen = runs.get((session_id, parent_ns)) if runs is not None else None
+        parent_run_id = seen or _derived_run_id(session_id, parent_ns)
+    if runs is not None:
+        runs[(session_id, level)] = run_id
     ctx = _build(
         harness=HarnessName.LANGGRAPH,
         agent=agent,
         version=version,
         end_user=end_user,
         session_id=session_id,
-        run_id=run_id or _derived_run_id(session_id, _NS_SEPARATOR.join(levels)),
-        parent_run_id=_derived_run_id(session_id, _NS_SEPARATOR.join(levels[:-1])) if levels else None,
+        run_id=run_id,
+        parent_run_id=parent_run_id,
         traceparent=traceparent,
     )
     if not generated:

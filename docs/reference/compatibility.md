@@ -5,4 +5,6 @@ records. Do not edit it by hand.
 
 Labels: `live-verified`, `fixture-verified`, `documented`, `not supported`.
 
-No adapters are registered yet, so there are no rows.
+| Adapter | Harness | Tested versions | guard | record | approve | credential | stop |
+|---|---|---|---|---|---|---|---|
+| langgraph | langgraph | `>=1.2.24,<1.3` | `fixture-verified` | `fixture-verified` | `fixture-verified` | `not supported` | `not supported` |

@@ -1,0 +1,57 @@
+{
+  "action": {
+    "action": {
+      "domain": "payment",
+      "verb": "refund"
+    },
+    "args_digest": "sha256:0f8fff2fb86dc370d3fdd232925a601221fa90058fe93af3e9fa08da8c1f9c88",
+    "arguments": {
+      "amount": "12.50",
+      "order_id": "ord_1001"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_01",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "declaration": {
+          "action_class": "irreversible",
+          "credential": null,
+          "digest": "sha256:00b1a2e0ac945eac5a431083e00541254b692ad39f4333c2d5a3d5ef4d6d79d6",
+          "human_gate": "default",
+          "source": "builder"
+        },
+        "raw_tool": "refund"
+      },
+      "data_class": "customer",
+      "environment": "unknown",
+      "server": null,
+      "target": "refund",
+      "tool": "refund"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}

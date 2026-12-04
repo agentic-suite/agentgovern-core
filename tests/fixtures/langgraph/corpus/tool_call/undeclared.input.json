@@ -1,0 +1,11 @@
+{
+  "declaration": null,
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "x": "y"
+    },
+    "id": "call_03",
+    "name": "mystery"
+  }
+}

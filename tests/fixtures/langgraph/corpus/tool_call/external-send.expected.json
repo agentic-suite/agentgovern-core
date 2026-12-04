@@ -1,0 +1,57 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "external_send"
+    },
+    "args_digest": "sha256:49f3028d2ba3a80732ace099b1c9738f70ffd3a17e284ec22a4942d3745388af",
+    "arguments": {
+      "body": "hello",
+      "to": "pii:email[redacted]"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_07",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "declaration": {
+          "action_class": "external_send",
+          "credential": null,
+          "digest": "sha256:1dc06bebd7746de59ff4ae5e3ed329c726b9ef3d6526a18cd4f1b101c80069e3",
+          "human_gate": "required",
+          "source": "builder"
+        },
+        "raw_tool": "send_mail"
+      },
+      "data_class": "customer",
+      "environment": "unknown",
+      "server": null,
+      "target": "send_mail",
+      "tool": "send_mail"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}

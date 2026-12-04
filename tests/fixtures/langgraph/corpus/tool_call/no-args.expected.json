@@ -1,0 +1,54 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "read"
+    },
+    "args_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "arguments": {},
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_05",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "declaration": {
+          "action_class": "read",
+          "credential": null,
+          "digest": "sha256:a2459d9bc465fddd515b5f9469a920477d87206df500b1da65a37e6f9aa10157",
+          "human_gate": "default",
+          "source": "builder"
+        },
+        "raw_tool": "ping"
+      },
+      "data_class": "public",
+      "environment": "unknown",
+      "server": null,
+      "target": "ping",
+      "tool": "ping"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}

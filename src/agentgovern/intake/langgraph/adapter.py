@@ -1,0 +1,483 @@
+"""The LangGraph adapter and its tool-call guard (WBS 2.12, IN-31; design/intake.md §16).
+
+:class:`LangGraphAdapter` is the registered ``FrameworkAdapter``: it turns a LangGraph ``ToolCallRequest``
+into an Action. :class:`LangGraphGuard` is the guard that runs inside ``ToolNode``'s ``wrap_tool_call``:
+
+1. build the Action and RunContext (design §15);
+2. read what the record says about this call: already ran, or started and unfinished, is never run again;
+3. ask the one decider, and record the decision before anything runs;
+4. ``allow`` records ``tool.started``, runs the tool, records ``tool.result``;
+5. ``ask`` pauses the graph with ``interrupt()``. The resume value is only a pointer: the answer is read
+   from the approval stage by ``request_id`` and bound to the action digest (I6, I7);
+6. everything else, and any error in this code, returns an error ``ToolMessage``. The tool is never
+   called after an error (R-1). ``GraphBubbleUp`` (interrupts) is re-raised untouched.
+
+This module imports neither ``langgraph`` nor ``langchain_core`` at import time, so the adapter registers
+and its version status is readable when the ``[langgraph]`` extra is not installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import threading
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from functools import cache
+from importlib import metadata
+from typing import Any, TypeVar
+
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
+
+from agentgovern._version import __version__
+from agentgovern.action import Action
+from agentgovern.builders import action_from_tool_call, context_from_config
+from agentgovern.canonical import digest
+from agentgovern.context import HarnessName, RunContext
+from agentgovern.decide.engine import Decider, default_decider
+from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
+from agentgovern.errors import reason
+from agentgovern.intake.contract import AdapterManifest
+from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder, Recorder, Stage
+
+__all__ = [
+    "PREBUILT_RANGE",
+    "TESTED_RANGE",
+    "AdapterStatus",
+    "LangGraphAdapter",
+    "LangGraphGuard",
+    "adapter_status",
+    "awrap_tool_call",
+    "default_guard",
+    "set_default_guard",
+    "wrap_tool_call",
+]
+
+T = TypeVar("T")
+
+#: The tested ``langgraph`` range (Q20). Widening it down needs a check per version.
+TESTED_RANGE = ">=1.2.24,<1.3"
+#: The tested ``langgraph-prebuilt`` range, where ``ToolNode`` lives.
+PREBUILT_RANGE = ">=1.1.3,<1.2"
+
+_MAX_RUNS = 4096
+
+
+# ---- version range (Q20) ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AdapterStatus:
+    """``degraded`` when an installed version is outside the tested range. ``reason`` says which."""
+
+    degraded: bool
+    reason: str = ""
+
+
+def _installed(dist: str) -> str | None:
+    try:
+        return metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _outside(dist: str, found: str | None, spec: str) -> str | None:
+    if found is None:
+        return f"{dist} is not installed (tested {spec})"
+    try:
+        inside = SpecifierSet(spec).contains(Version(found), prereleases=True)
+    except InvalidVersion:
+        inside = False
+    return None if inside else f"{dist} {found} is outside the tested range {spec}"
+
+
+def adapter_status(versions: Mapping[str, str | None] | None = None) -> AdapterStatus:
+    """Whether the installed LangGraph is inside the tested range (``versions`` replaces discovery)."""
+    found = dict(versions) if versions is not None else {}
+    problems = [
+        p
+        for dist, spec in (("langgraph", TESTED_RANGE), ("langgraph-prebuilt", PREBUILT_RANGE))
+        if (p := _outside(dist, found[dist] if dist in found else _installed(dist), spec))
+    ]
+    return AdapterStatus(bool(problems), "; ".join(problems))
+
+
+# ---- the registered adapter -------------------------------------------------------------------
+
+
+def _decimals(value: Any) -> Any:  # noqa: ANN401 - any JSON-like value
+    """Each float becomes ``Decimal(repr(f))`` so the same value always has the same digest (Q29)."""
+    if isinstance(value, float):
+        return Decimal(repr(value))
+    if isinstance(value, Mapping):
+        return {k: _decimals(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_decimals(v) for v in value]
+    return value
+
+
+class LangGraphAdapter:
+    """``FrameworkAdapter`` for LangGraph tool calls."""
+
+    def __init__(self) -> None:
+        self.manifest = AdapterManifest(
+            name="langgraph",
+            harness=HarnessName.LANGGRAPH,
+            kind="framework",
+            version=__version__,
+            tested_versions=TESTED_RANGE,
+            capabilities=frozenset({"guard:tool_call", "record:tool_call", "approve:interrupt"}),
+            known_gaps=frozenset(
+                {"surface:tools_called_outside_toolnode", "credential:ships_in_0.1.1", "stop:ships_in_0.1.1"}
+            ),
+        )
+
+    def to_action(self, call: object, ctx: RunContext) -> Action:
+        """An Action from a ``ToolCallRequest`` (``tool_call`` and ``tool``) or a bare tool call dict.
+
+        Anything that is not a well-formed call raises; the guard turns that into a deny.
+        """
+        tool_call = getattr(call, "tool_call", call)
+        tool = getattr(call, "tool", None)
+        if not isinstance(tool_call, Mapping):
+            raise TypeError("a tool call must be a mapping with name, args and id")
+        name, args, call_id = tool_call.get("name"), tool_call.get("args"), tool_call.get("id")
+        if not isinstance(name, str) or not name:
+            raise TypeError("a tool call needs a non-empty string name")
+        if not isinstance(args, Mapping):
+            raise TypeError("a tool call needs an args mapping")
+        if not isinstance(call_id, str) or not call_id:
+            raise TypeError("a tool call needs a non-empty string id")
+        return action_from_tool_call(
+            {"name": name, "args": _decimals(args), "id": call_id}, tool=tool, ctx=ctx
+        )
+
+
+# ---- the guard --------------------------------------------------------------------------------
+
+
+class _Deny(Exception):  # noqa: N818 - control flow inside the guard, never leaves it
+    """The call is refused with ``code``. ``record`` says whether the denial is still to be written."""
+
+    def __init__(self, code: str, *, record: bool = True, decision: Decision | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.record = record
+        self.decision = decision
+
+
+@dataclass
+class _State:
+    ctx: RunContext | None = None
+    action: Action | None = None
+    stage: Stage = "pre"
+
+
+@dataclass(frozen=True)
+class _Go:
+    ctx: RunContext
+    action: Action
+
+
+class _RunIds(OrderedDict[tuple[str, str], str]):
+    """Run ids by ``(session, namespace)``, so a child names its real parent. Oldest dropped first."""
+
+    def __setitem__(self, key: tuple[str, str], value: str) -> None:
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        while len(self) > _MAX_RUNS:
+            self.popitem(last=False)
+
+
+@cache
+def _bubble_up() -> type[BaseException]:
+    """LangGraph's ``GraphBubbleUp`` (interrupts); a class nothing raises when LangGraph is absent."""
+    try:
+        from langgraph.errors import GraphBubbleUp  # noqa: PLC0415 - optional dependency
+    except ImportError:  # pragma: no cover - the guard is only reached with LangGraph installed
+
+        class _Never(BaseException):
+            pass
+
+        return _Never
+    return GraphBubbleUp
+
+
+def _summary(code: str) -> str:
+    try:
+        return reason(code).summary
+    except KeyError:
+        return "The call was refused."
+
+
+def _action_digest(action: Action) -> str:
+    """What an approval binds to: the call id, the canonical pair, the tool and the argument digest."""
+    return digest(
+        {
+            "id": action.id,
+            "action": [action.action.domain, action.action.verb],
+            "tool": action.resource.tool,
+            "args_digest": action.args_digest,
+        }
+    )
+
+
+def _refusal(code: str) -> Decision:
+    return Decision(
+        outcome=Outcome.DENY,
+        reason_code=code,
+        criticality=Criticality.HIGH,
+        explanation=_summary(code),
+        enforced_by=EnforcedBy.HOOK,
+        record_phase=RecordPhase.PRE,
+    )
+
+
+class LangGraphGuard:
+    """Guards each tool call that passes through a ``ToolNode`` (parallel calls each pass through it)."""
+
+    def __init__(  # noqa: PLR0913 - one keyword per setting
+        self,
+        *,
+        decider: Decider | None = None,
+        recorder: Recorder | None = None,
+        agent: str = "langgraph",
+        version: str | None = None,
+        end_user: str | None = None,
+        versions: Mapping[str, str | None] | None = None,
+    ) -> None:
+        self.adapter = LangGraphAdapter()
+        self.status = adapter_status(versions)
+        self._decider = decider if decider is not None else default_decider()
+        self._recorder = recorder
+        self._agent, self._version, self._end_user = agent, version, end_user
+        self._runs = _RunIds()
+        self._lock = threading.Lock()
+
+    # ---- public wrappers (ToolNode's wrap_tool_call and awrap_tool_call) -------------------
+
+    def wrap_tool_call(self, request: Any, execute: Callable[[Any], Any]) -> Any:  # noqa: ANN401
+        begun = self._begin(request)
+        if not isinstance(begun, _Go):
+            return begun
+        try:
+            out = execute(request)
+        except _bubble_up():
+            self._end(begun, ok=False, interrupt=True)
+            raise
+        except Exception as exc:
+            self._end(begun, ok=False, error=type(exc).__name__)
+            raise
+        self._end(begun, out=out)
+        return out
+
+    async def awrap_tool_call(self, request: Any, execute: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401
+        begun = self._begin(request)
+        if not isinstance(begun, _Go):
+            return begun
+        try:
+            out = await execute(request)
+        except _bubble_up():
+            self._end(begun, ok=False, interrupt=True)
+            raise
+        except Exception as exc:
+            self._end(begun, ok=False, error=type(exc).__name__)
+            raise
+        self._end(begun, out=out)
+        return out
+
+    # ---- internals --------------------------------------------------------------------------
+
+    def _rec(self) -> Recorder:
+        with self._lock:
+            if self._recorder is None:
+                self._recorder = LedgerRecorder.for_store()
+            return self._recorder
+
+    @staticmethod
+    def _io(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:  # noqa: ANN401
+        """A record read or write; any failure is an audit sink error and the call is denied."""
+        try:
+            return fn(*args, **kwargs)
+        except _bubble_up():  # pragma: no cover - recorders do not raise interrupts
+            raise
+        except Exception as exc:
+            raise _Deny("audit_sink_error", record=False) from exc
+
+    def _begin(self, request: Any) -> _Go | Any:  # noqa: ANN401
+        state = _State()
+        try:
+            return self._admit(request, state)
+        except _bubble_up():
+            raise
+        except _Deny as deny:
+            return self._refuse(request, state, deny)
+        except Exception:
+            return self._refuse(request, state, _Deny("intake_adapter_failed"))
+
+    def _admit(self, request: Any, st: _State) -> _Go:  # noqa: ANN401
+        config = getattr(getattr(request, "runtime", None), "config", None) or {}
+        st.ctx = context_from_config(
+            config, agent=self._agent, version=self._version, end_user=self._end_user, runs=self._runs
+        )
+        st.action = self.adapter.to_action(request, st.ctx)
+        ctx, action = st.ctx, st.action
+        if self.status.degraded:
+            raise _Deny("adapter_degraded")
+        rec = self._rec()
+        state = self._io(rec.execution_state, ctx, action.id)
+        if state is ExecState.DONE:
+            raise _Deny("already_executed")
+        if state is ExecState.STARTED:
+            raise _Deny("outcome_unknown")
+        decision = self._decider.decide(action, ctx).model_copy(
+            update={"enforced_by": EnforcedBy.HOOK, "record_phase": RecordPhase.PRE}
+        )
+        request_id = None
+        if decision.outcome is Outcome.ASK:
+            namespace = _namespace(config)
+            request_id = self._io(
+                rec.keyed, ["langgraph.request", ctx.session_id, namespace, action.id, action.args_digest]
+            )
+        self._io(rec.decision, ctx, action, decision, request_id=request_id, stage="pre")
+        if decision.outcome is Outcome.ASK:
+            assert request_id is not None  # noqa: S101 - set just above for ask
+            st.stage = "resolved"
+            self._ask(rec, ctx, action, decision, request_id)
+        elif decision.outcome is not Outcome.ALLOW:
+            raise _Deny(decision.reason_code, record=False)
+        self._io(rec.started, ctx, action, request_id)
+        return _Go(ctx, action)
+
+    def _ask(
+        self, rec: Recorder, ctx: RunContext, action: Action, decision: Decision, request_id: str
+    ) -> None:
+        """Pause for a human; return only if the approval stage recorded an allow for exactly this action."""
+        from langgraph.types import interrupt  # noqa: PLC0415 - optional dependency
+
+        bound = _action_digest(action)
+        card = {
+            "tool": action.resource.tool,
+            "action": f"{action.action.domain}.{action.action.verb}",
+            "reason_code": decision.reason_code,
+            "criticality": decision.criticality.value,
+        }
+        interrupt({"agentgovern": {"request_id": request_id, "action_digest": bound, "card": card}})
+        # Only here after a resume. The resume value is never read: it is a pointer, not an answer.
+        found = self._io(rec.resolution, request_id)
+        if found is None:
+            raise _Deny("human_approval_required")
+        if found.action_digest != bound:
+            raise _Deny("deny_action_identity_mismatch")
+        if found.outcome != "allow":
+            raise _Deny("deny_denied")
+        allowed = Decision(
+            outcome=Outcome.ALLOW,
+            reason_code="allow_approved",
+            criticality=decision.criticality,
+            explanation=_summary("allow_approved"),
+            enforced_by=EnforcedBy.HOOK,
+            record_phase=RecordPhase.PRE,
+        )
+        self._io(rec.decision, ctx, action, allowed, request_id=request_id, stage="resolved")
+
+    def _refuse(self, request: Any, st: _State, deny: _Deny) -> Any:  # noqa: ANN401
+        """An error ToolMessage naming the reason code. It never carries argument text (BX-4)."""
+        if deny.record and st.ctx is not None and st.action is not None:
+            try:  # best effort: evidence of the denial, never a reason to run the tool
+                refusal = deny.decision or _refusal(deny.code)
+                stage: Stage = "reentry" if deny.code in {"already_executed", "outcome_unknown"} else st.stage
+                self._rec().decision(st.ctx, st.action, refusal, request_id=None, stage=stage)
+            except Exception:  # noqa: S110
+                pass
+        from langchain_core.messages import ToolMessage  # noqa: PLC0415 - optional dependency
+
+        call = request.tool_call
+        return ToolMessage(
+            content=f"Refused by agentgovern ({deny.code}). {_summary(deny.code)}",
+            name=str(call.get("name", "")),
+            tool_call_id=str(call.get("id", "")),
+            status="error",
+        )
+
+    def _end(
+        self,
+        go: _Go,
+        *,
+        out: object = None,
+        ok: bool = True,
+        interrupt: bool = False,
+        error: str | None = None,
+    ) -> None:
+        """Record ``tool.result``. The tool already ran, so a failure here never hides its result."""
+        content_digest = None
+        if error is None and not interrupt:
+            status = getattr(out, "status", None)
+            ok = status != "error"
+            content = getattr(out, "content", None)
+            if content is not None:
+                content_digest = digest({"content": str(content)})
+        # a started marker without a result reads as outcome_unknown on the next entry
+        with contextlib.suppress(Exception):
+            self._rec().result(
+                go.ctx, go.action, ok=ok, is_interrupt=interrupt, content_digest=content_digest, error=error
+            )
+
+
+def _namespace(config: Mapping[str, Any]) -> str:
+    configurable = config.get("configurable")
+    ns = configurable.get("checkpoint_ns") if isinstance(configurable, Mapping) else None
+    return str(ns) if ns else ""
+
+
+# ---- default guard ----------------------------------------------------------------------------
+
+_default: LangGraphGuard | None = None
+_default_lock = threading.Lock()
+
+
+def default_guard() -> LangGraphGuard:
+    """The guard ``wrap_tool_call`` uses: the one decider, and the store the CLI would pick."""
+    global _default  # noqa: PLW0603
+    with _default_lock:
+        if _default is None:
+            _default = LangGraphGuard()
+        return _default
+
+
+def set_default_guard(guard: LangGraphGuard | None) -> None:
+    """Replace (or with ``None``, reset) the guard behind the module-level wrappers."""
+    global _default  # noqa: PLW0603
+    with _default_lock:
+        _default = guard
+
+
+def wrap_tool_call(request: Any, execute: Callable[[Any], Any]) -> Any:  # noqa: ANN401
+    """``ToolNode(tools, wrap_tool_call=agentgovern.langgraph.wrap_tool_call)``."""
+    return default_guard().wrap_tool_call(request, execute)
+
+
+async def awrap_tool_call(request: Any, execute: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401
+    """``ToolNode(tools, awrap_tool_call=agentgovern.langgraph.awrap_tool_call)``."""
+    return await default_guard().awrap_tool_call(request, execute)
+
+
+def run_sync_in_loop(
+    fn: Callable[..., Any],
+    request: object,
+    execute: Callable[[Any], Awaitable[Any]],
+) -> Awaitable[Any]:
+    """Run a sync wrapper ``fn(request, sync_execute)`` from async code: the sync ``execute`` hands the
+    coroutine back to the running loop, so nothing blocks the loop itself."""
+    loop = asyncio.get_running_loop()
+
+    async def awaited(req: Any) -> Any:  # noqa: ANN401
+        return await execute(req)
+
+    def sync_execute(req: Any) -> Any:  # noqa: ANN401
+        return asyncio.run_coroutine_threadsafe(awaited(req), loop).result()
+
+    return asyncio.to_thread(fn, request, sync_execute)

@@ -27,6 +27,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+langgraph = [
+    "langgraph>=1.2.24,<1.3",
+    "langgraph-prebuilt>=1.1.3,<1.2",
+]
+
+[project.entry-points."agentgovern.adapters"]
+langgraph = "agentgovern.intake.langgraph.adapter:LangGraphAdapter"
+
 [project.scripts]
 agentgovern = "agentgovern.cli:run"
 
@@ -40,6 +49,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "langchain-core>=0.3,<2",
+    "langgraph>=1.2.24,<1.3",
+    "langgraph-prebuilt>=1.1.3,<1.2",
 ]
 
 [tool.hatch.version]

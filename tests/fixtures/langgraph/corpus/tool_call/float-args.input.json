@@ -1,0 +1,17 @@
+{
+  "declaration": {
+    "action_class": "read"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "rate": 1.25,
+      "values": [
+        0.5,
+        2.0
+      ]
+    },
+    "id": "call_04",
+    "name": "convert"
+  }
+}

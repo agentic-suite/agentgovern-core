@@ -1,0 +1,50 @@
+{
+  "action": {
+    "action": {
+      "domain": "unknown",
+      "verb": "unknown"
+    },
+    "args_digest": "sha256:0466c472ba1be6a35700b1867dea252bc914e46ebb68522cf0a2e3b9c6e8693e",
+    "arguments": {
+      "x": "y"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_03",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "mystery",
+        "reason": "unmapped_tool"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "mystery",
+      "tool": "mystery"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}
