@@ -291,14 +291,18 @@ def test_a_guard_frame_that_waited_past_the_hook_deadline_is_recorded_as_the_hoo
     assert denied["payload"]["enforced_by"] == "hook"
 
 
-def test_an_unreadable_spool_frame_does_not_kill_the_worker(r: Rig) -> None:
+def test_an_unreadable_spool_frame_does_not_kill_the_worker(r: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     spool(r.store, frame(tool_raw(1)), AT)
     (frame_file,) = spool_dir(r.store).glob("*.frame")
-    frame_file.chmod(0)
-    try:
-        svc = service(r)
-        result = svc.drain_spool()
-        assert result.stopped_at == frame_file.name
-        svc.tick()  # never raises
-    finally:
-        frame_file.chmod(0o600)
+    read_bytes = Path.read_bytes
+
+    def unreadable(self: Path) -> bytes:  # chmod 0 does not stop root (the no-network CI job)
+        if self == frame_file:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    svc = service(r)
+    result = svc.drain_spool()
+    assert result.stopped_at == frame_file.name
+    svc.tick()  # never raises
