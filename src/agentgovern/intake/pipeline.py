@@ -1,4 +1,4 @@
-"""The intake path: frame -> normalize -> limits -> redact -> decide -> record (2.3, IN-8, X-6).
+"""The intake path: frame -> normalize -> redact -> limits -> decide -> record (2.3, IN-8, X-6).
 
 One class, :class:`Pipeline`, shared by the daemon and library mode (design/intake.md §2, §7). It runs on
 one thread, the ledger writer's. The path for each frame, in order:
@@ -7,7 +7,7 @@ one thread, the ledger writer's. The path for each frame, in order:
 2. ``adapter.classify`` gives a tool call, a lifecycle event or nothing the adapter understood;
 3. the Action is normalized by the adapter; floats became ``Decimal(repr(f))`` first (Q29) and
    ``args_digest`` is keyed (Q23);
-4. limits (§5), then redaction (the one redactor), then sampling (§22);
+4. redaction (the one redactor), then limits (§5), then sampling (§22);
 5. decide, through the one ``Decider`` seam, with every error a deny;
 6. record through ``dedup.Intake`` (the append is durable before the reply);
 7. reply.
@@ -173,7 +173,7 @@ def _origin(adapter: HookAdapter, raw: Mapping[str, Any]) -> Origin:
 
 
 class Pipeline:
-    """Normalize, limit, redact, decide and record one frame at a time. Not thread safe: one worker."""
+    """Normalize, redact, limit, decide and record one frame at a time. Not thread safe: one worker."""
 
     def __init__(  # noqa: PLR0913 - one keyword per collaborator, all injected
         self,
@@ -503,7 +503,7 @@ class Pipeline:
     # ------------------------------------------------------------------ recording
 
     def _record(self, f: _Frame, c: _Ctx, body: dict[str, Any], rec: _Rec) -> int | Reply | None:
-        """Limits, redact, sample, then append. The seq, ``None`` if sampled out, or a Reply."""
+        """Redact, limit, sample, then append. The seq, ``None`` if sampled out, or a Reply."""
         return self._record_at(f.observed_at, f.recovered, c, body, rec)
 
     def _record_at(
@@ -516,21 +516,27 @@ class Pipeline:
             body["start"] = _ABSENT
         if c.subagent is not None:
             body["subagent"] = c.subagent
-        limited = apply_limits(body, self._limits)
-        body = limited.value
-        if limited.truncated:
-            body["truncated"] = [t.model_dump(mode="json") for t in limited.truncated]
-        red = self._redactor.value(body)
+        red = self._redactor.value(body)  # redact first: a cut secret would escape the redactor (§7.2)
+        body = self._bounded(red.value)
         if self._sampler is not None and rec.cand is not None:
             seen = replace(rec.cand, redaction_hits=len(red.receipts) + placeholder_count(red.value))
             if not self._sampler.admit(c.ctx.session_id, seen):
                 return None
         try:
-            return self._append(c, rec, red.value)
+            return self._append(c, rec, body)
         except Exception:  # the ledger refused or failed: the frame is not recorded
             return Reply(
                 False, reason="audit_sink_error", message="The record could not be written.", recorded=False
             )
+
+    def _bounded(self, redacted: Any) -> dict[str, Any]:  # noqa: ANN401 - the redacted record body
+        """Apply the size limits to an already redacted body; the cuts are listed in ``truncated``."""
+        limited = apply_limits(redacted, self._limits)
+        body = limited.value
+        if limited.truncated:  # field paths can carry untrusted key names, so they are redacted too
+            cuts = [t.model_dump(mode="json") for t in limited.truncated]
+            body["truncated"] = self._redactor.value(cuts, "$.truncated").value
+        return body
 
     def _append(self, c: _Ctx, rec: _Rec, body: Mapping[str, Any]) -> int:
         return self._intake.append(
@@ -715,11 +721,7 @@ class Pipeline:
         }
         if recovered:
             body["recovered"] = True
-        limited = apply_limits(body, self._limits)  # the client's text is untrusted and unbounded (R-5)
-        body = limited.value
-        if limited.truncated:
-            body["truncated"] = [t.model_dump(mode="json") for t in limited.truncated]
-        body = self._redactor.value(body).value
+        body = self._bounded(self._redactor.value(body).value)  # the client's text is untrusted (R-5)
         try:
             seq = self._ledger.append(T_HOOK_ERROR, body).seq
         except Exception:  # the ledger refused or failed: the frame is not recorded

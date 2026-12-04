@@ -308,6 +308,11 @@ def placeholder_count(obj: Any) -> int:  # noqa: ANN401 - any JSON-like value
     return 0
 
 
+def placeholder_spans(text: str) -> list[tuple[int, int]]:
+    """The ``(start, end)`` character span of every redaction placeholder in ``text``, in order."""
+    return [m.span() for m in _PLACEHOLDER.finditer(text)]
+
+
 def redact_text(text: str) -> str:
     """Shortcut: the redacted form of ``text`` under the default rules."""
     return DEFAULT.text(text).value

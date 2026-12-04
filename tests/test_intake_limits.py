@@ -319,3 +319,16 @@ def test_default_config_limits_on_an_oversize_record() -> None:
 def test_truncation_serialises_as_field_original_bytes_rule() -> None:
     out = apply_limits({"a": "x" * 40}, limits(max_field_bytes=20))
     assert out.truncated[0].model_dump() == {"field": "$.a", "original_bytes": 40, "rule": RULE_FIELD}
+
+
+# --------------------------------------------------------------- redaction markers (M2-CR-PIPE-11)
+
+
+@pytest.mark.parametrize("budget", range(20, 60))
+def test_a_cut_never_lands_inside_a_redaction_marker(budget: int) -> None:
+    marker = "secret:aws-access-key[redacted]"
+    text = "a" * 20 + marker + "b" * 40
+    out = apply_limits({"a": text}, limits(max_field_bytes=budget)).value["a"]
+    kept = out[: -len(MARKER)] if out.endswith(MARKER) else out
+    assert "[redacted" not in kept.replace(marker, "")
+    assert "secret:aws" not in kept.replace(marker, "")

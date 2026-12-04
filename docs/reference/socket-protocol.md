@@ -103,8 +103,8 @@ A frame the pipeline refuses as malformed or unclassifiable writes one `hook-err
 The command is `<absolute python> -I -m agentgovern.intake.hookclient claude_code <guard|record> --store <path> --deadline-ms <n> --spool-max-bytes <n>`. `init` writes it into the harness settings with the values from `[capture]` (`hook_deadline_ms`, default 100; `spool_max_bytes`, default 64 MiB). The client reads no config and imports the standard library and a few small modules only, never pydantic.
 
 1. Read stdin, at most 1 MiB. It must be a JSON object.
-2. Build the frame, connect to `daemon.sock`, send it, and read the reply. The whole exchange, connect included, must finish inside `--deadline-ms`.
-3. Guard mode: print `answer` and exit with `exit` (0 or 2). Record mode: the reply must be an ack; print nothing and exit 0.
+2. Build the frame, connect to `daemon.sock`, send it, and read the reply. The whole exchange, connect included, must finish inside `--deadline-ms`, counted from before connect. Connect and send each get the time that is left of that one deadline, so the worst case is the deadline, not twice it.
+3. Guard mode: print `answer` and exit with `exit` (0 or 2). Record mode: the reply must be an ack (a refused frame is then spooled, not lost); print nothing and exit 0.
 
 The client never prints an allow. A guard reply is accepted only if `answer` is empty or valid JSON with `hookSpecificOutput.permissionDecision` equal to `deny`, and `exit` is 0 or 2. Anything else is a failure.
 
@@ -119,7 +119,7 @@ Any failure writes exactly one `hook-error` and, in guard mode, ends in a static
 | `daemon_unreachable` | cannot connect, the connection closed without a reply, the runtime directory is unusable, or in record mode the daemon refused the frame |
 | `daemon_timeout` | no reply inside the deadline |
 | `intake_adapter_failed` | the reply was not valid, in guard mode the daemon gave `ok: false`, or the client itself raised |
-| `spool_failed` | the frame or the error could not be spooled; the client writes one line to stderr instead |
+| `spool_failed` | the frame could not be spooled: this is the reason recorded, and the original reason is in `detail`. If the error itself cannot be spooled either, the client writes one line to stderr instead |
 
 What the client does on a failure, in order:
 

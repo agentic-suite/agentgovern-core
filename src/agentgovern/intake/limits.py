@@ -8,8 +8,10 @@ line length. An over-limit part is cut, never dropped silently: the cut leaves `
 and adds ``{field, original_bytes, rule}`` to the returned ``truncated`` list, and the caller still
 writes the record (IN-7). Strings are cut at a UTF-8 boundary. The input is never modified.
 
-Limits apply after the argument digest is computed and before the redacted record is stored (§5);
-that ordering belongs to the pipeline (2.3). A marker can exceed a limit smaller than ``len(MARKER)``.
+Limits apply after the argument digest is computed and after redaction, before the record is stored
+(§5, §7.2); that ordering belongs to the pipeline (2.3). A cut never lands inside a redaction
+placeholder: it moves back to the placeholder's start, so a placeholder is whole or absent. A marker
+can exceed a limit smaller than ``len(MARKER)``.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from agentgovern.action import Producer, ProducerKind
 from agentgovern.canonical import canonical_bytes
 from agentgovern.config import Capture
 from agentgovern.errors import AgentgovernError
+from agentgovern.redact import placeholder_spans
 
 #: Left in a value wherever part of it was cut. Visible to a reader of the record.
 MARKER = "[truncated]"
@@ -124,8 +127,13 @@ def _blen(text: str) -> int:
 
 
 def _cut(text: str, budget: int) -> str:
-    """``text`` cut to at most ``budget`` UTF-8 bytes, never inside a character."""
-    return text.encode("utf-8", "replace")[: max(budget, 0)].decode("utf-8", "ignore")
+    """``text`` cut to at most ``budget`` UTF-8 bytes, never inside a character or a redaction placeholder."""
+    kept = text.encode("utf-8", "replace")[: max(budget, 0)].decode("utf-8", "ignore")
+    if len(kept) < len(text):
+        for start, end in placeholder_spans(text):
+            if start < len(kept) < end:
+                return kept[:start]
+    return kept
 
 
 def _fit(text: str, limit: int) -> str:
