@@ -1,6 +1,7 @@
-"""Govern a LangGraph agent (design/intake.md §13.1, §16): the tool-call wrappers.
+"""Govern a LangGraph agent (design/intake.md §13.1, §16): ``GovernedToolNode`` and the tool-call wrappers.
 
-    ToolNode(tools, wrap_tool_call=agentgovern.langgraph.wrap_tool_call)
+    from agentgovern.langgraph import GovernedToolNode
+    tools_node = GovernedToolNode(tools)    # replaces ToolNode(tools)
 
 Needs the ``[langgraph]`` extra. Importing this module without it fails with the install command.
 """
@@ -19,6 +20,7 @@ try:
         wrap_tool_call,
     )
     from agentgovern.intake.langgraph.recorder import LedgerRecorder, Recorder, Resolution
+    from agentgovern.intake.langgraph.toolnode import GovernedToolNode
 except ImportError as exc:  # langgraph or langchain-core is not installed
     if (exc.name or "").split(".")[0] not in {"langgraph", "langchain_core", "langchain"}:
         raise
@@ -27,6 +29,7 @@ except ImportError as exc:  # langgraph or langchain-core is not installed
     ) from exc
 
 __all__ = [
+    "GovernedToolNode",
     "LangGraphGuard",
     "LedgerRecorder",
     "Recorder",
