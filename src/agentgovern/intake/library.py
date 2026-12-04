@@ -33,7 +33,10 @@ from agentgovern.clock import SystemClock
 from agentgovern.errors import AgentgovernError
 
 if TYPE_CHECKING:
+    from agentgovern.action import Action
+    from agentgovern.context import RunContext
     from agentgovern.decide.engine import Decider
+    from agentgovern.decision import Decision
     from agentgovern.intake.pipeline import Pipeline
     from agentgovern.record.ledger.dedup import Intake
     from agentgovern.record.ledger.writer import Ledger
@@ -61,6 +64,7 @@ class _Worker:
     def __init__(self, name: str) -> None:
         self._jobs: queue.SimpleQueue[tuple[Callable[[], Any], Future[Any]] | None] = queue.SimpleQueue()
         self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        self._stopped = False
         self._thread.start()
 
     def _loop(self) -> None:
@@ -73,17 +77,39 @@ class _Worker:
             except BaseException as exc:  # handed to the caller
                 future.set_exception(exc)
 
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
     def run(self, fn: Callable[[], T]) -> T:
         if threading.current_thread() is self._thread:
             return fn()
+        if self._stopped:
+            raise RuntimeError("the library engine is closed")
         future: Future[T] = Future()
         self._jobs.put((fn, future))
         return future.result()
 
     def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
         self._jobs.put(None)
         if threading.current_thread() is not self._thread:
             self._thread.join()
+
+
+class _Current:
+    """The Decider the pipeline holds: it asks whichever decider the engine has now."""
+
+    def __init__(self, engine: Library) -> None:
+        self._engine = engine
+
+    def decide(self, action: Action, ctx: RunContext) -> Decision:
+        from agentgovern.decide.engine import default_decider  # noqa: PLC0415
+
+        chosen = self._engine.decider
+        return (chosen if chosen is not None else default_decider()).decide(action, ctx)
 
 
 class Library:
@@ -97,7 +123,7 @@ class Library:
         env: Mapping[str, str] | None = None,
     ) -> None:
         self._store = store
-        self._decider = decider
+        self.decider = decider
         self._env = dict(os.environ if env is None else env)
         self._worker = _Worker("agentgovern-library")
         self._pipeline: Pipeline | None = None
@@ -167,7 +193,6 @@ class Library:
             return self._pipeline
         from agentgovern.clock import TimeGuard  # noqa: PLC0415 - lazy: only when recording
         from agentgovern.config import load_default  # noqa: PLC0415
-        from agentgovern.decide.engine import default_decider  # noqa: PLC0415
         from agentgovern.intake.pipeline import FALLBACK_TYPES, Pipeline  # noqa: PLC0415
         from agentgovern.intake.registry import AdapterRegistry  # noqa: PLC0415
         from agentgovern.intake.sessions import SessionTracker  # noqa: PLC0415
@@ -189,7 +214,7 @@ class Library:
                     ledger=ledger,
                     intake=intake,
                     adapters=AdapterRegistry({}),
-                    decider=self._decider if self._decider is not None else default_decider(),
+                    decider=_Current(self),
                     tracker=SessionTracker(AgentRegistry(path, _CLOCK), _CLOCK),
                     capture=config.capture,
                     guard=guard,
@@ -222,6 +247,8 @@ class Library:
                 self._ledger.close()
             self._intake = self._ledger = self._pipeline = None
 
+        if self._worker.stopped:
+            return
         try:
             self._worker.run(shut)
         finally:
@@ -234,25 +261,24 @@ class Library:
 # open would find the lock held and send frames to a daemon that is not there.
 
 _lock = threading.Lock()
-_shared: dict[tuple[str, int], Library] = {}
+_shared: dict[str, Library] = {}
 
 
-def _key(store: Path | None, decider: object | None) -> tuple[str, int]:
+def _key(store: Path | None) -> str:
     if store is not None:
-        name = str(store.absolute())
-    else:
-        env_home = os.environ.get("AGENTGOVERN_HOME") or ""
-        name = f"default:{env_home}:{os.getcwd()}"
-    return name, id(decider)
+        return str(store.absolute())
+    return f"default:{os.environ.get('AGENTGOVERN_HOME') or ''}:{os.getcwd()}"
 
 
 def acquire(store: Path | None = None, *, decider: Decider | None = None) -> Library:
     """The shared engine for ``store`` (the store the CLI would pick when ``None``). Pair with ``release``."""
-    key = _key(store, decider)
+    key = _key(store)
     with _lock:
         found = _shared.get(key)
         if found is not None:
             found._refs += 1
+            if decider is not None:
+                found.decider = decider  # the caller that decides names the decider (tests inject one)
             return found
         made = Library(store, decider=decider)
         _shared[key] = made
