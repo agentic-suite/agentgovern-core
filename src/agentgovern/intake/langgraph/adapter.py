@@ -187,6 +187,29 @@ class _Go:
     action: Action
 
 
+def _graph_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``config`` with the tool node's own segment dropped from ``checkpoint_ns``.
+
+    LangGraph's namespace ends in the node that is running (``tools:<id>`` at the root graph,
+    ``sub:<id>|tools:<id>`` inside a subgraph). A governed call belongs to the graph that holds that
+    node, so the root graph's calls sit at level ``""`` and a subgraph's calls sit one level down, as a
+    child of the run the root graph's calls used (design §15, D-65).
+    """
+
+    def trimmed(ns: object) -> str:
+        return "|".join(str(ns).split("|")[:-1]) if ns else ""
+
+    configurable = config.get("configurable")
+    out: dict[str, Any] = dict(config)
+    if isinstance(configurable, Mapping):
+        out["configurable"] = dict(configurable)
+        if "checkpoint_ns" in configurable:
+            out["configurable"]["checkpoint_ns"] = trimmed(configurable["checkpoint_ns"])
+    if "checkpoint_ns" in config:
+        out["checkpoint_ns"] = trimmed(config["checkpoint_ns"])
+    return out
+
+
 class _RunIds(OrderedDict[tuple[str, str], str]):
     """Run ids by ``(session, namespace)``, so a child names its real parent. Oldest dropped first."""
 
@@ -326,7 +349,11 @@ class LangGraphGuard:
     def _admit(self, request: Any, st: _State) -> _Go:  # noqa: ANN401
         config = getattr(getattr(request, "runtime", None), "config", None) or {}
         st.ctx = context_from_config(
-            config, agent=self._agent, version=self._version, end_user=self._end_user, runs=self._runs
+            _graph_config(config),
+            agent=self._agent,
+            version=self._version,
+            end_user=self._end_user,
+            runs=self._runs,
         )
         st.action = self.adapter.to_action(request, st.ctx)
         ctx, action = st.ctx, st.action
