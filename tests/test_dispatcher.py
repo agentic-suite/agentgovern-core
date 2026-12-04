@@ -41,7 +41,7 @@ def pair(command: str) -> str:
         ("git commit -m 'push --force'", "git.commit"),
         ("git rebase main", "git.commit"),
         ("git gc", "shell.exec"),
-        ("rm -rf /", "fs.delete"),
+        ("rm -rf /", "shell.exec_destructive"),
         ("rm file.txt", "fs.delete"),
         ("ls -la", "fs.list"),
         ("cat /etc/hosts", "fs.read"),
@@ -147,8 +147,8 @@ def test_the_highest_risk_segment_wins(command: str) -> None:
 
 def test_every_segment_pair_is_listed_in_order() -> None:
     p = parse("ls; git push origin main && rm -rf build | cat")
-    assert p.segments == (("fs", "list"), ("git", "push"), ("fs", "delete"), ("fs", "read"))
-    assert p.pair == ("fs", "delete")
+    assert p.segments == (("fs", "list"), ("git", "push"), ("shell", "exec_destructive"), ("fs", "read"))
+    assert p.pair == ("shell", "exec_destructive")
     assert p.command == "rm"
 
 
@@ -444,3 +444,214 @@ def test_a_script_argument_owns_its_dash_c() -> None:
 )
 def test_flags_are_read_the_way_the_tool_reads_them(command: str, expected: str) -> None:
     assert pair(command) == expected, command
+
+
+# ---- 2.CR review, second pass (M2-CR-NORM-10, 11, 13, 14, #252) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("rm file", "fs.delete"),
+        ("rm -i file", "fs.delete"),
+        ("rmdir d", "fs.delete"),
+        ("unlink f", "fs.delete"),
+        ("rm -r d", "shell.exec_destructive"),
+        ("rm -R d", "shell.exec_destructive"),
+        ("rm -f file", "shell.exec_destructive"),
+        ("rm -rf d", "shell.exec_destructive"),
+        ("rm -fr d", "shell.exec_destructive"),
+        ("rm -ir d", "shell.exec_destructive"),
+        ("rm --recursive d", "shell.exec_destructive"),
+        ("rm --force f", "shell.exec_destructive"),
+        ("rm --recurs d", "shell.exec_destructive"),
+        ("sudo rm -rf /", "shell.exec_destructive"),
+    ],
+)
+def test_rm_with_recursive_or_force_is_destructive(command: str, expected: str) -> None:
+    assert pair(command) == expected
+
+
+_COMMIT_HEREDOC = "git commit -m \"$(cat <<'EOF'\nfix: it's done\n\nsecond 'line\nEOF\n)\""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        _COMMIT_HEREDOC,
+        'git commit -m "$(cat <<EOF\nfix: it\'s done\nEOF\n)"',
+        'git commit -m "$(cat <<"EOF"\nit\'s (open\nEOF\n)"',
+        'git commit -m "$(cat <<-EOF\n\tit\'s )\n\tEOF\n)"',
+    ],
+)
+def test_a_heredoc_in_a_substitution_is_read(command: str) -> None:
+    p = parse(command)
+    assert p.refused is None, p.refused
+    assert p.segments == (("fs", "read"), ("git", "commit"))
+
+
+def test_a_heredoc_body_is_data_for_a_reader() -> None:
+    p = parse("cat <<'EOF'\nrm -rf /\nEOF\nls")
+    assert p.refused is None
+    assert p.segments == (("fs", "read"), ("fs", "list"))
+
+
+def test_the_command_after_a_heredoc_is_still_read() -> None:
+    assert pair("cat <<'EOF'\nhello\nEOF\nrm -rf /") == "shell.exec_destructive"
+    assert pair("cat <<EOF > out.txt\nhello\nEOF") == "fs.write"
+    assert parse("cat <<EOF | grep x\nhello\nEOF").segments == (("fs", "read"), ("search", "code"))
+
+
+def test_an_unquoted_heredoc_body_still_runs_its_substitutions() -> None:
+    assert pair("cat <<EOF\n$(rm -rf /)\nEOF") == "shell.exec_destructive"
+    assert pair("cat <<EOF\n`rm -rf /`\nEOF") == "shell.exec_destructive"
+    assert pair("cat <<'EOF'\n$(rm -rf /)\nEOF") == "fs.read"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF\nrm -rf /\nEOF",
+        "bash <<'EOF'\nrm -rf /\nEOF",
+        "sh <<-EOF\n\trm -rf /\n\tEOF",
+        "cat <<EOF | sh\nrm -rf /\nEOF",
+    ],
+)
+def test_a_heredoc_fed_to_a_shell_does_not_lower_the_risk(command: str) -> None:
+    p = parse(command)
+    assert p.pair in {("shell", "exec_destructive"), ("unknown", "unknown")}
+
+
+def test_an_unterminated_heredoc_is_refused_not_skipped() -> None:
+    p = parse("cat <<EOF\nrm -rf /")
+    assert p.pair == ("unknown", "unknown")
+    assert p.refused is not None
+    assert "heredoc" in p.refused
+    assert pair("echo $((1 << x))\nrm -rf /") == "shell.exec_destructive"  # a shift, not a heredoc
+    assert parse("(( 1 << x ))\nrm -rf /").pair == ("unknown", "unknown")
+
+
+def test_a_here_string_is_not_a_heredoc() -> None:
+    assert pair("cat <<< hello\nrm -rf /") == "shell.exec_destructive"
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("git -c user.name=x status", "git.read"),
+        ("git -c user.email=a@b.c log", "git.read"),
+        ("git -c color.ui=always diff", "git.read"),
+        ("git -c core.quotepath=false status", "git.read"),
+        ("git -c init.defaultBranch=main status", "git.read"),
+        ("git -c advice.detachedHead=false status", "git.read"),
+        ("git -c USER.NAME=x status", "git.read"),
+        ("git -c core.fsmonitor=evil status", "shell.exec"),
+        ("git -c core.sshCommand=evil fetch", "shell.exec"),
+        ("git -c alias.x=!evil x", "shell.exec"),
+        ("git -c user.name=x -c core.pager=evil log", "shell.exec"),
+        ("git -c core.fsmonitor=evil push --force", "git.force_push"),
+        ("git --config-env=core.fsmonitor=VAR status", "shell.exec"),
+        ("git --config-env core.fsmonitor=VAR status", "shell.exec"),
+        ("git --config-env=user.name=VAR status", "git.read"),
+        ("git -C d -c core.hooksPath=x status", "shell.exec"),
+        ("GIT_SSH_COMMAND=evil git fetch", "shell.exec"),
+        ("GIT_SSH=evil git fetch", "shell.exec"),
+        ("GIT_EXTERNAL_DIFF=evil git diff", "shell.exec"),
+        ("GIT_PAGER=evil git log", "shell.exec"),
+        ("PAGER=evil git log", "shell.exec"),
+        ("EDITOR=evil git commit", "shell.exec"),
+        ("VISUAL=evil git commit", "shell.exec"),
+        ("GIT_EDITOR=evil git commit", "shell.exec"),
+        ("LD_PRELOAD=x.so ls", "shell.exec"),
+        ("LD_LIBRARY_PATH=/x ls", "shell.exec"),
+        ("DYLD_INSERT_LIBRARIES=x ls", "shell.exec"),
+        ("PATH=/evil ls", "shell.exec"),
+        ("BASH_ENV=x ls", "shell.exec"),
+        ("ENV=x ls", "shell.exec"),
+        ("PROMPT_COMMAND=x ls", "shell.exec"),
+        ("GIT_CONFIG_COUNT=1 git status", "shell.exec"),
+        ("GIT_CONFIG_GLOBAL=x git status", "shell.exec"),
+        ("GIT_EXEC_PATH=/x git status", "shell.exec"),
+        ("env LD_PRELOAD=x ls", "shell.exec"),
+        ("sudo PATH=/x ls", "shell.exec"),
+        ("LD_PRELOAD=x rm -rf /", "shell.exec_destructive"),
+        ("LD_PRELOAD=x bash -c ls", "shell.exec"),
+        ("BASH_ENV=x", "shell.exec"),
+        ("FOO=1 ls", "fs.list"),
+        ("GIT_AUTHOR_NAME=x git commit", "git.commit"),
+    ],
+)
+def test_git_config_and_loader_assignments_can_run_commands(command: str, expected: str) -> None:
+    assert pair(command) == expected, command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("git checkout .", "git.reset_hard"),
+        ("git checkout -- file.txt", "git.reset_hard"),
+        ("git checkout main -- src", "git.reset_hard"),
+        ("git checkout main", "git.branch"),
+        ("git checkout -b new", "git.branch"),
+        ("git restore file.txt", "git.reset_hard"),
+        ("git restore .", "git.reset_hard"),
+        ("git restore --worktree file", "git.reset_hard"),
+        ("git restore --staged --worktree file", "git.reset_hard"),
+        ("git restore -SW file", "git.reset_hard"),
+        ("git restore --staged file", "git.commit"),
+        ("git restore -S file", "git.commit"),
+        ("git branch -D old", "git.reset_hard"),
+        ("git branch --delete --force old", "git.reset_hard"),
+        ("git branch -d -f old", "git.reset_hard"),
+        ("git branch -df old", "git.reset_hard"),
+        ("git branch -fd old", "git.reset_hard"),
+        ("git branch -d old", "git.branch"),
+        ("git branch --delete old", "git.branch"),
+        ("git branch new", "git.branch"),
+        ("git stash drop", "git.reset_hard"),
+        ("git stash drop stash@{1}", "git.reset_hard"),
+        ("git stash clear", "git.reset_hard"),
+        ("git stash", "git.commit"),
+        ("git stash pop", "git.commit"),
+        ("git stash push -m x", "git.commit"),
+        ("cp -f a b", "fs.copy"),
+        ("scp a host:/x", "http.upload"),
+        ("scp a user@host:/x", "http.upload"),
+        ("scp -r -P 22 a user@host:", "http.upload"),
+        ("scp a user@[::1]:/x", "http.upload"),
+        ("rsync -a src host:dst", "http.upload"),
+        ("rsync -a src user@host:dst", "http.upload"),
+        ("rsync -a src rsync://host/mod", "http.upload"),
+        ("rsync -a src host::mod", "http.upload"),
+        ("scp a b", "fs.copy"),
+        ("scp ./a:b c", "fs.copy"),
+        ("rsync -a src dst/", "fs.copy"),
+        ("rsync -a --delete src host:dst", "fs.delete"),  # a tie of high: the first rule stays
+        ("uniq in out", "fs.write"),
+        ("uniq -c in out", "fs.write"),
+        ("uniq -f 1 in", "shell.exec_readonly"),
+        ("uniq in", "shell.exec_readonly"),
+        ("uniq", "shell.exec_readonly"),
+        ("xxd -r in out", "fs.write"),
+        ("xxd -r -p in out", "fs.write"),
+        ("xxd -revert in out", "fs.write"),
+        ("xxd -r in", "fs.read"),
+        ("xxd in out", "fs.read"),
+        ("xxd in", "fs.read"),
+        ("hostname newname", "shell.exec"),
+        ("hostname", "shell.exec_readonly"),
+        ("hostname -s", "shell.exec_readonly"),
+        ("history -c", "shell.exec"),
+        ("history -w", "shell.exec"),
+        ("history -cw", "shell.exec"),
+        ("history", "shell.exec_readonly"),
+        ("history 20", "shell.exec_readonly"),
+    ],
+)
+def test_state_changing_forms_map_to_their_pair(command: str, expected: str) -> None:
+    assert pair(command) == expected, command
+
+
+def test_an_expanded_argument_could_hold_the_worktree_flag() -> None:
+    assert parse("git restore --staged $X").pair == ("unknown", "unknown")
+    assert parse("git stash $X").pair == ("unknown", "unknown")

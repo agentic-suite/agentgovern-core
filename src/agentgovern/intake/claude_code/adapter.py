@@ -29,7 +29,16 @@ from importlib import resources
 from typing import Any
 
 from agentgovern._version import __version__
-from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCall, Result, normalize
+from agentgovern.action import (
+    Action,
+    Principal,
+    Producer,
+    ProducerKind,
+    RawCall,
+    Result,
+    fold_table,
+    normalize,
+)
 from agentgovern.canonical import digest, sorted_json
 from agentgovern.config import parse_toml
 from agentgovern.context import HarnessName, RunContext
@@ -60,7 +69,9 @@ _GENERIC_HINT = "Use a narrower action or ask the owner to change the policy."
 def tool_table() -> Mapping[str, str]:
     """Built-in tool name -> ``domain.verb`` or ``@shell`` (``tools.toml``, the harness table)."""
     text = (resources.files("agentgovern.intake.claude_code") / "tools.toml").read_text(encoding="utf-8")
-    return dict(parse_toml(text)["tools"])
+    table = dict(parse_toml(text)["tools"])
+    fold_table(table)  # two keys that fold to one name are an error, not "last wins"
+    return table
 
 
 def _manifest() -> AdapterManifest:

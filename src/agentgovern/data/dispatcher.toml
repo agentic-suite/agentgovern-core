@@ -11,6 +11,10 @@
 #   flag_chars     letters inside a short flag cluster (-rf has r and f)
 #   arg_prefix     any non-flag argument starting with one of these
 #   token_re       a regex matched against any argument token in skeleton form
+#   require        a list of groups; every group needs one flag (--long, or -c for one letter in a cluster)
+#   unless         flags that, when present, stop the rule from matching (same spelling as require)
+#   min_positional the least number of non-flag arguments (after the command word)
+#   last_re        a regex matched against the last non-flag argument in skeleton form
 #   pair           "domain.verb"
 
 schema = "agentgovern.dispatcher.v1"
@@ -71,9 +75,28 @@ positional = 1
 [wrappers.xargs]
 value_flags = ["-n", "-I", "-P", "-L", "-d", "-E", "-s", "-a"]
 
+# `git -c KEY=VALUE` and `--config-env KEY=ENV` run a command for most keys (core.fsmonitor, core.sshCommand,
+# alias.x=!cmd, core.pager). Only these keys are known not to; any other key makes the segment shell.exec.
+# An entry ending in ".*" is a section prefix. Keys are compared in lower case.
+[git]
+safe_config = ["user.name", "user.email", "color.*", "core.quotepath", "init.defaultbranch", "advice.*"]
+
+# A prefix assignment (or `env NAME=x`) of one of these changes what the command loads or runs. The segment
+# is at least shell.exec. An entry ending in "*" is a name prefix (case-sensitive, as the shell reads names).
+[assignments]
+risky = [
+  "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER", "EDITOR", "VISUAL", "GIT_EDITOR",
+  "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_*", "PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "GIT_CONFIG*",
+  "GIT_EXEC_PATH",
+]
+
 # Flags that take a value, per command, so the value is not read as the subcommand.
 [commands.git]
-value_flags = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]
+value_flags = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]
+[commands.uniq]
+value_flags = ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"]
+[commands.xxd]
+value_flags = ["-s", "-l", "-c", "-g", "-o", "-n"]
 [commands.curl]
 value_flags = ["-X", "--request", "-H", "--header", "-o", "--output", "-d", "--data", "-u", "--user"]
 
@@ -149,10 +172,65 @@ sub = ["checkout", "restore", "switch"]
 flag_chars = ["f"]
 pair = "git.reset_hard"
 
+# Discards uncommitted work: `checkout .` and `checkout -- <path>`, `restore <path>` (the working tree),
+# `branch -D`, `stash drop` and `stash clear`.
+[[rules]]
+commands = ["git"]
+sub = ["checkout"]
+token_re = "^(\\.|--)$"
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["restore"]
+unless = ["--staged", "-S"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["restore"]
+flags = ["--worktree"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["restore"]
+flag_chars = ["W"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["branch"]
+flag_chars = ["D"]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["branch"]
+require = [["--delete", "-d"], ["--force", "-f"]]
+pair = "git.reset_hard"
+
+[[rules]]
+commands = ["git"]
+sub = ["stash"]
+token_re = "^(drop|clear)$"
+pair = "git.reset_hard"
+
 # ---- files -------------------------------------------------------------------------------------
 [[rules]]
 commands = ["rm", "rmdir", "unlink"]
 pair = "fs.delete"
+
+# rm -r, -R, -f (also in a cluster such as -rf) and --recursive or --force name shell.exec_destructive.
+[[rules]]
+commands = ["rm"]
+flags = ["--recursive", "--force"]
+pair = "shell.exec_destructive"
+
+[[rules]]
+commands = ["rm"]
+flag_chars = ["r", "R", "f"]
+pair = "shell.exec_destructive"
 
 [[rules]]
 commands = ["ls", "dir", "tree", "find", "fd", "du", "df"]
@@ -243,6 +321,24 @@ commands = ["rsync"]
 flag_chars = ["e"]
 pair = "shell.exec"
 
+# A remote destination (host:path, user@host:path, host::module, rsync://host/...) sends files out.
+[[rules]]
+commands = ["scp", "rsync"]
+last_re = "^(([^/\\s@:]+@)?(\\[[^\\]]+\\]|[^/\\s@:]+):|[a-z][a-z0-9+.-]*://)"
+pair = "http.upload"
+
+# uniq IN OUT and xxd -r IN OUT write OUT.
+[[rules]]
+commands = ["uniq"]
+min_positional = 2
+pair = "fs.write"
+
+[[rules]]
+commands = ["xxd"]
+require = [["-r", "-revert"]]
+min_positional = 2
+pair = "fs.write"
+
 [[rules]]
 commands = ["mv"]
 pair = "fs.move"
@@ -263,6 +359,17 @@ pair = "search.code"
 [[rules]]
 commands = ["echo", "printf", "pwd", "cd", "whoami", "id", "date", "uname", "hostname", "which", "type", "ps", "true", "false", "test", "sleep", "uptime", "basename", "dirname", "sort", "uniq", "tr", "cut", "diff", "jq", "seq", "man", "help", "history"]
 pair = "shell.exec_readonly"
+
+# hostname NAME sets the host name; history -c clears and -w rewrites the history file.
+[[rules]]
+commands = ["hostname"]
+min_positional = 1
+pair = "shell.exec"
+
+[[rules]]
+commands = ["history"]
+flag_chars = ["c", "w"]
+pair = "shell.exec"
 
 [[rules]]
 commands = ["env", "printenv"]
