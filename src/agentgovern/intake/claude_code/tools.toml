@@ -1,0 +1,70 @@
+# Claude Code built-in tool name -> canonical "domain.verb" (design/intake.md §4.2).
+# Source: the tools reference of the Claude Code docs (names are the exact strings hooks receive).
+# Rules: a tool that runs a command goes to the shell dispatcher ("@shell"); a tool with an
+# obvious canonical pair gets it; everything else gets the "tool" domain, verb = its action class.
+# When in doubt the higher class is used. A test checks every pair against the vocabulary and that
+# every tool in the reference has an entry. MCP tools (mcp__<server>__<tool>) are not listed here.
+
+schema = "agentgovern.claude-code-tools.v1"
+
+[tools]
+# Commands
+Bash = "@shell"
+PowerShell = "@shell"
+Monitor = "@shell"
+REPL = "shell.exec"
+Workflow = "shell.exec"
+# Files
+Read = "fs.read"
+LSP = "fs.read"
+Glob = "fs.list"
+Grep = "search.code"
+Write = "fs.write"
+Edit = "fs.write"
+NotebookEdit = "fs.write"
+EnterWorktree = "fs.write"
+ExitWorktree = "fs.write"
+# Web
+WebFetch = "http.get"
+WebSearch = "search.web"
+# Sends data out of the machine
+Artifact = "tool.external_send"
+SendUserFile = "tool.external_send"
+SendFeedback = "tool.external_send"
+ShareOnboardingGuide = "tool.external_send"
+RemoteTrigger = "tool.external_send"
+PushNotification = "notify.push"
+# Agent and session state it owns
+Agent = "tool.write"
+SendMessage = "tool.write"
+SubagentHandback = "tool.write"
+Skill = "tool.write"
+AskUserQuestion = "tool.write"
+EnterPlanMode = "tool.write"
+ExitPlanMode = "tool.write"
+EndConversation = "tool.write"
+TodoWrite = "tool.write"
+TaskCreate = "tool.write"
+TaskUpdate = "tool.write"
+TaskStop = "tool.write"
+CronCreate = "tool.write"
+CronDelete = "tool.write"
+ScheduleWakeup = "tool.write"
+ReportFindings = "tool.write"
+propose_skills = "tool.write"
+SuggestPluginInstall = "tool.write"
+SuggestSkills = "tool.write"
+# Reads of its own state or of connected servers
+TaskGet = "tool.read"
+TaskList = "tool.read"
+TaskOutput = "tool.read"
+CronList = "tool.read"
+ListAgents = "tool.read"
+ListMcpResourcesTool = "tool.read"
+ReadMcpResourceTool = "tool.read"
+ListPlugins = "tool.read"
+ListSkills = "tool.read"
+SearchPlugins = "tool.read"
+SearchSkills = "tool.read"
+ToolSearch = "tool.read"
+WaitForMcpServers = "tool.read"

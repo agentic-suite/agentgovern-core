@@ -30,6 +30,9 @@ classifiers = [
 [project.scripts]
 agentgovern = "agentgovern.cli:run"
 
+[project.entry-points."agentgovern.adapters"]
+claude_code = "agentgovern.intake.claude_code.adapter:ADAPTER"
+
 [project.urls]
 Source = "https://github.com/agentic-suite/agentgovern-core"
 
