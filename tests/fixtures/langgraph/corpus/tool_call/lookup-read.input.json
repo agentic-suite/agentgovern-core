@@ -1,0 +1,14 @@
+{
+  "declaration": {
+    "action_class": "read",
+    "data_class": "internal"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "order_id": "ord_1001"
+    },
+    "id": "call_02",
+    "name": "lookup_order"
+  }
+}

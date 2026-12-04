@@ -1,0 +1,15 @@
+{
+  "declaration": {
+    "action_class": "money",
+    "credential": "ref:bank"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "amount": "100",
+      "to": "acct_9"
+    },
+    "id": "call_08",
+    "name": "transfer"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "declaration": {
+    "action_class": "external_send",
+    "data_class": "customer",
+    "human_gate": "required"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "body": "hello",
+      "to": "ada@example.com"
+    },
+    "id": "call_07",
+    "name": "send_mail"
+  }
+}

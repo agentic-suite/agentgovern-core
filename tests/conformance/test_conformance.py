@@ -8,27 +8,34 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from agentgovern import builders
 from agentgovern.action import Action
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decision import Decision
 from agentgovern.intake.contract import Inbound, Lifecycle, ToolCall, Unknown
+from agentgovern.intake.langgraph.adapter import LangGraphAdapter
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
 from agentgovern.testing.conformance import CorpusError, fail_closed, fault_inputs, load_corpus, run
 from agentgovern.testing.conformance.runner import Finding, Report
 from tests.fixtures.adapters.broken.adapter import BrokenAdapter
 from tests.fixtures.adapters.good.adapter import GoodAdapter
+from tests.fixtures.langgraph.decode import decode as decode_langgraph
 from tests.intake.sample_adapters import SampleFramework, make_manifest
 
 pytestmark = pytest.mark.req("IN-82")
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "adapters" / "corpus"
+LANGGRAPH_CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "langgraph" / "corpus"
 #: Adapters that must pass on their corpus. A real adapter adds a row in the item that builds it.
-PASSING: list[tuple[Any, Path]] = [(GoodAdapter(), CORPUS)]
+PASSING: list[tuple[Any, Path]] = [(GoodAdapter(), CORPUS), (LangGraphAdapter(), LANGGRAPH_CORPUS)]
+#: A framework adapter receives objects, so its row needs a function from corpus bytes to its input.
+DECODERS: dict[str, Callable[[bytes], object]] = {"langgraph": decode_langgraph}
 
 
 def checks(report: Report) -> set[int]:
@@ -51,10 +58,13 @@ def edit(corpus: Path, case: str, **changes: Any) -> None:
 
 
 @pytest.mark.parametrize(("adapter", "corpus_dir"), PASSING, ids=lambda v: getattr(v, "name", None))
-def test_conforming_adapters_pass(adapter: Any, corpus_dir: Path, tmp_path: Path) -> None:
-    report = run(adapter, corpus_dir, tmp_path)
+def test_conforming_adapters_pass(
+    adapter: Any, corpus_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(builders, "__version__", "0.1.0")  # the corpus pins the producer version
+    report = run(adapter, corpus_dir, tmp_path, decode=DECODERS.get(adapter.manifest.name))
     assert report.passed, report.render()
-    assert report.cases == 4
+    assert report.cases == len(load_corpus(corpus_dir))
 
 
 def test_broken_sample_fails_on_faults_and_g31(tmp_path: Path) -> None:

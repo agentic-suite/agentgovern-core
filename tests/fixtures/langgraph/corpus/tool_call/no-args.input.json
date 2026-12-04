@@ -1,0 +1,12 @@
+{
+  "declaration": {
+    "action_class": "read",
+    "data_class": "public"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {},
+    "id": "call_05",
+    "name": "ping"
+  }
+}

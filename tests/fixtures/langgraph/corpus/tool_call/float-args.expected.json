@@ -1,0 +1,60 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "read"
+    },
+    "args_digest": "sha256:76673856a2315dd11ee07f10c71d3173753c8b4464b6223103eb9ec03bc7f4d3",
+    "arguments": {
+      "rate": "1.25",
+      "values": [
+        "0.5",
+        "2.0"
+      ]
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_04",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "declaration": {
+          "action_class": "read",
+          "credential": null,
+          "digest": "sha256:3890dc281d4426ab92acc7b4250761e8c539ff959ffb74a716c01da2d52be2d1",
+          "human_gate": "default",
+          "source": "builder"
+        },
+        "raw_tool": "convert"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "convert",
+      "tool": "convert"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}

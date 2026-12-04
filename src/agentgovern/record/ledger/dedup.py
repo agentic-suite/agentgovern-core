@@ -220,6 +220,15 @@ class Intake:
             )
         return IntakeResult(env.seq, env.hash, False)
 
+    def lookup(self, *, session_id: str, span_id: str, step_type: str) -> IntakeResult | None:
+        """The record that holds this key inside the window, or ``None``. Appends nothing."""
+        key, _ = self._key_parts("", {}, session_id, step_type, span_id)
+        cutoff = self._guard.now().timestamp() - self.window_seconds
+        found = self._con.execute(
+            "SELECT seq, hash FROM dedup WHERE key = ? AND ts > ?", (key, cutoff)
+        ).fetchone()
+        return None if found is None else IntakeResult(found[0], found[1], True)
+
     def _key_parts(
         self, type: str, payload: Mapping[str, Any], session_id: str, step_type: str, span_id: str | None
     ) -> tuple[str, dict[str, Any]]:

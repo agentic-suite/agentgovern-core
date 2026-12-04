@@ -1,0 +1,57 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "money"
+    },
+    "args_digest": "sha256:9f9e95526f76a477012a998fe8b9d4b9e17309b6f57575b56ff3e201429e858d",
+    "arguments": {
+      "amount": "100",
+      "to": "acct_9"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "langgraph",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "call_08",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "sdk",
+      "name": "agentgovern",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {
+        "declaration": {
+          "action_class": "money",
+          "credential": "ref:bank",
+          "digest": "sha256:e7927ae1f402ee912ae41fe5ee9315a4269fd62decce2b74b369433cffaab6a3",
+          "human_gate": "default",
+          "source": "builder"
+        },
+        "raw_tool": "transfer"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "transfer",
+      "tool": "transfer"
+    },
+    "result": null
+  },
+  "inbound": "tool_call"
+}

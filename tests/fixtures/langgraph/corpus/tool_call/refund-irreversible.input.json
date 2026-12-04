@@ -1,0 +1,16 @@
+{
+  "declaration": {
+    "action": "payment.refund",
+    "action_class": "irreversible",
+    "data_class": "customer"
+  },
+  "event": "tool_call",
+  "tool_call": {
+    "args": {
+      "amount": "12.50",
+      "order_id": "ord_1001"
+    },
+    "id": "call_01",
+    "name": "refund"
+  }
+}
