@@ -122,7 +122,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from agentgovern.canonical import sorted_json  # noqa: PLC0415
 
     flag = Path(args.home) if getattr(args, "home", None) else None
-    ctx = doctor.build_context(env=dict(os.environ), cwd=Path.cwd(), home=Path.home(), flag=flag)
+    from agentgovern.intake.claude_code import health  # noqa: PLC0415
+
+    ctx = doctor.build_context(
+        env=dict(os.environ),
+        cwd=Path.cwd(),
+        home=Path.home(),
+        flag=flag,
+        managed_dirs=health.default_managed_dirs(sys.platform),
+        claude_probe=health.probe_claude_version,
+    )
     results = doctor.run_checks(ctx)
     if args.json:
         print(sorted_json(doctor.document(results, explain=args.explain)))
