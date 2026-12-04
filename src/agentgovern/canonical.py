@@ -74,6 +74,22 @@ def _encode(obj: Any) -> str:  # noqa: ANN401, PLR0911 - any JSON-like value
     raise TypeError(f"type {type(obj).__name__} is not allowed in canonical data")
 
 
+def decimalize(obj: Any) -> Any:  # noqa: ANN401 - any JSON-like value
+    """Copy of ``obj`` with every float replaced by ``Decimal(repr(f))`` (Q29).
+
+    The same value always gives the same digest, and the record keeps the exact text. Dicts and
+    lists are rebuilt; any other value is returned as is. A non-finite float becomes a non-finite
+    ``Decimal``, which the encoder refuses with ``ValueError``.
+    """
+    if isinstance(obj, float):
+        return Decimal(repr(obj))
+    if isinstance(obj, Mapping):
+        return {k: decimalize(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple):
+        return [decimalize(v) for v in obj]
+    return obj
+
+
 def canonical_bytes(obj: Any) -> bytes:  # noqa: ANN401 - any JSON-like value
     """Encode ``obj`` as canonical JSON bytes."""
     try:

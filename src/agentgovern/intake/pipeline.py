@@ -1,0 +1,582 @@
+"""The intake path: frame -> normalize -> limits -> redact -> decide -> record (2.3, IN-8, X-6).
+
+One class, :class:`Pipeline`, shared by the daemon and library mode (design/intake.md §2, §7). It runs on
+one thread, the ledger writer's. The path for each frame, in order:
+
+1. validate the frame and look the adapter up;
+2. ``adapter.classify`` gives a tool call, a lifecycle event or nothing the adapter understood;
+3. the Action is normalized by the adapter; floats became ``Decimal(repr(f))`` first (Q29) and
+   ``args_digest`` is keyed (Q23);
+4. limits (§5), then redaction (the one redactor), then sampling (§22);
+5. decide, through the one ``Decider`` seam, with every error a deny;
+6. record through ``dedup.Intake`` (the append is durable before the reply);
+7. reply.
+
+Every guard-path error is a deny. A frame the adapter cannot classify, or that raises, writes one
+``hook-error`` record. A ledger failure is a deny with ``audit_sink_error`` and nothing recorded.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from agentgovern.action import Action, keyed_args_digest
+from agentgovern.canonical import decimalize, sorted_json
+from agentgovern.clock import TimeGuard
+from agentgovern.config import Capture
+from agentgovern.context import RunContext
+from agentgovern.decide.engine import Decider
+from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
+from agentgovern.errors import AgentgovernError
+from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknown
+from agentgovern.intake.limits import Limits, apply_limits
+from agentgovern.intake.registry import AdapterRegistry
+from agentgovern.intake.sampling import Candidate, Sampler
+from agentgovern.intake.sessions import Origin, SessionTracker
+from agentgovern.intake.usage import read_usage
+from agentgovern.record.events.authz import Evidence, derive_authorization
+from agentgovern.record.ledger.dedup import Intake, keyed_digest, local_key
+from agentgovern.record.ledger.envelope import GAP_TYPE, ts_text
+from agentgovern.record.ledger.writer import Ledger
+from agentgovern.redact import DEFAULT, Redactor, placeholder_count
+from agentgovern.registry import derive_agent_id, new_run_context
+
+__all__ = ["FALLBACK_TYPES", "Pipeline", "Reply", "deny_decision"]
+
+_P = "agentgovern."
+T_DECISION = f"{_P}decision.evaluated.v1"
+T_DENIED = f"{_P}denied.v1"
+T_RESULT = f"{_P}tool.result.v1"
+T_HOOK_ERROR = f"{_P}hook-error.v2"
+T_USAGE = f"{_P}usage.v1"
+T_SUMMARY = f"{_P}sampling-summary.v1"
+
+#: Event types that may be keyed by content and time when the input has no span id (ledger §10, Q15).
+FALLBACK_TYPES: tuple[str, ...] = tuple(
+    f"{_P}{name}.v1"
+    for name in (
+        "session.started",
+        "session.ended",
+        "subagent.started",
+        "subagent.stopped",
+        "prompt.submitted",
+        "harness-event",
+        "sampling-summary",
+        "usage",
+        "run.started",
+        "run.ended",
+    )
+)
+
+_PRE_SURFACE = "PreToolUse"
+_DENIED_SURFACE = "PermissionDenied"
+_USAGE_SURFACES = frozenset({"Stop", "SubagentStop", "SessionEnd"})
+_MODES = frozenset({"guard", "record"})
+_PHASES = frozenset({"pre", "post", "event"})
+_ABSENT = "absent"
+_MAX_OFFSETS = 1024
+#: Gate for content in a record (design §11): the privacy mode must allow it, and so must the flag.
+_CONTENT_MODES = frozenset({"truncated", "full"})
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What the pipeline answers for one frame.
+
+    ``recorded`` is False only when the ledger could not take the record (a retryable failure); every
+    other outcome, including a recorded ``hook-error``, is ``True`` and must not be replayed.
+    """
+
+    ok: bool
+    payload: dict[str, Any] = field(default_factory=dict)
+    reason: str | None = None
+    message: str | None = None
+    recorded: bool = True
+
+
+def deny_decision(reason: str, explanation: str) -> Decision:
+    """A deny. Every error on the decide path ends here, never in an allow (R-1, I1)."""
+    return Decision(
+        outcome=Outcome.DENY, reason_code=reason, criticality=Criticality.HIGH, explanation=explanation
+    )
+
+
+@dataclass(frozen=True)
+class _Frame:
+    """One frame being taken: its fields, its adapter and whether it is a spool replay."""
+
+    phase: str
+    mode: str
+    observed_at: int
+    raw: dict[str, Any]
+    adapter: HookAdapter
+    recovered: bool
+
+
+@dataclass(frozen=True)
+class _Ctx:
+    ctx: RunContext
+    opened: bool
+    subagent: dict[str, str | None] | None
+
+
+@dataclass(frozen=True)
+class _Rec:
+    """What one keyed record needs besides the body."""
+
+    type: str
+    step: str
+    span_id: str | None = None
+    cand: Candidate | None = None
+
+
+class _FrameError(Exception):
+    """The frame cannot be taken (malformed)."""
+
+
+def _iso(ms: int) -> str:
+    return ts_text(datetime.fromtimestamp(ms / 1000, tz=UTC))
+
+
+def _opt(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _full(event_type: str) -> str:
+    return event_type if event_type.startswith(_P) else f"{_P}{event_type}.v1"
+
+
+def _origin(adapter: HookAdapter, raw: Mapping[str, Any]) -> Origin:
+    harness = adapter.manifest.harness.value
+    cwd = raw.get("cwd")
+    project = cwd if isinstance(cwd, str) and cwd.startswith("/") else "/"
+    return Origin(agent_id=derive_agent_id(harness, project, f"/{harness}"), harness=harness, project=project)
+
+
+class Pipeline:
+    """Normalize, limit, redact, decide and record one frame at a time. Not thread safe: one worker."""
+
+    def __init__(  # noqa: PLR0913 - one keyword per collaborator, all injected
+        self,
+        *,
+        ledger: Ledger,
+        intake: Intake,
+        adapters: AdapterRegistry,
+        decider: Decider,
+        tracker: SessionTracker,
+        capture: Capture,
+        guard: TimeGuard,
+        redactor: Redactor = DEFAULT,
+        home: Path | None = None,
+    ) -> None:
+        self._ledger = ledger
+        self._intake = intake
+        self._adapters = adapters
+        self._decider = decider
+        self._tracker = tracker
+        self._capture = capture
+        self._guard = guard
+        self._redactor = redactor
+        self._home = home
+        self._limits = Limits.from_capture(capture)
+        self._key = local_key(ledger)[0]
+        self._sampler = (
+            Sampler(self._key, capture.sample_per_10000) if capture.sample_per_10000 < 10_000 else None
+        )
+        self._offsets: dict[str, int] = {}
+
+    # ------------------------------------------------------------------ entry
+
+    def handle(self, phase: str, payload: object, *, recovered: bool = False) -> Reply:
+        """Take one frame body payload and answer it. Total: it never raises."""
+        try:
+            f = self._parse(phase, payload, recovered)
+        except _FrameError as bad:
+            return self._reject(payload, "socket_protocol_error", str(bad))
+        except AgentgovernError as err:
+            return self._reject(payload, err.reason, err.message)
+        try:
+            return self._take(f)
+        except Exception as exc:  # the decide path never raises: any failure is a deny
+            return self._failed(f, exc)
+
+    def deny_reply(self, phase: str, payload: object, reason: str, explanation: str) -> Reply:
+        """The immediate deny a full queue answers (backpressure). Records nothing."""
+        refused = Reply(False, reason=reason, message=explanation)
+        try:
+            f = self._parse(phase, payload, False)
+        except (_FrameError, AgentgovernError):
+            return refused
+        if phase == "pre" and f.mode == "guard":
+            return self._answer(f, deny_decision(reason, explanation), _PRE_SURFACE, None) or refused
+        return refused
+
+    # ------------------------------------------------------------------ parse
+
+    def _parse(self, phase: str, payload: object, recovered: bool) -> _Frame:
+        if phase not in _PHASES or not isinstance(payload, Mapping):
+            raise _FrameError("the frame has no usable payload")
+        name, mode, observed, raw = (payload.get(k) for k in ("adapter", "mode", "observed_at", "raw"))
+        if not isinstance(name, str) or mode not in _MODES or not isinstance(raw, dict):
+            raise _FrameError("the frame payload needs adapter, mode and raw")
+        if type(observed) is not int or observed < 0:
+            raise _FrameError("observed_at must be an integer in milliseconds")
+        return _Frame(phase, str(mode), observed, raw, self._hook_adapter(name), recovered)
+
+    def _hook_adapter(self, name: str) -> HookAdapter:
+        adapter = self._adapters.get(name)
+        if adapter.manifest.kind != "hook":
+            raise AgentgovernError(
+                "adapter_invalid",
+                what=f"Adapter {name!r} is not a hook adapter",
+                now="The frame was refused",
+                next_step="Send hook frames only to hook adapters",
+            )
+        return adapter  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------ the path
+
+    def _take(self, f: _Frame) -> Reply:
+        session_id = f.raw.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return self._hook_error(f, "classify", "no session_id")
+        origin = _origin(f.adapter, f.raw)
+        agent = f.raw.get("agent_id")
+        subagent_id = agent if isinstance(agent, str) and agent else None
+        known = self._tracker.current_run(session_id)
+        provisional = known.context if known is not None else self._provisional(origin, session_id)
+        try:
+            with keyed_args_digest(self._key):
+                inbound = f.adapter.classify(sorted_json(f.raw).encode("utf-8"), provisional)
+        except Exception as exc:
+            return self._hook_error(f, "classify", f"adapter raised {type(exc).__name__}")
+        if isinstance(inbound, Lifecycle):
+            return self._lifecycle(f, inbound, origin, subagent_id)
+        if not isinstance(inbound, ToolCall):
+            reason = inbound.reason[:200] if isinstance(inbound, Unknown) else "unknown inbound type"
+            return self._hook_error(f, "classify", reason, getattr(inbound, "surface", None))
+        observed = self._tracker.observe(session_id, origin, subagent_id=subagent_id)
+        c = _Ctx(observed.run.context, observed.opened, observed.subagent)
+        if inbound.surface == _DENIED_SURFACE:
+            return self._denied(f, inbound, c)
+        return self._pre(f, inbound, c) if f.phase == "pre" else self._post(f, inbound, c)
+
+    def _provisional(self, origin: Origin, session_id: str) -> RunContext:
+        """A context for ``classify`` when the session has no run yet. Never stored."""
+        return new_run_context(
+            agent_id=origin.agent_id, harness=origin.harness, project=origin.project, session_id=session_id
+        )
+
+    # ------------------------------------------------------------------ tool calls
+
+    def _decide(self, action: Action, ctx: RunContext) -> Decision:
+        try:
+            decision = self._decider.decide(action, ctx)
+        except Exception:  # any decider failure is a deny (R-1)
+            return deny_decision("engine_unavailable", "The decision engine failed, so the call is denied.")
+        if decision.outcome is Outcome.ASK:  # Q2: no approvals before M6
+            return deny_decision("human_approval_required", "A human must approve; none can be asked yet.")
+        return decision
+
+    def _enforcer(self, f: _Frame, surface: str) -> EnforcedBy:
+        if f.recovered:
+            return EnforcedBy.UNKNOWN  # nobody answered this frame, so who enforced it is not observed
+        if f.mode == "guard" and f.adapter.manifest.can_guard(surface):
+            return EnforcedBy.HOOK
+        return EnforcedBy.NONE
+
+    def _pre(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
+        action = call.action.model_copy(update={"ctx": c.ctx})
+        decision = self._decide(action, c.ctx).model_copy(
+            update={"record_phase": RecordPhase.PRE, "enforced_by": self._enforcer(f, call.surface)}
+        )
+        allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
+        evidence = Evidence(rule_effect="allow") if allowed else Evidence(denied_by="policy")
+        body = {
+            "action": self._action_doc(action),
+            "decision": decision.model_dump(mode="json"),
+            "record_phase": decision.record_phase.value,
+            "enforced_by": decision.enforced_by.value,
+            "authorization": derive_authorization(evidence).model_dump(mode="json", exclude_none=True),
+        }
+        rec = _Rec(
+            T_DECISION if allowed else T_DENIED,
+            "pre",
+            call.span_id,
+            Candidate("decision.evaluated", outcome=decision.outcome.value),
+        )
+        out = self._record(f, c, body, rec)
+        if isinstance(out, Reply):
+            return self._guard_deny(f, call.surface, out)
+        if f.mode == "guard":
+            return self._answer(f, decision, call.surface, out) or Reply(
+                False, reason="intake_adapter_failed", message="The adapter could not answer."
+            )
+        return Reply(True, {"ack": True, "seq": out})
+
+    def _denied(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
+        """``PermissionDenied``: the harness's classifier denied the call (record only)."""
+        action = call.action.model_copy(update={"ctx": c.ctx})
+        decision = deny_decision(
+            "default_deny", "The harness's auto-mode classifier denied the call."
+        ).model_copy(update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.NONE})
+        evidence = Evidence(denied_by="classifier")
+        body = {
+            "action": self._action_doc(action),
+            "decision": decision.model_dump(mode="json"),
+            "record_phase": "pre",
+            "enforced_by": "none",
+            "authorization": derive_authorization(evidence).model_dump(mode="json", exclude_none=True),
+        }
+        out = self._record(f, c, body, _Rec(T_DENIED, "denied", call.span_id))
+        return out if isinstance(out, Reply) else Reply(True, {"ack": True, "seq": out})
+
+    def _post(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
+        result = call.action.result
+        if result is None:
+            return self._hook_error(f, "classify", "no result on a post event", call.surface)
+        body: dict[str, Any] = {
+            "action_id": call.action.id,
+            "ok": result.ok,
+            "content_digest": result.content_digest,
+            "error": result.error,
+            "record_phase": "post",
+            "authorization": derive_authorization(Evidence()).model_dump(mode="json", exclude_none=True),
+        }
+        if result.content is not None and self._content_allowed(self._capture.capture_arguments):
+            body["content"] = decimalize(result.content)
+        cand = Candidate("tool.result", ok=result.ok, error=not result.ok)
+        out = self._record(f, c, body, _Rec(T_RESULT, "post", call.span_id, cand))
+        return out if isinstance(out, Reply) else Reply(True, {"ack": True, "seq": out})
+
+    def _action_doc(self, action: Action) -> dict[str, Any]:
+        doc = action.model_dump(mode="json")
+        if not self._content_allowed(self._capture.capture_arguments):
+            doc["arguments"] = {}  # the digest stays; arguments are metadata-only by default (§11)
+        return doc
+
+    def _content_allowed(self, flag: bool) -> bool:
+        return flag and self._capture.privacy in _CONTENT_MODES
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def _lifecycle(self, f: _Frame, event: Lifecycle, origin: Origin, subagent_id: str | None) -> Reply:
+        session_id = str(f.raw["session_id"])
+        short = event.event_type.removeprefix(_P).removesuffix(".v1")
+        payload = decimalize(event.payload)
+        t = self._tracker
+        opened = False
+        subagent: dict[str, str | None] | None = None
+        if short == "session.started":
+            started = t.start_session(
+                session_id,
+                origin,
+                source=str(payload.get("source", "unknown")),
+                model=_opt(payload.get("model")),
+                parent_session_id=_opt(payload.get("parent_session_id")),
+            )
+            run, payload = started.run, started.event.model_dump(mode="json")
+        elif short == "subagent.started":
+            sub = t.start_subagent(
+                session_id,
+                origin,
+                subagent_id=str(payload.get("subagent_id") or subagent_id or ""),
+                subagent_type=_opt(payload.get("subagent_type")),
+            )
+            run, payload = sub.run, sub.event.model_dump(mode="json")
+        elif short == "session.ended":
+            ended = t.end_session(
+                session_id,
+                origin,
+                reason=payload.get("reason", "unknown"),
+                harness_reason=_opt(payload.get("harness_reason")),
+            )
+            run, payload = ended.run, ended.event.model_dump(mode="json")
+        else:
+            observed = t.observe(session_id, origin, subagent_id=subagent_id)
+            run, opened, subagent = observed.run, observed.opened, observed.subagent
+            if short == "prompt.submitted" and not self._content_allowed(self._capture.capture_prompts):
+                payload = {k: v for k, v in payload.items() if k != "content"}
+        c = _Ctx(run.context, opened, subagent)
+        cand = Candidate(short) if short in {"usage", "step"} else None
+        out = self._record(
+            f, c, dict(payload), _Rec(_full(event.event_type), short, self._span(f, short), cand)
+        )
+        if isinstance(out, Reply):
+            return out
+        self._after_lifecycle(f, event, short, c)
+        return Reply(True, {"ack": True, "seq": out})
+
+    def _span(self, f: _Frame, short: str) -> str:
+        """The dedup id of a lifecycle frame: a keyed digest of the event, its time and its input.
+
+        The same frame delivered twice (live, then replayed from the spool) has one id, whatever the run
+        state says by then. Nothing in it is readable from the ledger without the store-local key.
+        """
+        return keyed_digest(self._key, ["lifecycle", short, f.observed_at, decimalize(f.raw)])
+
+    def _after_lifecycle(self, f: _Frame, event: Lifecycle, short: str, c: _Ctx) -> None:
+        """Run-end work that follows a recorded lifecycle event: the sampling summary and usage."""
+        session_id = c.ctx.session_id
+        if short == "session.ended" and self._sampler is not None:
+            summary = self._sampler.take_summary(session_id)
+            if summary is not None:
+                self._append(c, _Rec(T_SUMMARY, "sampling-summary"), summary)
+        if event.surface in _USAGE_SURFACES:
+            self._usage(f, c)
+
+    def _usage(self, f: _Frame, c: _Ctx) -> None:
+        """One ``usage`` record per assistant turn, from the allow-listed transcript fields only (§12)."""
+        for key in ("transcript_path", "agent_transcript_path"):
+            path = f.raw.get(key)
+            if not isinstance(path, str):
+                continue
+            read = read_usage(path, self._offsets.get(path, 0), home=self._home)
+            if read is None:
+                continue
+            if len(self._offsets) >= _MAX_OFFSETS and path not in self._offsets:
+                self._offsets.pop(next(iter(self._offsets)))
+            self._offsets[path] = read.next_offset
+            for turn in read.turns:
+                self._append(c, _Rec(T_USAGE, "usage", turn.turn_id), turn.payload())
+            if any(turn.drift for turn in read.turns):
+                now = ts_text(self._guard.now())
+                self._gap(now, now, "gap:transcript-format-drift")
+
+    # ------------------------------------------------------------------ recording
+
+    def _record(self, f: _Frame, c: _Ctx, body: dict[str, Any], rec: _Rec) -> int | Reply | None:
+        """Limits, redact, sample, then append. The seq, ``None`` if sampled out, or a Reply."""
+        body = {**body, "observed_at": f.observed_at}
+        if f.recovered:
+            body["recovered"] = True
+        if c.opened:
+            body["start"] = _ABSENT
+        if c.subagent is not None:
+            body["subagent"] = c.subagent
+        limited = apply_limits(body, self._limits)
+        body = limited.value
+        if limited.truncated:
+            body["truncated"] = [t.model_dump(mode="json") for t in limited.truncated]
+        red = self._redactor.value(body)
+        if self._sampler is not None and rec.cand is not None:
+            seen = replace(rec.cand, redaction_hits=len(red.receipts) + placeholder_count(red.value))
+            if not self._sampler.admit(c.ctx.session_id, seen):
+                return None
+        try:
+            return self._append(c, rec, red.value)
+        except Exception:  # the ledger refused or failed: the frame is not recorded
+            return Reply(
+                False, reason="audit_sink_error", message="The record could not be written.", recorded=False
+            )
+
+    def _append(self, c: _Ctx, rec: _Rec, body: Mapping[str, Any]) -> int:
+        return self._intake.append(
+            rec.type,
+            body,
+            session_id=c.ctx.session_id,
+            step_type=rec.step,
+            span_id=rec.span_id,
+            ctx=c.ctx.model_dump(mode="json"),
+        ).seq
+
+    def _gap(self, start: str, end: str, cause: str, **extra: Any) -> None:  # noqa: ANN401
+        tip = self._ledger.tip
+        payload = {
+            "from": start,
+            "to": end,
+            "last_seq": 0 if tip is None else tip.seq,
+            "cause": cause,
+            **extra,
+        }
+        self._ledger.append_reserved(GAP_TYPE, payload)
+
+    def spool_gap(self, count: int, first_ms: int, last_ms: int) -> None:
+        """One ``recording-gap`` for frames the spool dropped (``cause: spool_overflow``, §8)."""
+        self._gap(_iso(first_ms), _iso(last_ms), "spool_overflow", dropped=count)
+
+    # ------------------------------------------------------------------ failures
+
+    def _hook_error(self, f: _Frame, stage: str, detail: str, surface: str | None = None) -> Reply:
+        """Write exactly one ``hook-error``; a guard pre frame is denied."""
+        reason = "intake_adapter_failed"
+        body = {
+            "reason": reason,
+            "harness": f.adapter.manifest.harness.value,
+            "event": surface,
+            "mode": f.mode,
+            "stage": stage,
+            "detail": self._redactor.text(detail).value,
+        }
+        try:
+            seq = self._ledger.append(T_HOOK_ERROR, body).seq
+        except Exception:  # the ledger refused or failed: the frame is not recorded
+            failed = Reply(
+                False, reason="audit_sink_error", message="Nothing could be recorded.", recorded=False
+            )
+            return self._guard_deny(f, surface, failed)
+        explanation = f"The intake failed at {stage}."
+        if f.phase == "pre" and f.mode == "guard":
+            answered = self._answer(f, deny_decision(reason, explanation), surface, seq)
+            if answered is not None:
+                return answered
+        return Reply(False, reason=reason, message=explanation)
+
+    def _reject(self, payload: object, reason: str, detail: str) -> Reply:
+        """A frame that never became a ``_Frame``: one ``hook-error`` so the loss is on record."""
+        body = payload if isinstance(payload, Mapping) else {}
+        name, mode = body.get("adapter"), body.get("mode")
+        record = {
+            "reason": reason,
+            "harness": name[:64] if isinstance(name, str) and name else "unknown",
+            "event": None,
+            "mode": mode if mode in _MODES else "record",
+            "stage": "frame",
+            "detail": self._redactor.text(detail).value,
+        }
+        try:
+            self._ledger.append(T_HOOK_ERROR, record)
+        except Exception:  # the ledger refused or failed: the frame is not recorded
+            return Reply(False, reason=reason, message=detail, recorded=False)
+        return Reply(False, reason=reason, message=detail)
+
+    def sweep(self, abandoned_after_seconds: int) -> int:
+        """End runs with no activity as ``abandoned`` and record each ``session.ended`` (§10)."""
+        count = 0
+        for closed in self._tracker.sweep_abandoned(abandoned_after_seconds):
+            c = _Ctx(closed.run.context, False, None)
+            self._append(
+                c, _Rec(f"{_P}session.ended.v1", "session.ended"), closed.event.model_dump(mode="json")
+            )
+            count += 1
+        return count
+
+    def _failed(self, f: _Frame, exc: Exception) -> Reply:
+        """An unexpected exception inside the path: a hook-error, and a deny on a guard pre frame."""
+        if isinstance(exc, AgentgovernError | OSError):
+            failed = Reply(
+                False, reason="audit_sink_error", message="The record could not be written.", recorded=False
+            )
+            return self._guard_deny(f, None, failed)
+        return self._hook_error(f, "pipeline", f"raised {type(exc).__name__}")
+
+    def _guard_deny(self, f: _Frame, surface: str | None, failed: Reply) -> Reply:
+        """A failed record on a guard pre frame is a deny, never an allow (the append precedes the reply)."""
+        if f.phase == "pre" and f.mode == "guard":
+            decision = deny_decision(failed.reason or "audit_sink_error", "The record could not be written.")
+            answered = self._answer(f, decision, surface, None)
+            if answered is not None:
+                return replace(answered, recorded=failed.recorded)
+        return failed
+
+    def _answer(self, f: _Frame, decision: Decision, surface: str | None, seq: int | None) -> Reply | None:
+        """The harness-native answer for ``decision``; ``None`` if the adapter cannot produce one."""
+        try:
+            answer = f.adapter.answer(decision, surface or _PRE_SURFACE)
+        except Exception:
+            return None
+        return Reply(True, {"answer": answer.stdout, "exit": answer.exit_code, "decision_ref": {"seq": seq}})

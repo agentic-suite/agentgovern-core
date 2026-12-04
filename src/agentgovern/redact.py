@@ -245,7 +245,12 @@ class Redactor:
     def _walk(self, obj: Any, path: str, receipts: list[Receipt], *, masked: bool) -> Any:  # noqa: ANN401
         if isinstance(obj, Mapping):
             return {
-                k: self._walk(v, f"{path}.{k}", receipts, masked=masked or bool(_SECRET_KEY.search(str(k))))
+                k: self._walk(
+                    v,
+                    f"{path}.{k}",
+                    receipts,
+                    masked=masked or (bool(_SECRET_KEY.search(str(k))) and not _is_authorization(k, v)),
+                )
                 for k, v in obj.items()
             }
         if isinstance(obj, list | tuple):
@@ -260,7 +265,34 @@ class Redactor:
         return obj
 
 
+_AUTHORIZATION_KEYS = frozenset({"source", "taxonomy", "by", "request_id", "grant_id"})
+
+
+def _is_authorization(key: object, value: object) -> bool:
+    """True for the record's own ``authorization: {source, taxonomy, ...}`` object (RE-33).
+
+    ``authorization`` is a credential word, so a bare value under it is masked. The taxonomy object holds
+    no secret, so it is kept as long as it has exactly that shape; its strings are still redacted.
+    """
+    if key != "authorization" or not isinstance(value, Mapping) or not set(value) <= _AUTHORIZATION_KEYS:
+        return False
+    from agentgovern.record.events.authz import SOURCES  # noqa: PLC0415 - the one taxonomy, loaded on use
+
+    return value.get("source") in SOURCES
+
+
 DEFAULT = Redactor(DEFAULT_RULES)
+
+
+def placeholder_count(obj: Any) -> int:  # noqa: ANN401 - any JSON-like value
+    """How many redaction placeholders ``obj`` already holds: a value redacted earlier shows no new hit."""
+    if isinstance(obj, str):
+        return len(_PLACEHOLDER.findall(obj))
+    if isinstance(obj, Mapping):
+        return sum(placeholder_count(v) for v in obj.values())
+    if isinstance(obj, list | tuple):
+        return sum(placeholder_count(v) for v in obj)
+    return 0
 
 
 def redact_text(text: str) -> str:

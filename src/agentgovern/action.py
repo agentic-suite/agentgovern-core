@@ -9,7 +9,9 @@ construction / ``model_validate`` is for reading records back.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -21,13 +23,32 @@ from urllib.parse import urlsplit
 from pydantic import Field, ValidationInfo, model_validator
 
 from agentgovern._model import Model
-from agentgovern.canonical import digest
+from agentgovern.canonical import decimalize, digest
 from agentgovern.context import RunContext
 from agentgovern.decision import Criticality
 from agentgovern.redact import DEFAULT
 
 _NAME = r"^[a-z_]+$"
 _DIGEST = r"^sha256:[0-9a-f]{64}$"
+#: ``args_digest`` is plain ``sha256`` without a key, or ``hmac-sha256`` under the store-local key (Q23).
+_ARGS_DIGEST = r"^(sha256|hmac-sha256):[0-9a-f]{64}$"
+_DIGEST_KEY: ContextVar[bytes | None] = ContextVar("agentgovern_args_digest_key", default=None)
+
+
+@contextmanager
+def keyed_args_digest(key: bytes) -> Iterator[None]:
+    """Inside the block ``Action.build`` stores ``args_digest`` as ``hmac-sha256`` under ``key`` (Q23).
+
+    The intake pipeline sets the store-local key around its adapter call, so an adapter that builds an
+    Action needs no knowledge of the key. Binding still works inside one installation, and the digest
+    of a low-entropy argument cannot be guessed from the ledger.
+    """
+    token = _DIGEST_KEY.set(key)
+    try:
+        yield
+    finally:
+        _DIGEST_KEY.reset(token)
+
 
 # ---- Canonical vocabulary (ticket 0.17, design/base.md §11) -----------------------------------
 # `data/vocabulary.toml` lists the 13 domains and their verbs with a baseline risk on the Decision
@@ -208,7 +229,7 @@ class Action(Model):
     action: ActionName
     resource: Resource
     arguments: dict[str, Any]
-    args_digest: str = Field(pattern=_DIGEST)
+    args_digest: str = Field(pattern=_ARGS_DIGEST)
     ctx: RunContext
     producer: Producer
     result: Result | None = None
@@ -226,9 +247,20 @@ class Action(Model):
         producer: Producer | Mapping[str, Any],
         result: Result | Mapping[str, Any] | None = None,
     ) -> Action:
-        """Build an Action from RAW arguments: digest the raw, store only the redacted copy."""
-        args_digest = digest(arguments)
-        redacted = DEFAULT.value(dict(arguments)).value
+        """Build an Action from RAW arguments: digest the raw, store only the redacted copy.
+
+        A float becomes ``Decimal(repr(f))`` first (Q29). Inside :func:`keyed_args_digest` the digest is
+        keyed (Q23).
+        """
+        exact = decimalize(dict(arguments))
+        key = _DIGEST_KEY.get()
+        if key is None:
+            args_digest = digest(exact)
+        else:
+            from agentgovern.record.ledger.dedup import keyed_digest  # noqa: PLC0415 - keep import light
+
+            args_digest = keyed_digest(key, exact)
+        redacted = DEFAULT.value(exact).value
         return cls(
             id=id,
             principal=principal,
