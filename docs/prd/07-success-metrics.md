@@ -25,7 +25,7 @@ A gate gates the release in its **Release** column and every release after it: o
 | G15 | Self-attack | 0 misses in the self-attack pack | Release run | 0.1.0 (0.1.0 cases) · 0.1.1 (all cases) |
 | G16 | Rule packs | Each launch pack blocks its incident replay, 0 false positives on the benign twin | Attack run with witnesses | 0.2.0 |
 | G17 | Policy regression | A golden deny → allow flip fails the build | CI test | 0.1.0 |
-| G18 | Compatibility | Claude Code live-verified for guard and approve (0.1.0), then credential and stop (0.1.1); Codex CLI live-verified in 0.2.0; table generated | Compatibility job | 0.1.0 (guard, approve) · 0.1.1 (credential, stop) · 0.2.0 (Codex CLI) |
+| G18 | Compatibility | Claude Code fixture-verified for guard and approve in 0.1.0 (not run live, D-61 as amended 2026-12-03), then credential and stop (0.1.1); LangGraph live-verified in CI on its tested range (0.1.0); Codex CLI live-verified in 0.2.0; table generated | Compatibility job | 0.1.0 (guard, approve) · 0.1.1 (credential, stop) · 0.2.0 (Codex CLI) |
 | G19 | Time to value | First recorded decision ≤ 15 min from a fresh machine (median of ≥ 5 runs) | Timed runs | 0.1.1 |
 | G20 | One of each | One Action, Decision, ledger, redactor, config, exit-code table in the package | Import-graph and duplicate check in CI | 0.1.0 |
 | G21 | Claims | Every public claim maps to a green artifact; 0 forbidden phrases | Claims lint | 0.1.1 |

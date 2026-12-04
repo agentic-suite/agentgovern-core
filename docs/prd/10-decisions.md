@@ -37,7 +37,7 @@
 | D-25 | Stability tiers 0–3 from 0.1.0 ([PRD 16](16-versioning-and-compatibility.md)) | Stored evidence verifies forever |
 | D-30 | Default posture is `balanced`; `strict` and `permissive` ship as presets | Owner default (was O-1) |
 | D-31 | Always `ask`: destructive shell, production infrastructure writes, external sends (email, chat, webhooks to outside hosts), secrets write, rotate and revoke, IAM role assignment and key creation, payments above the configured threshold. Always `deny`: unknown tools, `db.drop` and `git.force_push` to protected targets in production, reads of unregistered secret references. Allow with record: reads, file writes inside the project root, local git commits and branches, HTTP GET to allow-listed hosts | Owner default (was O-2) |
-| D-32 | Ship the full canonical vocabulary (13 domains, 60+ verbs); organizations can disable domains | Owner default (was O-3) |
+| D-32 | Ship the full canonical vocabulary (14 domains incl. `tool`, 60+ verbs; `tool` added 2026-12-03, intake design Q15); organizations can disable domains | Owner default (was O-3) |
 | D-33 | Budgets are per session and reset with a new session; a subagent draws on its parent's remaining budget. `balanced` defaults per session: 50 files modified, 100 external requests, $10 spent, 500 tool calls; the hard ceiling is twice the soft limit | Owner default (was O-4) |
 | D-34 | Freeze windows can be declared at runtime or in the repo; both are recorded the same way | Owner default (was O-5) |
 | D-35 | An unclassified agent stays in probation; after 7 days it is reported as a finding | Owner default (was O-6) |

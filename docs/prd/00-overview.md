@@ -38,7 +38,7 @@ Getting started: `pip install agentgovern-core && agentgovern init`.
 ## FAQ
 
 **Q: What does it run on?**
-macOS and Linux, Python 3.11 or later. It works with Claude Code (live-verified: guard and approve at 0.1.0, credential and stop at 0.1.1) and LangGraph at 0.1.0; LangChain `create_agent`, the OpenAI Agents SDK, PydanticAI and any MCP client at 0.1.1; Codex CLI at 0.2.0. Windows is not supported in 0.1.0.
+macOS and Linux, Python 3.11 or later. It works with Claude Code (guard and approve at 0.1.0, fixture-verified: Claude Code is not run live in 0.1.0; credential and stop at 0.1.1) and LangGraph at 0.1.0 (live-verified in CI on its tested range); LangChain `create_agent`, the OpenAI Agents SDK, PydanticAI and any MCP client at 0.1.1; Codex CLI at 0.2.0. Windows is not supported in 0.1.0.
 
 **Q: Does it need a network or an account?**
 No. Everything works offline on one machine. Exports, webhooks and chat channels are opt-in and stay blocked until the redaction self-test passes.
