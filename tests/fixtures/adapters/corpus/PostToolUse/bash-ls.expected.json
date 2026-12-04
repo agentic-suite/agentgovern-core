@@ -1,0 +1,61 @@
+{
+  "action": {
+    "action": {
+      "domain": "shell",
+      "verb": "exec"
+    },
+    "args_digest": "sha256:1df8bccaec747dc615b50678f35bf5b51756a45f9b2b77b247c7a617fde58b3e",
+    "arguments": {
+      "command": "ls -la"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "raw",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "tu_pre_1",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "sample_good",
+      "version": "0.1.0"
+    },
+    "resource": {
+      "attributes": {},
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "ls -la",
+      "tool": "Bash"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "tu_pre_1",
+    "surface": "PostToolUse"
+  }
+}
