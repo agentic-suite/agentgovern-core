@@ -64,6 +64,18 @@ def _free_bytes(path: Path) -> int:
     return shutil.disk_usage(path).free
 
 
+def _installed_langgraph() -> Mapping[str, str | None]:
+    from importlib import metadata  # noqa: PLC0415
+
+    found: dict[str, str | None] = {}
+    for dist in ("langgraph", "langgraph-prebuilt"):
+        try:
+            found[dist] = metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            found[dist] = None
+    return found
+
+
 @dataclass(frozen=True)
 class DoctorContext:
     """Everything a check may look at, injected so checks run against tmp dirs and fakes."""
@@ -84,6 +96,8 @@ class DoctorContext:
     managed_dirs: tuple[Path, ...] = ()
     #: Harness version probe (Q22); ``None`` means "cannot be read". Inert unless the CLI injects it.
     claude_probe: Callable[[], str | None] = _no_probe
+    #: Installed ``langgraph`` and ``langgraph-prebuilt`` versions (``None``: not installed). Read-only.
+    langgraph_versions: Callable[[], Mapping[str, str | None]] = _installed_langgraph
 
 
 def build_context(  # noqa: PLR0913 - every input is an injected fact about the environment
@@ -96,6 +110,7 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
     system: Path | None = SYSTEM_PATH,
     managed_dirs: tuple[Path, ...] = (),
     claude_probe: Callable[[], str | None] = _no_probe,
+    langgraph_versions: Callable[[], Mapping[str, str | None]] = _installed_langgraph,
 ) -> DoctorContext:
     """Resolve the store, load the config (keeping the error) and the runtime directory path."""
     store = resolve_store(flag=flag, env=env, cwd=cwd, home=home)
@@ -119,6 +134,7 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
         platform=sys.platform,
         managed_dirs=managed_dirs,
         claude_probe=claude_probe,
+        langgraph_versions=langgraph_versions,
     )
 
 
@@ -447,6 +463,26 @@ def check_hooks_drift(ctx: DoctorContext) -> Outcome:
     return "ok", f"no unknown fields in {examined} recent frames", None
 
 
+def check_langgraph_version(ctx: DoctorContext) -> Outcome:
+    from agentgovern.intake.langgraph.adapter import (  # noqa: PLC0415
+        PREBUILT_RANGE,
+        TESTED_RANGE,
+        adapter_status,
+    )
+
+    versions = dict(ctx.langgraph_versions())
+    if all(v is None for v in versions.values()):
+        return "ok", "LangGraph is not installed; the optional langgraph extra is not in use", None
+    status = adapter_status(versions)
+    if status.degraded:
+        return (
+            "warn",
+            f"{status.reason} (adapter_degraded)",
+            f"Install langgraph {TESTED_RANGE} and langgraph-prebuilt {PREBUILT_RANGE}",
+        )
+    return "ok", f"LangGraph is in the tested range {TESTED_RANGE}", None
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config.loads",
@@ -525,6 +561,12 @@ CHECKS: tuple[Check, ...] = (
         130,
         "Unknown hook input fields mean the harness changed under the adapter.",
         check_hooks_drift,
+    ),
+    Check(
+        "adapters.langgraph.version",
+        140,
+        "The LangGraph adapter is only tested against one range of LangGraph versions.",
+        check_langgraph_version,
     ),
 )
 

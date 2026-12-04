@@ -31,7 +31,7 @@ ci          ``policy.posture = strict``, ``log.level = WARNING``,
 =========== ================================================================
 
 Extension point: harness hook installation is M2. Register a planner in ``HARNESS_PLANNERS``; it gets
-``(project_dir, profile)`` and returns more ``PlannedWrite`` items, which then go through the same
+``(project_dir, profile, enforce)`` and returns more ``PlannedWrite`` items, which then go through the same
 plan, consent, backup and uninstall path with no other change.
 """
 
@@ -135,17 +135,28 @@ class Result:
     kept: tuple[Path, ...] = ()
 
 
-HarnessPlanner = Callable[[Path, str], list[PlannedWrite]]
+#: ``(project_dir, profile, enforce)``; ``enforce`` is the resolved ``[capture] enforce``.
+HarnessPlanner = Callable[[Path, str, bool], list[PlannedWrite]]
 
 
-def _claude_code_planner(project_dir: Path, profile: str) -> list[PlannedWrite]:
+def _claude_code_planner(project_dir: Path, profile: str, enforce: bool = False) -> list[PlannedWrite]:
     from agentgovern.intake.claude_code.install import plan_claude_code  # noqa: PLC0415 - avoids a cycle
 
-    return plan_claude_code(project_dir, profile)
+    return plan_claude_code(project_dir, profile, enforce)
+
+
+def _claude_code_paths(project_dir: Path) -> list[Path]:
+    from agentgovern.intake.claude_code.install import settings_path  # noqa: PLC0415 - avoids a cycle
+
+    return [settings_path(project_dir)]
 
 
 #: Harness hook planners (design/intake.md §9.3). Claude Code's plans nothing unless the project uses it.
 HARNESS_PLANNERS: list[HarnessPlanner] = [_claude_code_planner]
+
+#: Paths a harness planner may write, known without reading the project (so ``uninstall`` still checks
+#: the install record when a settings file was since edited, broken or deleted).
+HARNESS_PATHS: list[Callable[[Path], list[Path]]] = [_claude_code_paths]
 
 # ---------------------------------------------------------------------------- helpers
 
@@ -246,9 +257,14 @@ _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 def _allowed_outside_store(project_dir: Path) -> set[str]:
     """Paths a registered harness planner could plan for this project (any profile)."""
     keys: set[str] = set()
+    for paths in HARNESS_PATHS:
+        keys.update(_key(project_dir, p) for p in paths(project_dir))
     for planner in HARNESS_PLANNERS:
         for profile in PROFILES:
-            keys.update(_key(project_dir, w.path) for w in planner(project_dir, profile))
+            try:
+                keys.update(_key(project_dir, w.path) for w in planner(project_dir, profile, False))
+            except AgentgovernError:
+                continue  # a settings file that cannot be planned is no reason to distrust the record
     return keys
 
 
@@ -302,6 +318,7 @@ def _validate_entry(project_dir: Path, raw: object, allowed: set[str]) -> dict[s
 
 def _validate_manifest(project_dir: Path, data: dict[str, Any]) -> list[dict[str, Any]]:
     allowed = _allowed_outside_store(project_dir)
+    harness_dirs = {Path(k).parent.as_posix() for k in allowed if Path(k).parent != Path()}
     entries = [_validate_entry(project_dir, e, allowed) for e in data["entries"]]
     if len({e["path"] for e in entries}) != len(entries):
         raise _bad_manifest("a path is listed twice")
@@ -309,6 +326,8 @@ def _validate_manifest(project_dir: Path, data: dict[str, Any]) -> list[dict[str
         if not isinstance(d, str):
             raise _bad_manifest("a directory entry has a wrong type")
         parts = Path(d).parts
+        if d in harness_dirs:
+            continue
         if not parts or parts[0] != STORE_NAME or not all(_is_ident(p) for p in parts[1:]):
             raise _bad_manifest("a directory entry is outside the store")
         _from_key(project_dir, d)
@@ -416,8 +435,9 @@ def plan_init(
     config_bytes = _render_config(profile, settings)
     _validate(config_bytes)
     targets = [(store / "config.toml", config_bytes)]
+    enforce = settings.get("capture.enforce") is True
     for planner in HARNESS_PLANNERS:
-        targets.extend((w.path, w.new_bytes) for w in planner(project_dir, profile))
+        targets.extend((w.path, w.new_bytes) for w in planner(project_dir, profile, enforce))
     writes = []
     for path, new in targets:
         _key(project_dir, path)
@@ -427,6 +447,11 @@ def plan_init(
             PlannedWrite(path, "create" if old is None else "modify", new, old, _diff(path, old, new))
         )
     wanted = [store, *(store / name for name in M0_DIRS)]
+    for path, _ in targets:  # a harness file may sit in a directory the project does not have yet
+        for parent in reversed(path.parents):
+            inside = parent != project_dir and parent.is_relative_to(project_dir)
+            if inside and not parent.is_relative_to(store) and parent not in wanted:
+                wanted.append(parent)
     return Plan(
         project_dir,
         store,
@@ -499,6 +524,14 @@ def _load_manifest(store: Path) -> dict[str, Any] | None:
     return data
 
 
+def _make_harness_dirs(plan: Plan) -> None:
+    """Create the directories a harness file needs outside the store (``.claude/``), shallowest first."""
+    for directory in plan.new_dirs:
+        if not directory.is_relative_to(plan.store):
+            _no_link(directory)
+            directory.mkdir(exist_ok=True)  # the harness's own directory: default modes, like the harness
+
+
 def apply_init(
     plan: Plan,
     *,
@@ -535,6 +568,7 @@ def apply_init(
     if existing is not None:
         _validate_manifest(plan.project_dir, existing)
     ensure_store(plan.store)
+    _make_harness_dirs(plan)
     install_dir = plan.store / "install"
     files_dir = install_dir / "files"
     created = [_key(plan.project_dir, d) for d in plan.new_dirs]
