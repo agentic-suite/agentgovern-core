@@ -111,7 +111,7 @@ Every M1 requirement listed in the WBS has at least one test with its id. RE-34 
 
 ## Requirement to test, 0.1.0-M2
 
-Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named relative to `tests/`. The third column names the modules that implement the requirement, under `src/agentgovern/` unless a path starts with `tests/` or `scripts/`. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part2-intake-decide.md). IN-30 and BX-11 have no test yet: the Python library and library mode (WBS 2.11, 2.25) are still in progress.
+Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named relative to `tests/`. The third column names the modules that implement the requirement, under `src/agentgovern/` unless a path starts with `tests/` or `scripts/`. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part2-intake-decide.md).
 
 | Requirement | Test files | Scope in M2 |
 |---|---|---|
@@ -134,7 +134,7 @@ Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named 
 | IN-15 | `test_intake_sessions.py` | `intake/sessions.py`: a tool event with no session start opens a run marked `start: absent` |
 | IN-16 | `test_intake_sessions.py` | `intake/sessions.py`: subagent child runs share the session's trace |
 | IN-17 | `test_intake_usage.py` | `intake/usage.py`: allow-listed transcript fields only, with the canary test |
-| IN-30 | none yet | `sdk.py` (WBS 2.11, 2.25) is not on this branch; `stop` is 0.1.1 |
+| IN-30 | `test_sdk.py` | `sdk.py`, `intake/library.py`: `evaluate`, `ask`, `trace_agent`, `span` and the async twins; see [library.md](../guides/library.md); `stop` is 0.1.1 |
 | IN-31 | `intake/test_langgraph_adapter.py` | `intake/langgraph/adapter.py`, `recorder.py`: crash resume never runs a tool twice; see [langgraph.md](../guides/langgraph.md) |
 | IN-35 | `test_intake_sampling.py` | `intake/sampling.py`: session-level sampling and its never-sample list |
 | IN-36 | `intake/test_adapter_registry.py` | `intake/contract.py`, `intake/registry.py`: manifest, entry-point loading; see [adapter-contract.md](../reference/adapter-contract.md) |
@@ -147,7 +147,7 @@ Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named 
 | BX-1 | `test_tool_declaration.py` | `tool.py`: `@tool`, `govern_tools`, lowering refused; see [tool-declaration.md](../reference/tool-declaration.md) |
 | BX-2 | `test_builders.py` | `builders.py`: `action_from_tool_call`, `context_from_config`, `context` |
 | BX-6 | `intake/test_langgraph_toolnode.py` | `intake/langgraph/toolnode.py`, `langgraph.py`: `GovernedToolNode` |
-| BX-11 | none yet | `sdk.py` (WBS 2.11, 2.25) is not on this branch; the lazy import rule is covered in `test_tool_declaration.py` |
+| BX-11 | `test_library_mode.py` | `intake/library.py`, `sdk.py`, `__init__.py`, `scripts/check_library_caps.py`: in-process pipeline, daemon hand-off, `audit_sink_error`, import and dependency caps; see [library.md](../guides/library.md) |
 
 The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).
 
