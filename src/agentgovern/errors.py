@@ -332,6 +332,7 @@ adapter_degraded | FAIL_CLOSED | The harness or framework version is outside the
 declaration_unsigned | FAIL_CLOSED | A tool declaration lowers risk below its default and is not signed
 already_executed | DENIED | The tool call already ran; it is not run again and its result is in the record
 outcome_unknown | DENIED | The tool call started but its outcome was not recorded; it is not run again
+tool_call_id_reused | DENIED | The tool call id was used before with other arguments; the call is not run
 """
 
 _SETUP = """

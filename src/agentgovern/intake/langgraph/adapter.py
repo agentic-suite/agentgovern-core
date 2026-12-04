@@ -369,6 +369,10 @@ class LangGraphGuard:
             raise _Deny("adapter_degraded")
         rec = self._rec()
         state, attempt = self._io(_attempt, rec, ctx, action.id)
+        if state in {ExecState.DONE, ExecState.STARTED}:
+            seen = self._io(rec.recorded_args_digest, ctx, _attempt_id(action.id, attempt))
+            if seen is not None and seen != action.args_digest:  # the id is taken by a different call
+                raise _Deny("tool_call_id_reused")
         if state is ExecState.DONE:
             raise _Deny("already_executed")
         if state is ExecState.STARTED:
@@ -430,7 +434,11 @@ class LangGraphGuard:
         if deny.record and st.ctx is not None and st.action is not None:
             try:  # best effort: evidence of the denial, never a reason to run the tool
                 refusal = deny.decision or _refusal(deny.code)
-                stage: Stage = "reentry" if deny.code in {"already_executed", "outcome_unknown"} else st.stage
+                stage: Stage = (
+                    "reentry"
+                    if deny.code in {"already_executed", "outcome_unknown", "tool_call_id_reused"}
+                    else st.stage
+                )
                 self._rec().decision(st.ctx, st.action, refusal, request_id=None, stage=stage)
             except Exception:  # noqa: S110
                 pass

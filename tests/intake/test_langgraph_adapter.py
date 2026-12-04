@@ -907,3 +907,54 @@ def test_a_tool_may_pause_on_interrupt_more_than_once_and_then_finishes(tmp_path
     rec.close()
     assert counter.calls == 0
     assert "already_executed" in out.content
+
+
+# ---- a reused tool_call_id (2.CR M2-CR-LG-5) ---------------------------------------------------
+
+
+def test_a_reused_call_id_with_other_arguments_is_tool_call_id_reused() -> None:
+    counter = Counter()
+    tools = make_tools(counter)
+    guard, rec, _ = make_guard()
+    assert run_call(guard, tools, tool_call("lookup", "c1", order_id="o")).content == "order o"
+    out = run_call(guard, tools, tool_call("lookup", "c1", order_id="other"))
+    assert counter.calls == 1
+    assert out.status == "error"
+    assert "tool_call_id_reused" in out.content
+    assert "already_executed" not in out.content
+    assert rec.decisions[-1][0] == "reentry"
+    assert rec.decisions[-1][1].reason_code == "tool_call_id_reused"
+
+
+def test_a_reused_call_id_with_other_arguments_after_a_crash_is_tool_call_id_reused() -> None:
+    counter = Counter()
+    tools = make_tools(counter)
+    rec = MemoryRecorder()
+    rec.states["c1"] = ExecState.STARTED
+    rec.digests["c1"] = "sha256:" + "0" * 64
+    guard, _, _ = make_guard(recorder=rec)
+    out = run_call(guard, tools, tool_call("lookup", "c1", order_id="o"))
+    assert counter.calls == 0
+    assert "tool_call_id_reused" in out.content
+
+
+def test_the_same_call_id_and_arguments_stay_already_executed() -> None:
+    counter = Counter()
+    tools = make_tools(counter)
+    guard, _, _ = make_guard()
+    run_call(guard, tools, tool_call("lookup", "c1", order_id="o"))
+    out = run_call(guard, tools, tool_call("lookup", "c1", order_id="o"))
+    assert "already_executed" in out.content
+    assert "tool_call_id_reused" not in out.content
+
+
+def test_a_reused_call_id_is_found_in_the_ledger(tmp_path: Path) -> None:
+    guard, rec, counter, request = _run_with_ledger(tmp_path)
+    assert guard.wrap_tool_call(request, lambda _r: counter.hit()) == 1
+    other = request_for(make_tools(counter), tool_call("lookup", "c1", order_id="different"))
+    reused = guard.wrap_tool_call(other, lambda _r: counter.hit())
+    same = guard.wrap_tool_call(request, lambda _r: counter.hit())
+    rec.close()
+    assert counter.calls == 1
+    assert "tool_call_id_reused" in reused.content
+    assert "already_executed" in same.content

@@ -96,16 +96,17 @@ A builder declaration is applied on top of the tool's default (the annotation de
 | to a lower rank | yes |
 | between the two rank-3 classes, `irreversible` to `money` or back | yes |
 | `human_gate` from `required` to `default` | yes |
+| `data_class` to a lower rank, `secret` to `public` | yes |
 | to a higher rank, or the same class | no |
 | anything, from an undeclared tool with no annotation | no |
 
-Rank: `read` 0, `write` 1, `external_send` 2, `irreversible` 3, `money` 3.
+Rank: `read` 0, `write` 1, `external_send` 2, `irreversible` 3, `money` 3. Data class rank: `public` 0, `internal` 1, `customer` 2, `secret` 3. `unknown` has no rank.
 
 Signed policy changes are built in 0.1.0-M4. Until then **every lowering is refused** (D-84). A refused declaration:
 
 - leaves the tool at its default;
 - raises a `DeclarationRefused` warning (a `UserWarning`) naming the tool and the reason `declaration_unsigned`;
-- is kept on the declaration as `refused: [{"reason": "declaration_unsigned", "requested": "<class>"}]`, with `requested_human_gate` when the gate was lowered, and shows in the decision record.
+- is kept on the declaration as `refused: [{"reason": "declaration_unsigned", "requested": "<class>"}]`, with `requested_human_gate` when the gate was lowered, `requested_data_class` when the data class was lowered, and shows in the decision record.
 
 Declaring a tool `read` when it has no default is not lowering, so it loads. A tool that carries `destructiveHint: true` and is declared `read` is refused and stays `irreversible`.
 

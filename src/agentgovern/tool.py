@@ -72,6 +72,8 @@ UNKNOWN = "unknown"  # the class of an undeclared tool, and its data class when 
 
 # Q16: read < write < external_send < irreversible = money.
 _RANK: dict[str, int] = {"read": 0, "write": 1, "external_send": 2, "irreversible": 3, "money": 3}
+#: Sensitivity order of ``data_class``, the order of :class:`DataClass`. ``unknown`` has no rank.
+_DATA_RANK: dict[str, int] = {"public": 0, "internal": 1, "customer": 2, "secret": 3}
 
 _FIELDS = ("action_class", "data_class", "human_gate", "credential", "action")
 _ATTR = "__agentgovern_declaration__"
@@ -171,9 +173,18 @@ def _pair_risk(action_class: str, action: str | None) -> int | None:
     return _RISK_ORDER.index(load_vocabulary().risk(*pair).value)
 
 
+def _lowers_data_class(current: ToolDeclaration, merged: Mapping[str, Any]) -> bool:
+    """A ``data_class`` that ranks below the current one (``secret`` to ``public``)."""
+    old, new = current.data_class, str(merged["data_class"])
+    return old in _DATA_RANK and new in _DATA_RANK and _DATA_RANK[new] < _DATA_RANK[old]
+
+
 def _lowers(current: ToolDeclaration, merged: Mapping[str, Any]) -> bool:
     """D-84, Q16: below the current rank, a rank-3 class move, a named action with a lower baseline risk
-    (the pair carries the risk, so the class alone does not tell), or human gate required to default."""
+    (the pair carries the risk, so the class alone does not tell), human gate required to default, or a
+    lower ``data_class``."""
+    if _lowers_data_class(current, merged):
+        return True
     old, new = current.action_class, str(merged["action_class"])
     if old in _RANK and new in _RANK and (_RANK[new] < _RANK[old] or (_RANK[old] == 3 and old != new)):
         return True
@@ -228,6 +239,8 @@ def _apply(
             entry["requested_human_gate"] = str(merged["human_gate"])
         if merged["action"] != current.action:
             entry["requested_action"] = str(merged["action"])
+        if _lowers_data_class(current, merged):
+            entry["requested_data_class"] = str(merged["data_class"])
         refused.append(entry)
         warnings.warn(
             f"declaration for tool {name!r} lowers risk below its default and is not signed "
