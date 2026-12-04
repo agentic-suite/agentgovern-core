@@ -14,13 +14,13 @@ from typing import Any
 
 import pytest
 
-from agentgovern import builders
 from agentgovern.action import Action
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decision import Decision
 from agentgovern.intake.claude_code.adapter import ADAPTER
 from agentgovern.intake.contract import Inbound, Lifecycle, ToolCall, Unknown
 from agentgovern.intake.langgraph.adapter import LangGraphAdapter
+from agentgovern.intake.registry import load_adapters, validate_adapter
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
 from agentgovern.testing.conformance import CorpusError, fail_closed, fault_inputs, load_corpus, run
 from agentgovern.testing.conformance.runner import Finding, Report
@@ -69,10 +69,7 @@ def edit(corpus: Path, case: str, **changes: Any) -> None:
     PASSING,
     ids=[f"{a.manifest.name}:{c.name}" for a, c in PASSING],
 )
-def test_conforming_adapters_pass(
-    adapter: Any, corpus_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(builders, "__version__", "0.1.0")  # the LangGraph corpus pins the producer version
+def test_conforming_adapters_pass(adapter: Any, corpus_dir: Path, tmp_path: Path) -> None:
     report = run(adapter, corpus_dir, tmp_path, decode=DECODERS.get(adapter.manifest.name))
     assert report.passed, report.render()
     assert report.cases == len(load_corpus(corpus_dir))
@@ -240,6 +237,33 @@ def test_to_action_that_differs_from_classify_fails(tmp_path: Path) -> None:
     assert any("different actions" in f.message for f in run(Differs(), CORPUS, tmp_path).findings)
 
 
+def _claude_corpus(tmp_path: Path) -> Path:
+    dest = tmp_path / "claude-corpus"
+    shutil.copytree(next(iter(sorted((HARNESS_CORPUS / "claude_code").iterdir()))), dest)
+    return dest
+
+
+def _set_producer(corpus: Path, **changes: str) -> None:
+    for path in corpus.glob("*/*.expected.json"):
+        doc = json.loads(path.read_text())
+        if "action" in doc:
+            doc["action"]["producer"].update(changes)
+            path.write_text(json.dumps(doc))
+
+
+def test_the_producer_version_is_not_compared(tmp_path: Path) -> None:
+    corpus = _claude_corpus(tmp_path)
+    _set_producer(corpus, version="9.9.9-pinned-in-the-corpus")
+    report = run(ADAPTER, corpus, tmp_path / "w")
+    assert report.passed, report.render()
+
+
+def test_the_rest_of_the_producer_is_still_compared(tmp_path: Path) -> None:
+    corpus = _claude_corpus(tmp_path)
+    _set_producer(corpus, name="someone-else")
+    assert any("action differs" in f.message for f in run(ADAPTER, corpus, tmp_path / "w").findings)
+
+
 # ---- check 3 ------------------------------------------------------------------------------------
 
 
@@ -261,6 +285,26 @@ def test_silently_ignored_gap_fails(tmp_path: Path) -> None:
 def test_gap_without_a_corpus_case_fails(corpus: Path, tmp_path: Path) -> None:
     shutil.rmtree(corpus / "PostToolBatch")
     assert any("no corpus case" in f.message for f in run(GoodAdapter(), corpus, tmp_path).findings)
+
+
+def test_a_gap_on_a_case_that_is_not_unknown_does_not_count_as_tested(corpus: Path, tmp_path: Path) -> None:
+    shutil.rmtree(corpus / "PostToolBatch")
+    edit(corpus, "SessionEnd/completed", gap="event:PostToolBatch")  # inbound stays "lifecycle"
+    findings = run(GoodAdapter(), corpus, tmp_path).findings
+    assert any(f.check == 3 and "no corpus case" in f.message for f in findings)
+
+
+def test_a_gap_that_is_not_an_event_needs_no_corpus_case(tmp_path: Path) -> None:
+    class Gappy(GoodAdapter):
+        manifest = GoodAdapter.manifest.model_copy(
+            update={
+                "known_gaps": GoodAdapter.manifest.known_gaps
+                | {"approve:not-built", "session_end:errored", "surface:elsewhere"}
+            }
+        )
+
+    report = run(Gappy(), CORPUS, tmp_path)
+    assert report.passed, report.render()
 
 
 def test_unknown_case_without_gap_is_allowed(corpus: Path, tmp_path: Path) -> None:
@@ -381,3 +425,31 @@ def test_write_result_uses_the_compatibility_table_shape(tmp_path: Path) -> None
     assert good == tmp_path / "tests" / "results" / "conformance" / "sample_good.json"
     assert json.loads(good.read_text()) == {"passed": True}
     assert json.loads(bad.read_text()) == {"passed": False}
+
+
+# ---- committed results ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+RESULTS = ROOT / "tests" / "results" / "conformance"
+
+
+def test_committed_results_match_a_fresh_run(tmp_path: Path) -> None:
+    """``tests/results/conformance/<adapter>.json`` feeds the compatibility table (``fixture-verified``).
+    Nothing writes it automatically, so a committed ``passed`` could outlive the adapter that earned it.
+    Every registered adapter has a result, every result has a registered adapter, and each is what a
+    fresh run over all of that adapter's corpora gives. To refresh one: ``Report.write_result(ROOT)``."""
+    registered = set(load_adapters().names())
+    fresh: dict[str, bool] = {}
+    for index, (adapter, corpus_dir) in enumerate(PASSING):
+        name = adapter.manifest.name
+        if name not in registered:
+            continue  # the sample adapters are test fixtures, not shipped adapters
+        report = run(adapter, corpus_dir, tmp_path / str(index), decode=DECODERS.get(name))
+        fresh[name] = fresh.get(name, True) and report.passed
+    committed = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in RESULTS.glob("*.json")}
+    assert committed == {name: {"passed": passed} for name, passed in fresh.items()}
+    assert set(fresh) == registered, "a registered adapter has no corpus in PASSING"
+
+
+def test_registry_validation_is_public() -> None:
+    assert validate_adapter("sample_good", GoodAdapter()).manifest.name == "sample_good"

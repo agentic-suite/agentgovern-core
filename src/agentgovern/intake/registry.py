@@ -15,7 +15,7 @@ from typing import Any
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.contract import AdapterManifest, FrameworkAdapter, HookAdapter
 
-__all__ = ["GROUP", "Adapter", "AdapterRegistry", "load_adapters"]
+__all__ = ["GROUP", "Adapter", "AdapterRegistry", "load_adapters", "validate_adapter"]
 
 #: The entry-point group adapters register under.
 GROUP = "agentgovern.adapters"
@@ -37,7 +37,9 @@ def _invalid(ep_name: str, what: str) -> AgentgovernError:
     )
 
 
-def _validate(ep_name: str, obj: Any) -> Adapter:  # noqa: ANN401 - the loaded object is untyped
+def validate_adapter(ep_name: str, obj: Any) -> Adapter:  # noqa: ANN401 - the loaded object is untyped
+    """Check one loaded adapter (or a factory for it) against the contract; the conformance runner
+    uses it as check 1. Raises ``adapter_invalid``."""
     if not hasattr(obj, "manifest") and callable(obj):
         try:
             obj = obj()
@@ -98,5 +100,5 @@ def load_adapters(eps: Iterable[EntryPoint] | None = None) -> AdapterRegistry:
             obj = ep.load()
         except Exception as exc:  # import errors, missing attributes, plugin bugs
             raise _invalid(ep.name, f"loading it raised {type(exc).__name__}") from exc
-        loaded[ep.name] = _validate(ep.name, obj)
+        loaded[ep.name] = validate_adapter(ep.name, obj)
     return AdapterRegistry(loaded)
