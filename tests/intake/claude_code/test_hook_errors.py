@@ -315,16 +315,19 @@ class _SlowSocket:
         time.sleep(0.07)
 
     def sendall(self, _data: bytes) -> None:
-        time.sleep(self.timeout or 0)
+        _SlowSocket.send_timeout = self.timeout
         raise TimeoutError
+
+    send_timeout: float | None = None
 
 
 def test_connect_and_send_share_one_deadline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """M2-CR-PIPE-9: each step gets the time that is left, so the exchange never takes about 2x."""
     monkeypatch.setattr(socket, "socket", _SlowSocket)
-    started = time.monotonic()
     with pytest.raises(hookclient._Fail) as caught:
         hookclient._exchange(tmp_path / "daemon.sock", {"v": 1, "id": "x"}, 100)
-    elapsed = time.monotonic() - started
     assert caught.value.reason == "daemon_timeout"
-    assert elapsed < 0.15, elapsed
+    # connect used at least 70 of the 100 ms, so send gets at most the 30 ms left (not a fresh 100 ms);
+    # checked on the timeout handed to the socket, not on wall time, which CI runners overshoot
+    assert _SlowSocket.send_timeout is not None
+    assert _SlowSocket.send_timeout <= 0.031, _SlowSocket.send_timeout

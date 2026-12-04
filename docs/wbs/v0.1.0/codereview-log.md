@@ -164,7 +164,7 @@ Resolved 2026-12-04: 62 fixed (each with a test that failed first), 9 decided by
 | M2-CR-SES-4 | `src/agentgovern/intake/sessions.py` (`start_session`) | low | A second `SessionStart` on a session with an open run leaves the old run open until the 24 h sweep. | fixed: a second SessionStart ends the open run first; design §10 | 7a6003e8 |
 | M2-CR-SES-5 | `src/agentgovern/registry.py` (`save_run`), `sessions.py` (`_touch`) | low | Read-modify-write of run rows; a stale touch could reopen a closed run with two writers on one session. | see M2-CR-PIPE (writer count) | — |
 | M2-CR-SES-8 | `src/agentgovern/config.py:82`, `sampling.py:34` | low | `sample_per_10000` cannot be 0; design §22 names `sample_ratio`. | fixed in design: §22 names `sample_per_10000` | d69f75ab |
-| M2-CR-SES-9 | `src/agentgovern/intake/usage.py` (`_text`) | low | `model`/`uuid` strings copied (redacted, 128 chars); prompt text placed there would leak up to 128 chars. | open: needs the owner's capture (#244) | — |
+| M2-CR-SES-9 | `src/agentgovern/intake/usage.py` (`_text`) | low | `model`/`uuid` strings copied (redacted, 128 chars); prompt text placed there would leak up to 128 chars. | moved to #244 (needs the owner's capture) | — |
 | M2-CR-SES-10 | `src/agentgovern/intake/sampling.py` (`_counts`), `pipeline.py` | low | Sessions ended by the sweep never get a `sampling-summary`. | see M2-CR-PIPE | — |
 | M2-CR-CONF-8 | `scripts/capture_harness.py` (`install`) | low | Unquoted paths in the hook command broke on spaces. | fixed: `shlex.join` | 64f5a001 |
 | M2-CR-CONF-10 | `src/agentgovern/intake/registry.py` (`_validate`) | low | Runner imported a private function. | fixed: public `validate_adapter` | 7bd175dc |
@@ -198,7 +198,7 @@ Resolved 2026-12-04: 62 fixed (each with a test that failed first), 9 decided by
 | M2-CR-NORM-19 | `src/agentgovern/intake/claude_code/tools.toml` (PowerShell) | low | PowerShell parsed with POSIX rules; falls to `shell.exec` (high) or refusal (fail-closed). | fixed: PowerShell is a fixed `shell.exec` | 6e84df04 |
 | M2-CR-NORM-20 | `src/agentgovern/action.py` (`riskiest`) | low | Riskiest segment chosen by baseline risk; an org override raising a pair is not considered. | deferred to 0.1.0-M3: the evaluator evaluates every pair in `segments`; design note | 6e84df04 |
 | M2-CR-SES-6 | `src/agentgovern/intake/usage.py` (`TurnUsage.gap`) | info | Pipeline emits the drift gap itself; `TurnUsage.gap` is unused. | no bug | — |
-| M2-CR-SES-7 | `src/agentgovern/intake/usage.py:29` | info | `ALLOW_LIST` constant unused; `extract_turn` hard-codes paths; still [CONFIRM] against a capture. | open: needs the owner's capture (#244) | — |
+| M2-CR-SES-7 | `src/agentgovern/intake/usage.py:29` | info | `ALLOW_LIST` constant unused; `extract_turn` hard-codes paths; still [CONFIRM] against a capture. | moved to #244 (needs the owner's capture) | — |
 | M2-CR-PIPE-10 | `src/agentgovern/intake/hookclient.py` (`_attempt`) | info | Record mode waits for the daemon's ack (design §9.1: returns once written). | decided 2026-12-04: ack wait kept; design §9.1 amended | 7650bf07 |
 | M2-CR-PIPE-12 | `src/agentgovern/intake/pipeline.py`, `action.py` | info | Float handling checked on every path; idempotent. | no bug | — |
 | M2-CR-SES-5 | `src/agentgovern/intake/sessions.py` | info | One writer per session (one worker, ledger flock, library frames go to the daemon). | no bug | — |

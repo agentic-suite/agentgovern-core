@@ -6,7 +6,7 @@
 
 ---
 
-## Milestone 0.1.0-M2 — Intake: hooks, daemon, SDK & adapters
+## Milestone 0.1.0-M2 — Intake: hooks, daemon, SDK & adapters — **Done except #244 (2026-12-04)**
 
 **Goal:** every input becomes one canonical Action with one RunContext, redacted before anything is written. Hooks guard (block and answer) or record (return at once) per harness event, and every decision says which layer enforced it. Builders declare each tool's risk where they define it, and never hand-assemble an Action. Adapters are thin, versioned, conformance-tested, fail closed when degraded, and are listed honestly in a generated compatibility table.
 
@@ -49,11 +49,13 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed (4414 tests, 97.89%)
 - [ ] Claude Code records and guards against the golden corpus (fixture-verified; not run live in 0.1.0, design Q24); golden corpora replay without the harness
-- [ ] A LangGraph graph is governed by replacing one node (GB2, 0.1.0 part) and passes on the minimum and latest LangGraph versions (GB3, 0.1.0 part); `evaluate` works with no daemon and the library stays under its caps (GB6)
-- [ ] Every decision carries `enforced_by`; none is shown enforced when it was not (G31)
-- [ ] The conformance runner blocks a broken adapter; the compatibility table is generated, never hand-edited
+- [x] A LangGraph graph is governed by replacing one node (GB2, 0.1.0 part) and passes on the minimum and latest LangGraph versions (GB3, 0.1.0 part); `evaluate` works with no daemon and the library stays under its caps (GB6)
+- [x] Every decision carries `enforced_by`; none is shown enforced when it was not (G31)
+- [x] The conformance runner blocks a broken adapter; the compatibility table is generated, never hand-edited
+
+**Status:** every work item is done and its issue closed except 2.17 (#244): the corpus, replay runner and drift job are built; the one local Claude Code capture is the owner's. The Claude Code exit box stays open until then. `.CI` pushed to `feat-v0.1.0`; `.W` checkpoint in the [index](wbs-v0.1.0-index.md#checkpoints).
 
 **Docs (2.D, planned):** `docs/design/intake.md` · `docs/reference/adapter-contract.md` · `docs/reference/socket-protocol.md` · `docs/guides/library.md` · `docs/reference/tool-declaration.md` · `docs/guides/langgraph.md` · `docs/reference/compatibility.md`
 
