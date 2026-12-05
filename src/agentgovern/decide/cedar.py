@@ -9,6 +9,9 @@ engine does not load the binding (hazard 5). Rules for the code, from the probe 
 4. Never parse policy text per decision: handles are built once per policy snapshot.
 5. Build the (empty) entities handle with the schema. It then holds the action entities and their
    groups; without them a rule scoped to a group (``action in Action::"payment"``) never matches.
+6. Measure policy text before Cedar parses it (:func:`check_nesting`). Policy files are untrusted
+   input (§24), and Cedar's parser has no nesting limit: deep nesting overflows the native stack and
+   the process dies (SIGSEGV), where no handler can turn it into ``policy_unavailable``.
 
 Handles (§5.2): the schema handle, the owner set and the gate set. Each set is parsed once, its rules
 are read from their annotations, and it is rebuilt from Cedar's JSON form so that every policy id is
@@ -25,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -51,6 +54,21 @@ _BUILD_FAILED = "failed to build request"
 #: Context attributes named as the factor dimension they feed (§4.5); others keep their own name.
 _DIMENSION_OF = {"session": "session_state"}
 _RISK = tuple(Criticality)  # the Cedar context carries risk as 0..4
+#: The deepest a rule's JSON form may nest so that its set can be rebuilt from JSON (§5.2): the
+#: binding reads JSON at most 127 containers deep, and the rebuilt set adds two around each rule.
+#: A chain of about 60 ``||`` or ``&&`` terms reaches it.
+_MAX_JSON_DEPTH = 125
+
+#: The most brackets (``(``, ``[``, ``{``) policy text may nest, the rule's ``when { }`` included.
+#: Measured with cedarpy 4.12.2, Cedar's parser uses about 10 KiB of native stack per bracket: a
+#: 512 KiB thread stack overflows at 48 levels and the 8 MiB main stack near 700. The shipped
+#: policy nests 3 deep.
+MAX_NESTING = 32
+#: The most levels an expression may stack: brackets plus operator links (``&&`` chains, nested
+#: ``if``, ``.`` access, ``!``). A link costs up to about 2 KiB; an 8 MiB stack overflows near
+#: 15,000 ``&&`` or 5,000 nested ``if``. Text at both limits loads on a 512 KiB thread stack. Cedar
+#: itself cannot rebuild a set whose expression is more than about 60 operators deep (§5.2).
+MAX_DEPTH = 128
 
 
 class BindingUnavailableError(RuntimeError):
@@ -118,6 +136,69 @@ def _binding() -> Any:  # noqa: ANN401 - the cedarpy module
     return cedarpy
 
 
+# ---- nesting limits ------------------------------------------------------------------------------
+
+#: One token: a string, a comment, a two-character operator, a word, a number, or one character.
+#: Strings and comments are lexed exactly as Cedar lexes them (an unterminated string is one ``"``,
+#: and a comment ends at ``\r`` too), so all text Cedar reads as code is measured.
+_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n\r]*|::|&&|\|\||[=!<>]=|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|\S')
+#: Operator links by precedence, loosest first, as Cedar's grammar nests them.
+_IF, _OR, _AND, _REL, _ADD, _MUL, _UNARY, _MEMBER = range(8)
+_KINDS = _MEMBER + 1
+_LINKS = {"if": _IF, "||": _OR, "&&": _AND, "+": _ADD, "*": _MUL, "!": _UNARY, ".": _MEMBER}
+_LINKS.update(dict.fromkeys(("==", "!=", "<", "<=", ">", ">=", "in", "has", "like", "is"), _REL))
+_OPEN, _CLOSE = ("(", "[", "{"), (")", "]", "}")
+#: A new operand starts: a sibling after ``,`` or ``:`` (the whole level), a branch after ``then`` or
+#: ``else`` (all but the ``if`` links).
+_FRESH = {",": 0, ":": 0, "then": _IF + 1, "else": _IF + 1}
+
+
+def _too_deep(text: str) -> str | None:
+    """Why ``text`` nests past :data:`MAX_NESTING` or :data:`MAX_DEPTH`, or None.
+
+    Each open bracket is a level that counts its links per precedence. A link adds one level and ends
+    the tighter links before it, which are now its left operand: ``a.b == c || d`` stacks three, not
+    four. A closing bracket drops its level. ``depth`` is the open brackets plus every count on them.
+    """
+    levels = [[0] * _KINDS]
+    depth = 0
+    operand = False  # the lexeme before ends an operand, so a ``-`` is binary
+    for found in _TOKEN.finditer(text):
+        lexeme = found.group()
+        if lexeme.startswith("//"):
+            continue
+        top = levels[-1]
+        link = (_ADD if operand else _UNARY) if lexeme == "-" else _LINKS.get(lexeme)
+        if link is not None:
+            depth += 1 - sum(top[link + 1 :])
+            top[link] += 1
+            top[link + 1 :] = [0] * (_KINDS - link - 1)
+        elif lexeme in _OPEN:
+            levels.append([0] * _KINDS)
+            depth += 1
+        elif lexeme in _CLOSE:
+            if len(levels) > 1:
+                depth -= 1 + sum(levels.pop())
+        elif lexeme in _FRESH:
+            keep = _FRESH[lexeme]
+            depth -= sum(top[keep:])
+            top[keep:] = [0] * (_KINDS - keep)
+        if len(levels) - 1 > MAX_NESTING:
+            return f"a rule nests more than {MAX_NESTING} brackets deep, the most agentgovern reads"
+        if depth > MAX_DEPTH:
+            return f"an expression nests more than {MAX_DEPTH} operators deep, the most agentgovern reads"
+        word = lexeme[0] == '"' or lexeme[0] == "_" or lexeme[0].isalnum()
+        operand = lexeme in _CLOSE or (link is None and lexeme not in _FRESH and word)
+    return None
+
+
+def check_nesting(text: str) -> None:
+    """Refuse ``text`` (:class:`CedarLoadError`, kind ``parse``) when it nests too deep for Cedar."""
+    problem = _too_deep(text)
+    if problem is not None:
+        raise CedarLoadError([Problem("parse", problem)])
+
+
 # ---- loading -------------------------------------------------------------------------------------
 
 
@@ -134,11 +215,39 @@ def load_schema(text: str) -> cedarpy.Schema:
 def parse_json(text: str) -> dict[str, Any]:
     """Cedar's JSON form of ``text`` (comments and spacing gone); :class:`CedarLoadError` on a parse error."""
     binding = _binding()
+    check_nesting(text)
     try:
         doc: dict[str, Any] = json.loads(binding.policies_to_json_str(text))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise CedarLoadError([Problem("parse", str(exc))]) from None
+    deep: list[Problem] = []
+    for positional, policy in doc.get("staticPolicies", {}).items():
+        if _json_depth(policy) > _MAX_JSON_DEPTH:  # parsed, but the set could not be rebuilt (§5.2)
+            name = policy.get("annotations", {}).get("id") or positional
+            message = (
+                f"rule {name}: its condition nests too deep for Cedar to load; split it into several rules"
+            )
+            deep.append(Problem("parse", message, name, _index(positional)))
+    if deep:
+        raise CedarLoadError(deep)
     return doc
+
+
+def _json_depth(node: object) -> int:
+    """The containers on the deepest path of a JSON value (a scalar is 0), walked without recursion."""
+    deepest = 0
+    stack: list[tuple[object, int]] = [(node, 1)]
+    while stack:
+        current, level = stack.pop()
+        if isinstance(current, Mapping):
+            children: Iterable[object] = current.values()
+        elif isinstance(current, list):
+            children = current
+        else:
+            continue
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in children)
+    return deepest
 
 
 def _index(positional: str) -> int | None:
@@ -147,25 +256,25 @@ def _index(positional: str) -> int | None:
 
 
 def _reads(policy: Mapping[str, Any]) -> frozenset[str]:
-    """The factor dimensions a rule reads: ``action`` when its scope names one, and each context attribute."""
+    """The factor dimensions a rule reads: ``action`` when its scope or a condition tests it, and each
+    context attribute."""
     found: set[str] = set()
     if policy.get("action", {}).get("op") != "All":
         found.add("action")
-
-    def walk(node: object) -> None:
+    stack: list[object] = [policy.get("conditions", [])]  # walked without recursion: conditions nest
+    while stack:
+        node = stack.pop()
         if isinstance(node, Mapping):
+            if node.get("Var") == "action":  # ``action in [...]`` or ``action == ...`` in a when/unless
+                found.add("action")
             for op in (".", "has"):
                 access = node.get(op)
                 if isinstance(access, Mapping) and access.get("left") == {"Var": "context"}:
                     attr = str(access.get("attr"))
                     found.add(_DIMENSION_OF.get(attr, attr))
-            for value in node.values():
-                walk(value)
+            stack.extend(node.values())
         elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(policy.get("conditions", []))
+            stack.extend(node)
     return frozenset(found)
 
 
@@ -207,7 +316,11 @@ def _rule(positional: str, policy: Mapping[str, Any], phase: Phase) -> tuple[Rul
 
 
 def validate(text: str, schema: cedarpy.Schema) -> tuple[Problem, ...]:
-    """Validation problems of ``text`` against ``schema``, naming each rule by ``@id`` and position."""
+    """Validation problems of ``text`` against ``schema``, naming each rule by ``@id`` and position.
+
+    Cedar parses ``text`` again here, so it is measured first (:class:`CedarLoadError` when too deep).
+    """
+    check_nesting(text)
     result = _binding().validate_policies(text, schema)
     names: Mapping[str, str] = result.id_annotations_by_policy_id
     out: list[Problem] = []
@@ -247,7 +360,11 @@ def load_policies(text: str, schema: cedarpy.Schema, *, phase: Phase) -> PolicyH
     if invalid:
         raise CedarLoadError(invalid)
     rebuilt = json.dumps({"staticPolicies": statics, "templates": {}, "templateLinks": []})
-    return PolicyHandle(_binding().PolicySet.from_json_str(rebuilt), rules)
+    try:
+        policies = _binding().PolicySet.from_json_str(rebuilt)
+    except ValueError as exc:  # parse_json refuses what is too deep to rebuild, so this is unexpected
+        raise CedarLoadError([Problem("parse", f"Cedar could not rebuild the policy set: {exc}")]) from None
+    return PolicyHandle(policies, rules)
 
 
 def load_handles(*, schema_text: str, owner_text: str, gate_text: str) -> Handles:
@@ -290,9 +407,9 @@ def _failed(
 ) -> Candidate:
     if any(e.startswith(_BUILD_FAILED) for e in errors):  # our request does not fit the schema: our bug
         return failure.candidate("engine_unavailable", on_error=on_error, request=request)
-    rule = next(
-        (m.group(1) for e in errors for m in _FAILING_POLICY.finditer(e) if m.group(1) in handle.rules), None
-    )
+    # Cedar lists errors in the rules' file order; the first failing id by bytes does not depend on it.
+    failing = {m.group(1) for e in errors for m in _FAILING_POLICY.finditer(e) if m.group(1) in handle.rules}
+    rule = min(failing, key=lambda rule_id: rule_id.encode("utf-8"), default=None)
     return failure.candidate("policy_evaluation_error", on_error=on_error, rule=rule, request=request)
 
 
@@ -307,14 +424,35 @@ def _map(  # noqa: PLR0913 - one result and everything needed to read it
 ) -> list[Candidate]:
     errors = list(result.diagnostics.errors)
     decision = result.decision.value
-    if errors or decision not in ("Allow", "Deny"):
-        return [_failed(errors, handle, request, on_error)]
     reasons = sorted(result.diagnostics.reasons)
+    if errors or decision not in ("Allow", "Deny"):
+        failed = _failed(errors, handle, request, on_error)
+        if decision != "Deny" or failed.reason_code != "policy_evaluation_error":
+            return [failed]
+        # Cedar skips the erroring rule, but a forbid it names in a Deny did match. It stays a candidate
+        # beside the fault, so a fault that would only ask (on_error = "ask") never loosens it (§4.2).
+        return [
+            failed,
+            *_matched(phase, handle, reasons, decision=decision, request=request, on_error=on_error),
+        ]
     if not reasons:
         if phase == "gate":
             return []
         code = "default_deny" if default is Outcome.DENY else "default_ask"
         return [Candidate(default, code, f"engine.{code}", _risk(request), RuleKind.DEFAULT, request=request)]
+    return _matched(phase, handle, reasons, decision=decision, request=request, on_error=on_error)
+
+
+def _matched(  # noqa: PLR0913 - one result and everything needed to read it
+    phase: Phase,
+    handle: PolicyHandle,
+    reasons: Sequence[str],
+    *,
+    decision: str,
+    request: Request,
+    on_error: failure.OnError,
+) -> list[Candidate]:
+    """One candidate per rule Cedar names in ``reasons``; fail closed when one does not fit."""
     out: list[Candidate] = []
     for rule_id in reasons:
         info = handle.rules.get(rule_id)

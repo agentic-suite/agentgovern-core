@@ -7,7 +7,10 @@ contributors, combination, shaping, and the total wrapper.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -32,6 +35,7 @@ from agentgovern.decide.engine import (
     default_decider,
 )
 from agentgovern.decision import Criticality, Decision, Outcome, PolicyRef, Redaction
+from agentgovern.errors import ExitCode
 from tests.decide.preset_support import assert_preset
 
 pytestmark = pytest.mark.req("DE-1", "DE-2", "DE-7")
@@ -238,6 +242,20 @@ def test_a_forbid_denies(handles: cedar.Handles) -> None:
     assert (d.outcome, d.matched_rule, d.criticality) == (Outcome.DENY, "deny.drop", Criticality.CRITICAL)
 
 
+@pytest.mark.parametrize("on_error", ["deny", "ask"])
+def test_a_rule_that_fails_to_evaluate_never_loosens_a_forbid_that_matched(on_error: failure.OnError) -> None:
+    """M3-CR-ENG-1: the forbid wins, also when the evaluation error would only ask (DE-2, R-1)."""
+    text = OWNER + (
+        '\n@id("allow.audit") @reason_code("policy_match")\n'
+        "permit (principal, action, resource) when { context.risk * 4611686018427387904 > 0 };\n"
+    )
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    d = decide(make_engine(loaded, settings=Settings(on_error=on_error)), make_action("db", "drop"))
+    assert (d.outcome, d.reason_code, d.matched_rule) == (Outcome.DENY, "policy_match", "deny.drop")
+    read = decide(make_engine(loaded, settings=Settings(on_error=on_error)), make_action("fs", "read"))
+    assert (read.outcome.value, read.reason_code) == (on_error, "policy_evaluation_error")
+
+
 @pytest.mark.parametrize(("default", "code"), [(Outcome.DENY, "default_deny"), (Outcome.ASK, "default_ask")])
 def test_no_rule_is_the_manifest_default(handles: cedar.Handles, default: Outcome, code: str) -> None:
     d = decide(make_engine(handles, default=default), make_action("fs", "delete"))
@@ -435,14 +453,37 @@ def test_default_decider_is_one_engine_per_store(tmp_path: Path) -> None:
     assert a.store == (tmp_path / "a").absolute()
 
 
-def test_default_decider_is_safe_across_threads(tmp_path: Path) -> None:
+def test_default_decider_is_safe_across_threads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eight threads ask for one store at the same moment and exactly one Engine is built (§16).
+
+    Building is slowed and the threads start together, so a check-then-set without the lock builds
+    several (M3-CR-ENG-7: without both, the test passed with the lock removed).
+    """
+    built: list[Engine] = []
+    plain_init = Engine.__init__
+
+    def slow_init(self: Engine, *args: Any, **kwargs: Any) -> None:
+        time.sleep(0.02)
+        plain_init(self, *args, **kwargs)
+        built.append(self)
+
+    monkeypatch.setattr(Engine, "__init__", slow_init)
+    monkeypatch.setattr(engine_mod, "_ENGINES", {})
+    together = threading.Barrier(8)
     got: list[Engine] = []
-    threads = [threading.Thread(target=lambda: got.append(default_decider(tmp_path / "t"))) for _ in range(8)]
+
+    def ask() -> None:
+        together.wait()
+        got.append(default_decider(tmp_path / "t"))
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert len({id(e) for e in got}) == 1
+    assert len(got) == 8
+    assert len(built) == 1
+    assert {id(e) for e in got} == {id(built[0])}
 
 
 def test_default_decider_resolves_the_store_like_library_mode(
@@ -461,6 +502,87 @@ def test_default_decider_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(d, Engine)
     decision = d.decide(make_action("fs", "read"), make_ctx())
     assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "engine_unavailable")
+
+
+_DEEP_CHILD = """
+import sys
+from pathlib import Path
+from agentgovern.action import Action, ActionName, Producer
+from agentgovern.clock import FakeClock
+from agentgovern.context import RunContext
+from agentgovern.decide.engine import Engine, Settings
+from agentgovern.decide.policy.check import run_check
+from agentgovern.decide.policy.root import PolicyRoot
+
+root = Path(sys.argv[1])
+ctx = RunContext(run_id="01HF7YAT000000000000000000", session_id="s", agent_id="a",
+                 harness={"name": "claude_code", "version": "2"}, project="/work/p")
+action = Action.build(id="c1", principal={"agent_id": "a"}, action=ActionName(domain="fs", verb="read"),
+                      resource={"tool": "Read", "target": "x.py"}, arguments={}, ctx=ctx,
+                      producer=Producer(kind="hook", name="claude_code", version="2"))
+engine = Engine(root.parent / "store", settings=Settings(), clock=FakeClock(),
+                env={"AGENTGOVERN_POLICY_PATH": str(root)})
+d = engine.decide(action, ctx)
+print(d.outcome.value, d.reason_code)
+item = run_check(PolicyRoot(root, "env"), Settings(), cwd=root.parent).items[0]
+print(item.exit.value, item.file, item.line, item.column, item.message)
+"""
+
+
+def test_a_policy_file_nested_too_deep_fails_closed_instead_of_crashing(tmp_path: Path) -> None:
+    """M3-CR-ENG-2: without the nesting limit this child dies with SIGSEGV on its first decision."""
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text(
+        'version = "1"\nposture = "balanced"\ndefault = "deny"\n', encoding="utf-8"
+    )
+    deep = "(" * 1000 + "true" + ")" * 1000
+    (root / "rules.cedar").write_text(
+        '// nested\n@id("allow.files") @reason_code("policy_match")\n'
+        f"permit (principal, action, resource) when {{ {deep} }};\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _DEEP_CHILD, str(root)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, f"the process crashed: exit {done.returncode}\n{done.stderr[-2000:]}"
+    decision, report = done.stdout.splitlines()
+    assert decision == "deny policy_unavailable"
+    exit_code, file, line, column, message = report.split(" ", 4)
+    assert (int(exit_code), file, line, column) == (ExitCode.USAGE.value, "rules.cedar", "2", "1")
+    assert "brackets deep" in message
+
+
+def test_a_rule_too_deep_for_cedar_to_load_is_policy_unavailable(tmp_path: Path) -> None:
+    """M3-CR-ENG-4: a valid 70-host chain Cedar cannot rebuild is the owner's problem, not our bug."""
+    from agentgovern.decide.policy.check import run_check  # noqa: PLC0415 - the loader's own seam
+    from agentgovern.decide.policy.root import PolicyRoot  # noqa: PLC0415
+
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text(
+        'version = "1"\nposture = "balanced"\ndefault = "deny"\n', encoding="utf-8"
+    )
+    chain = " || ".join(f'context.target == "host{i}.example.com"' for i in range(70))
+    (root / "rules.cedar").write_text(
+        '@id("allow.files") @reason_code("policy_match")\n'
+        'permit (principal, action in Agentgovern::Action::"fs", resource);\n\n'
+        '@id("deny.hosts") @reason_code("policy_match")\n'
+        f'forbid (principal, action in Agentgovern::Action::"http", resource) when {{ {chain} }};\n',
+        encoding="utf-8",
+    )
+    env = {"AGENTGOVERN_POLICY_PATH": str(root)}
+    engine = Engine(tmp_path / "store", settings=Settings(), clock=FakeClock(), env=env)
+    d = decide(engine, make_action("fs", "read"))
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+    (item,) = run_check(PolicyRoot(root, "env"), Settings(), cwd=tmp_path).items
+    assert (item.code, item.exit, item.file, item.line) == (
+        "policy_invalid",
+        ExitCode.USAGE,
+        "rules.cedar",
+        4,
+    )
+    assert "deny.hosts" in item.message
 
 
 def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:
