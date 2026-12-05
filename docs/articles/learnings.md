@@ -71,7 +71,7 @@ Six independent reviews of the intake code. 82 findings, 13 of them high. 62 fix
 
 ## 2026-12-04 — first real Claude Code capture (#244)
 
-The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a throwaway project. Until now the Claude Code corpus had been written by hand from the hooks reference (`reference-2026-12-03`). Evidence for these entries is **not committed** yet. Commit refs are added when the cleaned capture lands.
+The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a throwaway project. Until now the Claude Code corpus had been written by hand from the hooks reference (`reference-2026-12-03`). A second, headless capture the same day was merged into it (L8). The cleaned capture is committed in `a710c8a7` (`tests/fixtures/harness/claude_code/2.1.337/`); the fixes it led to are in `d096679e`.
 
 ### L6. The hooks docs are not the payload contract
 
@@ -82,7 +82,7 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
   - **Read result:** it comes back as `tool_response.file.{content, filePath, numLines, startLine, totalLines}`, not `tool_response.content`. Our reference corpus had it wrong.
   - **Subagent events:** SubagentStop fired more often than SubagentStart. The cause is not known.
   - **Parsing:** every captured payload was read as a tool call or a lifecycle event, and none came back unreadable.
-- **Evidence:** drift report from `scripts/check_harness_drift.py` comparing `reference-2026-12-03` with `2.1.337` (not committed).
+- **Evidence:** run `scripts/check_harness_drift.py` on the committed corpora: `reference-2026-12-03` against `2.1.337` (`a710c8a7`).
 - **What changes:** the captured corpus becomes the baseline the weekly drift job compares against. A corpus written from docs is a starting point, not proof.
 - **Does not prove:**
   - it covers one session, on one machine (macOS), one version, in auto permission mode;
@@ -94,7 +94,7 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
 - **What happened:** both scans passed, and the cleaned files still held personal data:
   - **Question text:** the questions Claude asked in the session, including the home-directory path, survived as **key names** in the AskUserQuestion `answers` object. The scrubber cleans values, not keys. The answer labels were kept too.
   - **Temp path:** the new `scratchpad_dir` field carried the real temp path in almost every file. The scrubber did not know the field.
-- **Evidence:** scrub run 2026-12-04; found by checking which raw strings survived verbatim in the cleaned files (not committed). Tests: `test_keys_that_are_not_field_names_are_content`, `test_temp_paths_lose_their_machine_parts_and_stay_consistent`, `test_scan_fails_on_a_real_home_or_temp_path`.
+- **Evidence:** fixes and tests in `d096679e`; the cleaned capture in `a710c8a7`. The leaks were found by checking which raw strings survived verbatim in the cleaned files; the raw files hold unscrubbed data and are never committed. Tests: `test_keys_that_are_not_field_names_are_content`, `test_temp_paths_lose_their_machine_parts_and_stay_consistent`, `test_scan_fails_on_a_real_home_or_temp_path`.
 - **What changes:**
   - a key that is not a field name is content: the key becomes `<content-N>` and its value a placeholder. Everything under AskUserQuestion's text fields is content.
   - temp paths keep their shape, but every segment holding a digit (user id, session numbers) is faked.
@@ -111,7 +111,7 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
   - **Different tools:** the model used Bash `find`/`grep` and `curl` instead.
   - **No permission prompt:** in auto permission mode it asked the owner a question instead of showing one, so no PermissionDenied event was sent.
   - **Rules from the owner's environment:** it also followed rules from the owner's own `AGENTS.md`, such as asking before starting a subagent.
-- **Evidence:** the captured events list no Glob, Grep, WebFetch, TodoWrite or PermissionDenied (not committed).
+- **Evidence:** in `a710c8a7`, every Glob and Grep case comes from the second session, and there is no WebFetch, TodoWrite or PermissionDenied case.
 - **What changes:**
   - the session script (`capture_harness.py script`) now names each tool outright, starts Claude Code with `--permission-mode default`, and ends with a resume step;
   - coverage is checked against the corpus minimums (design/intake.md §19) after every capture. The tools this capture missed need a second capture.
@@ -134,7 +134,7 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
     The reference corpus had one case of each event, so it never reached this.
   - **Runner assumption:** the runner also expected every corpus folder to hold a case for each unsupported event, which a capture of the events we use cannot have.
   - **Reported too early:** we told the owner the merged events "look like a real adapter bug" before reading the runner. Printing the records of the failing cases showed they were identical, which pointed at the scrub and the runner, not the adapter.
-- **Evidence:** conformance replay 2026-12-04, check 3 and check 4 (not committed). Tests: `test_two_cases_with_the_same_record_are_two_frames`, `test_a_captured_corpus_needs_no_gap_cases`.
+- **Evidence:** fixes in `d096679e`; the corpus they replay is `a710c8a7`. Tests: `test_two_cases_with_the_same_record_are_two_frames`, `test_a_captured_corpus_needs_no_gap_cases`.
 - **What changes:**
   - the runner moves its clock one time bucket between cases, as real events are;
   - a captured corpus does not need gap cases, because the reference corpus proves them;
@@ -146,7 +146,7 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
 
 - **Expected:** resume or fork opens a new run; the parent link is set only if the harness reports it (design/intake.md §10, Q12).
 - **What happened:** after `claude --continue`, SessionStart arrived with `source: resume` and the **same** `session_id` as the original session. No parent field was sent.
-- **Evidence:** the capture (not committed).
+- **Evidence:** the three SessionStart cases of the first session in `a710c8a7` (`startup`, `compact`, `resume`) share one `session_id` and carry no parent field.
 - **What changes:** for resume, the shared session id is the link. Fork (`--fork-session`) is still untested.
 
 ### L11. A scan that did not run looks like a scan that passed
