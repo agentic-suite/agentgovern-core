@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,15 +20,19 @@ from typing import Any
 
 import pytest
 
+import agentgovern
+from agentgovern import sdk
 from agentgovern.action import Action
-from agentgovern.decide.engine import Engine, PolicySource, Settings
+from agentgovern.decide.engine import Engine, PolicySource, Settings, default_decider
 from agentgovern.decide.policy import load as load_mod
 from agentgovern.decide.policy.load import PolicyLoader
+from agentgovern.decision import Outcome
+from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
-from tests.intake.hook_support import Rig, no_policy, payload, rig, tool_raw
+from tests.intake.hook_support import FixedDecider, Rig, no_policy, payload, rig, tool_raw
 from tests.test_sdk import make_action
 
 pytestmark = pytest.mark.req("DE-11", "DE-12", "IN-8")
@@ -477,3 +483,183 @@ def test_a_flush_writes_what_is_still_queued(tmp_path: Path) -> None:
         r.pipeline.flush_policy_events()
         records = r.records()
     assert sequence(records) == ["policy-loaded"]
+
+
+# ---- library mode (the SDK and the LangGraph recorder, design/intake.md §13.3) --------------------
+
+
+@pytest.fixture
+def clean() -> Iterator[None]:
+    sdk.configure()
+    yield
+    sdk.configure()
+
+
+def ledger_records(store: Path) -> list[dict[str, Any]]:
+    """Every record on disk, in order (the SDK's library is closed first, so the lines are there)."""
+    sdk.configure()
+    lines: list[dict[str, Any]] = []
+    for path in sorted((store / "ledger").glob("seg-*.jsonl")):
+        lines += [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    return lines
+
+
+def evaluate(store: Path, call_id: str) -> Outcome:
+    if sdk._STATE.store != store:
+        sdk.configure(store=store)
+    return agentgovern.evaluate(make_action(call_id=call_id)).outcome
+
+
+def test_library_an_edit_between_two_evaluates_writes_one_change(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    assert evaluate(store, "c1") is Outcome.ALLOW
+    edit(store, ALLOW_READS)
+    assert evaluate(store, "c2") is Outcome.DENY
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert (changed["payload"]["reviewed"], changed["payload"]["review"]) == (False, "unsigned")
+    check_events(records)
+    check_used(records)
+
+
+def test_library_a_malformed_edit_writes_one_failure_and_denies(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    evaluate(store, "c1")
+    edit(store, BREAK)
+    found = [agentgovern.evaluate(make_action(call_id=c)) for c in ("c2", "c3")]
+    assert {(d.outcome, d.reason_code) for d in found} == {(Outcome.DENY, "policy_unavailable")}
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    check_events(records)
+
+
+def test_library_a_reopen_with_a_changed_policy_writes_the_change_first(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    evaluate(store, "c1")
+    sdk.configure()  # the library closes and frees the writer; the process keeps its engine
+    edit(store, ALLOW_READS)
+    evaluate(store, "c2")
+    assert sequence(ledger_records(store)) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+
+
+EVALUATE_ONCE = """
+import sys
+import agentgovern
+from tests.test_sdk import make_action
+print(agentgovern.evaluate(make_action(call_id=sys.argv[1])).reason_code)
+"""
+
+
+def test_library_a_restart_with_a_changed_policy_writes_the_change_on_the_first_decision(
+    tmp_path: Path,
+) -> None:
+    store = policy_store(tmp_path)
+    runtime = tmp_path / "run"
+    runtime.mkdir(mode=0o700)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AGENTGOVERN_HOME": str(store),
+        "XDG_RUNTIME_DIR": str(runtime),
+    }
+    root = Path(__file__).resolve().parents[2]
+
+    def run(call_id: str) -> str:
+        done = subprocess.run(  # a new process each time: no engine or loader survives
+            [sys.executable, "-c", EVALUATE_ONCE, call_id],
+            env=env,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    assert run("c1") == "policy_match"
+    edit(store, ALLOW_READS)  # changed while no process ran
+    assert run("c2") == "policy_match"
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    loaded = [r for r in records if r["type"] == LOADED]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert changed["payload"]["from"]["hash"] == loaded[0]["payload"]["policy"]["hash"]
+    assert changed["payload"]["to"]["hash"] == loaded[1]["payload"]["policy"]["hash"]
+    report = verify_dir(store / "ledger", is_registered=default_registry().is_registered)
+    assert report.exit_code == 0, report.to_json()
+
+
+@pytest.mark.parametrize("decided_first", [False, True])
+def test_library_a_langgraph_decision_is_preceded_by_its_policy_events(
+    tmp_path: Path, clean: None, decided_first: bool
+) -> None:
+    """The guard decides with the store's engine, then records through the shared library (§16)."""
+    store = policy_store(tmp_path)
+    engine = default_decider(store)
+    recorder = LedgerRecorder.for_store(store)
+    action = make_action()
+    if decided_first:  # the engine loaded before the library opened the ledger
+        made = engine.decide(action, action.ctx)
+        recorder.execution_state(action.ctx, action.id)
+    else:  # the guard's order: look the call up (the library opens), then decide
+        recorder.execution_state(action.ctx, action.id)
+        made = engine.decide(action, action.ctx)
+    recorder.decision(action.ctx, action, made, request_id=None, stage="pre")
+    edit(store, ALLOW_READS)
+    second = make_action(call_id="c2")
+    recorder.decision(second.ctx, second, engine.decide(second, second.ctx), request_id=None, stage="pre")
+    recorder.close()
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_library_close_writes_what_is_still_queued(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    recorder = LedgerRecorder.for_store(store)
+    action = make_action()
+    recorder.execution_state(action.ctx, action.id)  # the library opens
+    source = default_decider(store).policy_source()
+    assert isinstance(source, PolicyLoader)
+    source.current()  # loaded, and no decision recorded after it
+    recorder.close()
+    assert sequence(ledger_records(store)) == ["policy-loaded"]
+
+
+def test_library_an_injected_decider_writes_no_policy_events(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    sdk.configure(store=store, decider=FixedDecider())
+    agentgovern.evaluate(make_action())
+    assert sequence(ledger_records(store)) == ["decision:allow"]
