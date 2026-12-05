@@ -1,0 +1,25 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 1,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "tool_input": {
+    "description": "<content>",
+    "subject": "<content>"
+  },
+  "tool_name": "TaskCreate",
+  "tool_response": {
+    "task": {
+      "description": "<content>",
+      "id": "8",
+      "subject": "<content>"
+    }
+  },
+  "tool_use_id": "toolu_56EcdmEj2EPmCmFn2KmJC5dC",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

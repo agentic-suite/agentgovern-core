@@ -1,0 +1,17 @@
+{
+  "cwd": "/home/user/project",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "tool_input": {
+    "command": "touch denied.txt",
+    "description": "<content>"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_25INBGkb8dALp4PcG6k4BiIp",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

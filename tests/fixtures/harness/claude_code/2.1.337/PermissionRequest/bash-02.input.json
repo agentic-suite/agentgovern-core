@@ -1,0 +1,30 @@
+{
+  "cwd": "/home/user/project",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PermissionRequest",
+  "permission_mode": "default",
+  "permission_suggestions": [
+    {
+      "destination": "session",
+      "directories": [
+        "/home/user/project"
+      ],
+      "type": "addDirectories"
+    },
+    {
+      "destination": "session",
+      "mode": "acceptEdits",
+      "type": "setMode"
+    }
+  ],
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "tool_input": {
+    "command": "touch denied.txt",
+    "description": "<content>"
+  },
+  "tool_name": "Bash",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

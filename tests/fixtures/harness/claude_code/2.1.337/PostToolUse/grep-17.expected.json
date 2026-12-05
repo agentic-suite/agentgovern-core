@@ -1,0 +1,71 @@
+{
+  "action": {
+    "action": {
+      "domain": "search",
+      "verb": "code"
+    },
+    "args_digest": "sha256:2114ff5d2fead9a7296e9b5146f28d7e00bea8e9dc5ef333da8c8c386a4ab5bf",
+    "arguments": {
+      "output_mode": "content",
+      "path": "/home/user/project/notes.txt",
+      "pattern": "a"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_15PHDkdcjaimfdLeNPkfj4mO",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 9,
+        "raw_tool": "Grep"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "/home/user/project/notes.txt",
+      "tool": "grep"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:e602fdccac264360b6580bd60046c254dc0967a54f779268a4211afbb7e26e2a",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_15PHDkdcjaimfdLeNPkfj4mO",
+    "surface": "PostToolUse"
+  }
+}

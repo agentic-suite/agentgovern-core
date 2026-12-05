@@ -1,0 +1,9 @@
+{
+  "cwd": "/home/user/project",
+  "hook_event_name": "UserPromptSubmit",
+  "permission_mode": "default",
+  "prompt": "<content>",
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

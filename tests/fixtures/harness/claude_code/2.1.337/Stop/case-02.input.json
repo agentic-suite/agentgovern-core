@@ -1,0 +1,16 @@
+{
+  "background_tasks": [],
+  "cwd": "/home/user/project",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "Stop",
+  "last_assistant_message": "<content>",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000020",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_crons": [],
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "stop_hook_active": false,
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

@@ -1,0 +1,11 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "subagent.started",
+    "payload": {
+      "subagent_id": "i002l05050ek960c5",
+      "subagent_type": "general-purpose"
+    },
+    "surface": "SubagentStart"
+  }
+}

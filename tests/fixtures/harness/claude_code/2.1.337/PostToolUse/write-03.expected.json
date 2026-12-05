@@ -1,0 +1,70 @@
+{
+  "action": {
+    "action": {
+      "domain": "fs",
+      "verb": "write"
+    },
+    "args_digest": "sha256:f58ccfe19597b309357dfa25fe44ceba18bf28e1471fceac1b806525b493642e",
+    "arguments": {
+      "content": "<content>",
+      "file_path": "/home/user/project/notes.txt"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_68FmH1d2HCGigcmIaBK1DEjp",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 8,
+        "raw_tool": "Write"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "/home/user/project/notes.txt",
+      "tool": "write"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:747e9b01db88cd88c909f76732341b80286c12bdf8c0babbdd2ced3c808e36d8",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_68FmH1d2HCGigcmIaBK1DEjp",
+    "surface": "PostToolUse"
+  }
+}

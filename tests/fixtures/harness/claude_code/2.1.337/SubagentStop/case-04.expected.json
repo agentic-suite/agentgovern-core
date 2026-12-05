@@ -1,0 +1,11 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "subagent.stopped",
+    "payload": {
+      "subagent_id": "g529khaja5bj6j14g",
+      "subagent_type": ""
+    },
+    "surface": "SubagentStop"
+  }
+}

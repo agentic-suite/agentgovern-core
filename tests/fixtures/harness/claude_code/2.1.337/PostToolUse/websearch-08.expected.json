@@ -1,0 +1,70 @@
+{
+  "action": {
+    "action": {
+      "domain": "search",
+      "verb": "web"
+    },
+    "args_digest": "sha256:1e006b6924ae2aa949c446da9a4ac051e270e633f939cdc1c467c07f9df00564",
+    "arguments": {
+      "mode": "standard",
+      "query": "example.com reserved domain IANA"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_23Ki2GooAbIEIOlPfhIOKhjj",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 4304,
+        "raw_tool": "WebSearch"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "websearch",
+      "tool": "websearch"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:32f6189692219a0daa678880d0f8f36ed710a617e7e4bec3c34edb0f5980bbbb",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_23Ki2GooAbIEIOlPfhIOKhjj",
+    "surface": "PostToolUse"
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "cwd": "/home/user/project",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PermissionRequest",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "questions": [
+      {
+        "header": "<content>",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "<content>",
+            "label": "<content>"
+          },
+          {
+            "description": "<content>",
+            "label": "<content>"
+          },
+          {
+            "description": "<content>",
+            "label": "<content>"
+          },
+          {
+            "description": "<content>",
+            "label": "<content>"
+          }
+        ],
+        "question": "<content>"
+      },
+      {
+        "header": "<content>",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "<content>",
+            "label": "<content>"
+          },
+          {
+            "description": "<content>",
+            "label": "<content>"
+          },
+          {
+            "description": "<content>",
+            "label": "<content>"
+          }
+        ],
+        "question": "<content>"
+      }
+    ]
+  },
+  "tool_name": "AskUserQuestion",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

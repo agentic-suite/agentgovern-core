@@ -1,0 +1,63 @@
+{
+  "action": {
+    "action": {
+      "domain": "fs",
+      "verb": "list"
+    },
+    "args_digest": "sha256:05745d70dfd2f0eb84dd1036e04122df76013f5d0d809fe2ad2eae4ec9a5d9c0",
+    "arguments": {
+      "pattern": "*.txt"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_45Doi1AKolFfjOPBN8AioDcE",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "Glob"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "glob",
+      "tool": "glob"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agentgovern refused this action (conformance_probe). The action was refused. Use a narrower action or ask the owner to change the policy. retryable=false\"}}"
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_45Doi1AKolFfjOPBN8AioDcE",
+    "surface": "PreToolUse"
+  }
+}

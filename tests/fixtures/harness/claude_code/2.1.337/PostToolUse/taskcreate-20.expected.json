@@ -1,0 +1,70 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "write"
+    },
+    "args_digest": "sha256:c8a12049945d99b21ea0452f4b7933074582b0c72a31096c37ef407fd5cb1e89",
+    "arguments": {
+      "description": "<content>",
+      "subject": "<content>"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_82DhbPJOEii05MlNmLbk41Eb",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 1,
+        "raw_tool": "TaskCreate"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "taskcreate",
+      "tool": "taskcreate"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:320ebd20265cc568168cbb2b45ae49c8acb5b4bb27fdd24c27ffeb295546f790",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_82DhbPJOEii05MlNmLbk41Eb",
+    "surface": "PostToolUse"
+  }
+}

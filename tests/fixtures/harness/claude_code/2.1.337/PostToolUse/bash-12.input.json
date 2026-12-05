@@ -1,0 +1,28 @@
+{
+  "agent_id": "i002l05050ek960c5",
+  "agent_type": "general-purpose",
+  "cwd": "/home/user/project",
+  "duration_ms": 32,
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "command": "find /home/user/project -not -path '*/.git/*'",
+    "description": "<content>"
+  },
+  "tool_name": "Bash",
+  "tool_response": {
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false,
+    "stderr": "<content>",
+    "stdout": "<content>"
+  },
+  "tool_use_id": "toolu_20AOAeD9kDFaeNCIA1ojbMbb",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

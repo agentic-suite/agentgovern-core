@@ -1,0 +1,24 @@
+{
+  "agent_id": "i002l05050ek960c5",
+  "agent_type": "general-purpose",
+  "cwd": "/home/user/project",
+  "duration_ms": 17,
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "message": "<content>"
+  },
+  "tool_name": "SubagentHandback",
+  "tool_response": {
+    "message": "<content>",
+    "success": true
+  },
+  "tool_use_id": "toolu_30LMhfHk02ePa2d2oALFglbA",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

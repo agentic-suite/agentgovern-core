@@ -1,0 +1,74 @@
+{
+  "action": {
+    "action": {
+      "domain": "http",
+      "verb": "get"
+    },
+    "args_digest": "sha256:0d684aa23460f6ed43c7710784f0858408174ee53e91b99a81590cc071f31a47",
+    "arguments": {
+      "command": "curl -sS -w \"\\nHTTP %{http_code}\\n\" https://example.com | head -c 1500",
+      "description": "<content>"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_23HaLbngEJEJBeJDckKF255B",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 193,
+        "raw_tool": "Bash",
+        "segments": [
+          "http.get",
+          "fs.read"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "curl",
+      "tool": "bash"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:00fb45396c63c91ff2cf1ea134f48bcfd70c7a99a56f0132da564b6b01d31c56",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_23HaLbngEJEJBeJDckKF255B",
+    "surface": "PostToolUse"
+  }
+}

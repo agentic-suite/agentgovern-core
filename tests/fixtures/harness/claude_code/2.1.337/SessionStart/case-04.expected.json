@@ -1,0 +1,10 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "session.started",
+    "payload": {
+      "source": "startup"
+    },
+    "surface": "SessionStart"
+  }
+}

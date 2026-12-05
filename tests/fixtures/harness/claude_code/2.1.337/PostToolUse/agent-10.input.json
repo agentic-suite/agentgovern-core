@@ -1,0 +1,32 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 168,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "description": "<content>",
+    "model": "haiku",
+    "prompt": "<content>",
+    "subagent_type": "general-purpose"
+  },
+  "tool_name": "Agent",
+  "tool_response": {
+    "agentId": "<content>",
+    "canContinueAgent": true,
+    "canReadOutputFile": true,
+    "description": "<content>",
+    "isAsync": true,
+    "outputFile": "<content>",
+    "prompt": "<content>",
+    "resolvedModel": "<content>",
+    "status": "<content>"
+  },
+  "tool_use_id": "toolu_58F2cdIgj4abih2fnaiabfP2",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

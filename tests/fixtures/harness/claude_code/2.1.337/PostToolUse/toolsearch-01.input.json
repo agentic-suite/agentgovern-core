@@ -1,0 +1,26 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 1,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "max_results": 5,
+    "query": "select:WebSearch"
+  },
+  "tool_name": "ToolSearch",
+  "tool_response": {
+    "matches": [
+      "<content>"
+    ],
+    "query": "<content>",
+    "total_deferred_tools": 59
+  },
+  "tool_use_id": "toolu_05DlkCpm4aamjmmIHKGCk4Dk",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

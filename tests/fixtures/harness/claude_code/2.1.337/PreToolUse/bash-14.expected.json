@@ -1,0 +1,67 @@
+{
+  "action": {
+    "action": {
+      "domain": "fs",
+      "verb": "list"
+    },
+    "args_digest": "sha256:3ef12ec1dd15fd8a4d7f168890ac42c8b474f5bbe0df8e4247121ef3b57d2826",
+    "arguments": {
+      "command": "find /home/user/project -not -path '*/.git/*'",
+      "description": "<content>"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_3559OOLbhD3pAaIk1McdH0Gg",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "Bash",
+        "segments": [
+          "fs.list"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "find",
+      "tool": "bash"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agentgovern refused this action (conformance_probe). The action was refused. Use a narrower action or ask the owner to change the policy. retryable=false\"}}"
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_3559OOLbhD3pAaIk1McdH0Gg",
+    "surface": "PreToolUse"
+  }
+}

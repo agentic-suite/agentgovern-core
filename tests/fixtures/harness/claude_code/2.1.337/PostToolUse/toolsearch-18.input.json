@@ -1,0 +1,25 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 1,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "tool_input": {
+    "max_results": 5,
+    "query": "select:TaskCreate"
+  },
+  "tool_name": "ToolSearch",
+  "tool_response": {
+    "matches": [
+      "<content>"
+    ],
+    "query": "<content>",
+    "total_deferred_tools": 23
+  },
+  "tool_use_id": "toolu_75MF10peMbJGDdjB6GlGnN4C",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

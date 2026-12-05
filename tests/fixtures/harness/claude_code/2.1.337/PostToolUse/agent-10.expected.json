@@ -1,0 +1,72 @@
+{
+  "action": {
+    "action": {
+      "domain": "tool",
+      "verb": "write"
+    },
+    "args_digest": "sha256:a90b4a6079fe6a207c9993ba03b42414fc74407255ef3b293c67f8e2d4098497",
+    "arguments": {
+      "description": "<content>",
+      "model": "haiku",
+      "prompt": "<content>",
+      "subagent_type": "general-purpose"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_58F2cdIgj4abih2fnaiabfP2",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "duration_ms": 168,
+        "raw_tool": "Agent"
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "agent",
+      "tool": "agent"
+    },
+    "result": {
+      "content": null,
+      "content_digest": "sha256:d52c22d46da35b7411ad31ccee3b35ff0d63fca647cc25983539e3ad749c713d",
+      "error": null,
+      "ok": true
+    }
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": ""
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_58F2cdIgj4abih2fnaiabfP2",
+    "surface": "PostToolUse"
+  }
+}

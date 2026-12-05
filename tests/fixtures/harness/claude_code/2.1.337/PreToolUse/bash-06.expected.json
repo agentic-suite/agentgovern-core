@@ -1,0 +1,70 @@
+{
+  "action": {
+    "action": {
+      "domain": "shell",
+      "verb": "exec_readonly"
+    },
+    "args_digest": "sha256:32393189434efdcf02b19a49aafae61998da5061da1c9bfed24003fcbd7ccae2",
+    "arguments": {
+      "command": "echo \"== find *.txt ==\" && find . -name \"*.txt\" -not -path \"./.git/*\" && echo \"== grep 'status' ==\" && grep -n \"status\" notes.txt",
+      "description": "<content>"
+    },
+    "ctx": {
+      "agent_id": "conformance-agent",
+      "harness": {
+        "name": "claude_code",
+        "version": null
+      },
+      "labels": {},
+      "parent_run_id": null,
+      "project": "/home/user/project",
+      "run_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "session_id": "conformance-session",
+      "traceparent": null
+    },
+    "id": "toolu_710HMPA4bAA5pKlP95oGNKPd",
+    "principal": {
+      "agent_class": "unknown",
+      "agent_id": "conformance-agent",
+      "delegation_chain": [],
+      "on_behalf_of": null
+    },
+    "producer": {
+      "kind": "hook",
+      "name": "claude_code",
+      "version": "0.1.0.dev0"
+    },
+    "resource": {
+      "attributes": {
+        "raw_tool": "Bash",
+        "segments": [
+          "shell.exec_readonly",
+          "fs.list",
+          "shell.exec_readonly",
+          "search.code"
+        ]
+      },
+      "data_class": "unknown",
+      "environment": "unknown",
+      "server": null,
+      "target": "echo",
+      "tool": "bash"
+    },
+    "result": null
+  },
+  "answer": {
+    "allow": {
+      "exit_code": 0,
+      "stdout": ""
+    },
+    "deny": {
+      "exit_code": 0,
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agentgovern refused this action (conformance_probe). The action was refused. Use a narrower action or ask the owner to change the policy. retryable=false\"}}"
+    }
+  },
+  "inbound": "tool_call",
+  "record": {
+    "span_id": "toolu_710HMPA4bAA5pKlP95oGNKPd",
+    "surface": "PreToolUse"
+  }
+}

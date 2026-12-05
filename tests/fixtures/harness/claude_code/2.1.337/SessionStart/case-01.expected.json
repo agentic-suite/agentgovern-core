@@ -1,0 +1,11 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "session.started",
+    "payload": {
+      "model": "claude-opus-5-5",
+      "source": "startup"
+    },
+    "surface": "SessionStart"
+  }
+}

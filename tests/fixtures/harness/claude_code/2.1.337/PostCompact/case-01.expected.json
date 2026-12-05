@@ -1,0 +1,16 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "harness-event",
+    "payload": {
+      "attrs": {
+        "phase": "post",
+        "summary_length": 9,
+        "trigger": "manual"
+      },
+      "event": "compaction",
+      "harness": "claude_code"
+    },
+    "surface": "PostCompact"
+  }
+}

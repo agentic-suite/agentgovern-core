@@ -1,0 +1,43 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 6,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000004",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "tool_input": {
+    "file_path": "/home/user/project/notes.txt",
+    "new_string": "<content>",
+    "old_string": "<content>",
+    "replace_all": false
+  },
+  "tool_name": "Edit",
+  "tool_response": {
+    "filePath": "<content>",
+    "newString": "<content>",
+    "oldString": "<content>",
+    "originalFile": "<content>",
+    "replaceAll": false,
+    "structuredPatch": [
+      {
+        "lines": [
+          "<content>",
+          "<content>",
+          "<content>",
+          "<content>"
+        ],
+        "newLines": 3,
+        "newStart": 1,
+        "oldLines": 3,
+        "oldStart": 1
+      }
+    ],
+    "userModified": false
+  },
+  "tool_use_id": "toolu_25OJKFObBf7jCBJjNkILCiop",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

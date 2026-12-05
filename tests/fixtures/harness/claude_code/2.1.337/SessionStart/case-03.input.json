@@ -1,0 +1,12 @@
+{
+  "context_tokens": 50591,
+  "cwd": "/home/user/project",
+  "estimated_cache_write_usd": 0.4047,
+  "hook_event_name": "SessionStart",
+  "prompt_cache_likely_expired": false,
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "seconds_since_last_response": 1068,
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "source": "resume",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}

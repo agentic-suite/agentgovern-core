@@ -1,0 +1,14 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "harness-event",
+    "payload": {
+      "attrs": {
+        "tool_name": "Bash"
+      },
+      "event": "permission_prompt",
+      "harness": "claude_code"
+    },
+    "surface": "PermissionRequest"
+  }
+}

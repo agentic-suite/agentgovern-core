@@ -1,0 +1,15 @@
+{
+  "inbound": "lifecycle",
+  "record": {
+    "event_type": "harness-event",
+    "payload": {
+      "attrs": {
+        "phase": "pre",
+        "trigger": "manual"
+      },
+      "event": "compaction",
+      "harness": "claude_code"
+    },
+    "surface": "PreCompact"
+  }
+}

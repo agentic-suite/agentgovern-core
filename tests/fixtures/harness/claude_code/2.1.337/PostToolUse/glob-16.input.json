@@ -1,0 +1,27 @@
+{
+  "cwd": "/home/user/project",
+  "duration_ms": 8,
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "00000000-0000-4000-8000-000000000034",
+  "session_id": "00000000-0000-4000-8000-000000000033",
+  "tool_input": {
+    "pattern": "*.txt"
+  },
+  "tool_name": "Glob",
+  "tool_response": {
+    "countIsComplete": true,
+    "durationMs": 7,
+    "filenames": [
+      "<content>"
+    ],
+    "numFiles": 1,
+    "totalMatches": 1,
+    "truncated": false
+  },
+  "tool_use_id": "toolu_45Doi1AKolFfjOPBN8AioDcE",
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000033.jsonl"
+}

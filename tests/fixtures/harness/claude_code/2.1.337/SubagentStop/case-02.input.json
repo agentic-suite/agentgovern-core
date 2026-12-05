@@ -1,0 +1,19 @@
+{
+  "agent_id": "i19gc1527152kc200",
+  "agent_transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001/subagents/agent-a41ab3911540af395.jsonl",
+  "agent_type": "",
+  "background_tasks": [],
+  "cwd": "/home/user/project",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "SubagentStop",
+  "last_assistant_message": "<content>",
+  "permission_mode": "auto",
+  "prompt_id": "00000000-0000-4000-8000-000000000022",
+  "scratchpad_dir": "/tmp/cihjcg-681/s/340523133993/scratchpad",
+  "session_crons": [],
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "stop_hook_active": false,
+  "transcript_path": "/home/user/.claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+}
