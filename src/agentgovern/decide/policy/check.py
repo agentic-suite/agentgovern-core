@@ -24,8 +24,9 @@ Exit codes (PRD 19 §2, Q24):
 without it they are notes. ``shadow = true`` is always a note (Q28).
 
 Golden replay (§10.3, §17) is a seam: ``replay(snapshot, path)`` gives a :class:`GoldenResult` per
-case. ``cmd_check`` uses ``agentgovern.testing.golden.replay`` when that module provides it (3.21);
-until then a manifest ``golden`` path gives a note that it was not replayed.
+case. ``cmd_check`` replays a manifest ``golden`` path with ``agentgovern.testing.golden.replay``
+(3.21); only when that module or its ``replay`` is missing does the path give a note that it was not
+replayed.
 """
 
 from __future__ import annotations

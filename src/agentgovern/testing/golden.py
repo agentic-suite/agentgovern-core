@@ -8,8 +8,11 @@ WBS 3.21 and 3.24; BX-15 (its 0.1.0 part) and gate G17. A golden file is JSON in
                 "call": {"tool": "refund", "environment": "prod", "data_class": "customer",
                          "declaration": {"action_class": "money", "source": "builder"}},
                 "agent": {"agent_class": "support", "status": "classified", "subagent": false},
-                "expect": {"outcome": "ask", "reason_code": "human_gate_required",
-                           "matched_rule": "gate.money"}}]}
+                "expect": {"outcome": "ask", "reason_code": "irreversible_action",
+                           "matched_rule": "gate.irreversible"}}]}
+
+With the shipped balanced preset the refund matches ``gate.money`` and ``gate.irreversible`` (a refund is
+critical); the tie-break names ``gate.irreversible`` (design/decide.md §11.1).
 
 * :func:`check_golden` replays a file, or every ``*.json`` file directly in a folder, and raises
   :class:`GoldenMismatch` (an ``AssertionError``) naming each case whose outcome, reason code or matched

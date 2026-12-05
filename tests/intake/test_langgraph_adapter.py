@@ -170,7 +170,7 @@ def test_the_default_decider_of_an_empty_store_decides_with_the_preset(
     out = run_call(guard, make_tools(counter), tool_call("refund", "c1", order_id="o"))
     assert counter.calls == 0  # a refund is gated: under the preset it asks, so it does not run
     assert "policy_unavailable" not in out.content
-    assert_preset(rec.decisions[0][1])
+    assert_preset(rec.decisions[0][1], Outcome.ASK)
 
 
 def test_a_tool_that_raises_is_recorded_failed_and_the_error_propagates() -> None:

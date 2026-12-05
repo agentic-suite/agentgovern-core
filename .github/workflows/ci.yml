@@ -90,8 +90,8 @@ jobs:
   golden-decisions:
     # G17 (3.21, 3.24; design/decide.md §17.3): golden decisions are replayed on every change. A policy
     # change that flips one fails this job, and the failure names the case, the golden file and the
-    # rule. tests/golden holds the runner's tests and the planted flip; the replay of the product
-    # golden sets in tests/fixtures/golden/<preset>/ (3.10) belongs there too.
+    # rule. tests/golden holds the runner's tests, the planted flip and (test_presets.py) the replay of
+    # the product golden sets in tests/fixtures/golden/<preset>/ (3.10) against each shipped preset.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

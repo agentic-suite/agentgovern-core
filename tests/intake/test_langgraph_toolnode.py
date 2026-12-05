@@ -88,8 +88,7 @@ def test_with_the_default_decider_an_empty_store_decides_with_the_preset(
     out = tool_messages(graph.invoke({"messages": []}))
     assert counter.calls == 0  # a refund is gated: under the balanced preset it asks, so it does not run
     decision = rec.decisions[0][1]
-    assert_preset(decision)
-    assert decision.outcome in (Outcome.ASK, Outcome.DENY)
+    assert_preset(decision, Outcome.ASK)
     assert all(m.status == "error" for m in out)  # a refusal, or no message while the ask waits
 
 

@@ -214,11 +214,23 @@ def test_no_valid_policy_with_on_error_ask_asks() -> None:
 
 def test_a_store_with_no_policy_files_decides_with_the_posture_preset(tmp_path: Path) -> None:
     d = decide(Engine(tmp_path / "store", settings=Settings()), make_action("fs", "read"))
-    assert_preset(d)
+    assert_preset(d, Outcome.ALLOW)
     strict = decide(
         Engine(tmp_path / "other", settings=Settings(posture="strict")), make_action("fs", "read")
     )
-    assert_preset(strict, "strict")
+    assert_preset(strict, Outcome.ALLOW, "strict")
+
+
+@pytest.mark.parametrize("code", sorted(failure.ON_ERROR_CODES))
+def test_the_preset_check_fails_a_failure_made_under_the_preset(tmp_path: Path, code: str) -> None:
+    made = decide(Engine(tmp_path / "store", settings=Settings()), make_action("fs", "read"))
+    failed = made.model_copy(
+        update={"outcome": Outcome.DENY, "reason_code": code, "matched_rule": f"engine.{code}"}
+    )
+    with pytest.raises(AssertionError):  # the preset's ref alone does not make a failure pass
+        assert_preset(failed, Outcome.DENY)
+    with pytest.raises(AssertionError):  # nor does a preset decision with another outcome
+        assert_preset(made, Outcome.DENY)
 
 
 # ---- Cedar path -----------------------------------------------------------------------------------
@@ -637,7 +649,8 @@ def test_a_rule_too_deep_for_cedar_to_load_is_policy_unavailable(tmp_path: Path)
 
 
 def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:
-    assert_preset(default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx()))
+    decision = default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx())
+    assert_preset(decision, Outcome.ALLOW)
 
 
 def test_no_policy_decider_is_gone() -> None:
