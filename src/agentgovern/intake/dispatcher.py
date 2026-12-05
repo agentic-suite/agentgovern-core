@@ -254,6 +254,8 @@ def _close_paren(text: str, start: int) -> int:  # noqa: PLR0912 - one branch pe
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
+        elif text.startswith("$'", i):
+            _ansi_c(text, i)
         elif text.startswith("${", i):
             brace += 1
             i += 2
@@ -288,6 +290,18 @@ def _close_paren(text: str, start: int) -> int:  # noqa: PLR0912 - one branch pe
         word_start = not quote and c in _WORD_BREAK
         i += 1
     raise _Refuse("unterminated command substitution")
+
+
+def _ansi_c(text: str, start: int) -> None:
+    """Check the unquoted ``$'...'`` at ``start``; with no backslash in it, it reads as ``'...'``.
+
+    bash, zsh and ksh read a backslash inside ``$'...'`` as an escape, so ``\\'`` does not end it; a shell
+    without ``$'...'`` (dash before 0.5.12) ends it there. Where it ends, and what it holds, then depend on
+    the shell, so it is refused. With no backslash every shell ends it at the next ``'``.
+    """
+    end = text.find("'", start + 2)
+    if "\\" in text[start + 2 : len(text) if end < 0 else end]:
+        raise _Refuse("$'...' with a backslash, which shells read differently")
 
 
 def _comment_could_act(text: str, start: int) -> bool:
@@ -391,6 +405,10 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR
         elif c in "$`" and (end := _substitution(text, i, st, subst, shell)) is not None:
             out.append(_PLACEHOLDER)
             i = end
+        elif not quote and text.startswith("$'", i):
+            _ansi_c(text, i)
+            out.append(c)  # the `'` that follows opens a single-quoted string
+            i += 1
         elif not quote and text.startswith("${", i):
             out.append("${")
             brace += 1

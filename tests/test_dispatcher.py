@@ -784,3 +784,32 @@ def test_comments_the_shells_agree_on_still_hide_nothing() -> None:
     assert parse("echo $(ls # list\n)").segments == (("fs", "list"), ("shell", "exec_readonly"))
     assert parse("echo ${#x} # note; rm -rf build").segments == (("shell", "exec_readonly"),)
     assert pair("echo a>#x; rm -rf build") == "shell.exec_destructive"  # ksh reads `#x` as the file
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $'a\\'\"'; rm -rf build; echo $'\"'\\'",  # bash and zsh: `\'` does not end $'...'
+        "echo $'\\''; rm -rf build; echo '",  # ksh runs the rm
+        "echo x$'\\''; rm -rf build; echo '",
+        "x=$'\\''; rm -rf build; echo '",
+        "echo ${x:-$'\\''}; rm -rf build; echo '}'",
+        "echo \"$(echo $'\\'\"'; rm -rf build; echo $'\"'\\')\"",  # inside $( ) as well
+        "echo $(echo $'\\')'); rm -rf build; echo $'\\')')",
+        "bash -c \"echo $'\\\\''; rm -rf build; echo '\"",
+        "printf $'a\\nb'",  # any backslash: what it stands for differs between shells
+    ],
+)
+def test_ansi_c_quoting_with_a_backslash_is_refused(command: str) -> None:
+    """M3-CR-REF-2: where `$'...'` ends depends on the shell once it holds a backslash."""
+    p = parse(command)
+    assert p.pair == REFUSED, command
+    assert p.refused == "$'...' with a backslash, which shells read differently"
+
+
+def test_ansi_c_quoting_without_a_backslash_reads_like_single_quotes() -> None:
+    assert parse("echo $'a b;c'; rm -rf build").segments == (("shell", "exec_readonly"), DESTRUCTIVE)
+    assert parse("echo \"$'\\''\"; ls").segments == (("shell", "exec_readonly"), ("fs", "list"))
+    assert parse("echo \\$'a'; ls").segments == (("shell", "exec_readonly"), ("fs", "list"))
+    assert parse("echo 'a$'\\''b'; ls").segments == (("shell", "exec_readonly"), ("fs", "list"))
+    assert parse("cat <<EOF\n$'\\'\nEOF\nls").segments == (("fs", "read"), ("fs", "list"))  # body text
