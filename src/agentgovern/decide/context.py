@@ -17,14 +17,16 @@ output are never read.
 
 from __future__ import annotations
 
+import functools
 import os
 import posixpath
 import unicodedata
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from agentgovern.action import load_vocabulary
+from agentgovern.action import load_vocabulary, normalize_tool_name
 from agentgovern.decide.candidate import Request, SessionState
 from agentgovern.decide.policy.tools import DEFAULT_SOURCE
 from agentgovern.decision import Criticality
@@ -134,15 +136,36 @@ def _one_of(value: object, allowed: frozenset[str]) -> str:
     return value if isinstance(value, str) and value in allowed else UNKNOWN
 
 
-def _is_inventory_tool(tool: str, declaration: Mapping[str, Any] | None, snapshot: Snapshot) -> bool:
-    """The call is the tool the inventory lists (§6.3, Q12): in it by name, with a declaration from the
-    source the entry records (``builder`` when it records none). An MCP server picks its tools' names
-    and its annotations are hints, so its tool never takes the name of one the owner's code declared."""
-    if declaration is None or tool not in snapshot.declared:
-        return False
+@functools.lru_cache(maxsize=8)
+def _inventory_index(declared: frozenset[str]) -> Mapping[str, str]:
+    """Normalized tool name (IN-2) -> the inventory's own spelling. A form two names share has no entry;
+    the loader refuses such an inventory (:func:`agentgovern.decide.schema.compose`)."""
+    index: dict[str, str | None] = {}
+    for name in declared:
+        key = normalize_tool_name(name)
+        index[key] = None if key in index else name
+    return MappingProxyType({key: name for key, name in index.items() if name is not None})
+
+
+def _inventory_name(tool: str, declaration: Mapping[str, Any] | None, snapshot: Snapshot) -> str | None:
+    """The inventory's name for the call, when the call is the tool the inventory lists (§6.3, Q12).
+
+    It is when the normalized names match (``resource.tool`` is normalized; the inventory keeps the
+    owner's spelling, which rules name) and the call's declaration has the source the entry records
+    (``builder`` when it records none). An MCP server picks its tools' names and its annotations are
+    hints, so its tool never takes the name of one the owner's code declared.
+    """
+    if declaration is None:
+        return None
+    index = _inventory_index(snapshot.declared)
+    name = index.get(tool)
+    if name is None:
+        name = index.get(normalize_tool_name(tool))  # an Action built without intake's normalizer
+    if name is None:
+        return None
     sources = getattr(snapshot, "declared_sources", None)  # the loader's snapshot has them
-    expected = sources.get(tool, DEFAULT_SOURCE) if isinstance(sources, Mapping) else DEFAULT_SOURCE
-    return bool(declaration.get("source") == expected)
+    expected = sources.get(name, DEFAULT_SOURCE) if isinstance(sources, Mapping) else DEFAULT_SOURCE
+    return name if declaration.get("source") == expected else None
 
 
 class ContextBuilder:
@@ -195,12 +218,12 @@ class ContextBuilder:
             "harness": ctx.harness.name.value,
             "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
         }
-        declared_tool = _is_inventory_tool(tool, declaration, snapshot)
+        inventory_name = _inventory_name(tool, declaration, snapshot)
         return Request(
             principal=ctx.agent_id,
             pair=pair,
-            resource=tool,
-            resource_type="DeclaredTool" if declared_tool else "Tool",
+            resource=tool if inventory_name is None else inventory_name,
+            resource_type="Tool" if inventory_name is None else "DeclaredTool",
             context={name: values[name] for name in CONTEXT_ATTRIBUTES},
         )
 

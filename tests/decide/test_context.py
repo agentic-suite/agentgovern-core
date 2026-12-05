@@ -25,6 +25,8 @@ from agentgovern.context import RunContext, new_ulid
 from agentgovern.decide import cedar, context, schema
 from agentgovern.decide.candidate import Request, SessionState
 from agentgovern.decide.engine import Engine, FixedSource, Settings
+from agentgovern.decide.policy.load import Failed, load
+from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decide.session import StaticSessions
 from agentgovern.decision import Criticality, Outcome, PolicyRef
 from agentgovern.tool import tool as declare
@@ -328,6 +330,21 @@ def test_an_mcp_tool_of_the_inventory_is_a_declared_tool_for_an_mcp_call_only() 
     assert request(owned, snapshot=inventory).resource_type == "Tool"
 
 
+def test_an_inventory_name_matches_the_call_in_its_normalized_form() -> None:
+    """M3-CR-CTX-3: ``resource.tool`` is the normalized name (IN-2); the inventory keeps the owner's
+    spelling, which is what the enum and the owner's rules name."""
+
+    @declare(action_class="write")
+    def drop() -> None: ...
+
+    action = declared_action(drop, "DropTables")
+    assert action.resource.tool == "droptables"
+    got = request(action, snapshot=Snap(declared=frozenset({"DropTables"})))
+    assert (got.resource_type, got.resource) == ("DeclaredTool", "DropTables")
+    plain = request(harness_action(tool="DropTables"), snapshot=Snap(declared=frozenset({"DropTables"})))
+    assert (plain.resource_type, plain.resource) == ("Tool", "DropTables")  # no declaration: as before
+
+
 def _store_with_inventory(tmp_path: Path, tools: str, rules: str) -> Path:
     store = tmp_path / "store"
     root = store / "policy"
@@ -456,3 +473,41 @@ def test_the_engine_decides_with_the_real_builder() -> None:
         "allow.project_writes",
     )
     assert engine.decide(outside, outside.ctx).reason_code == "default_deny"
+
+
+def test_an_owner_forbid_on_a_declared_tool_spelled_with_capitals_fires(tmp_path: Path) -> None:
+    """M3-CR-CTX-3 end to end: the rule names the tool as tools.toml spells it, and a declared call to
+    it is denied. It was a plain Tool and the catch-all allowed it."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.DropTables]\naction_class = "write"\n',
+        '@id("owner.allow_rest") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+        '@id("owner.never_drop") @reason_code("policy_match")\n'
+        'forbid (principal, action, resource == Agentgovern::DeclaredTool::"DropTables");\n',
+    )
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+
+    @declare(action_class="write")
+    def drop() -> None: ...
+
+    action = declared_action(drop, "DropTables")
+    decision = engine.decide(action, action.ctx)
+    assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "owner.never_drop")
+
+
+def test_an_inventory_with_two_names_of_one_tool_does_not_load(tmp_path: Path) -> None:
+    """M3-CR-CTX-3: ``check`` names the problem and every call is denied, instead of a rule that never
+    matches."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.DropTables]\naction_class = "write"\n\n[tools.droptables]\naction_class = "write"\n',
+        '@id("owner.allow_rest") @reason_code("policy_match")\npermit (principal, action, resource);\n',
+    )
+    failed = load(PolicyRoot(store / "policy", "store"), Settings())
+    assert isinstance(failed, Failed)
+    assert [(e.file, e.code) for e in failed.errors] == [("tools.toml", "policy_invalid")]
+    assert "name one tool" in failed.errors[0].message
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+    action = harness_action()
+    decision = engine.decide(action, action.ctx)
+    assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "policy_unavailable")

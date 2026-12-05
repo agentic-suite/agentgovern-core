@@ -89,6 +89,17 @@ def test_composition_does_not_depend_on_order_or_repeats() -> None:
     assert schema.composed_text(["a"]) != schema.composed_text(["a", "b"])
 
 
+ONE_TOOL = [["DropTables", "droptables"], ["refund", "REFUND"], ["r\u0435fund", "refund"]]
+
+
+@pytest.mark.parametrize("names", ONE_TOOL)
+def test_two_names_of_one_tool_are_refused(names: list[str]) -> None:
+    """M3-CR-CTX-3: tool names compare in their normalized form (IN-2), so these name one tool and the
+    inventory could not say which entry a call is."""
+    with pytest.raises(ValueError, match="name one tool"):
+        schema.composed_text(names)
+
+
 def test_a_rule_naming_an_undeclared_tool_fails_validation() -> None:
     composed = cedarpy.Schema.from_str(schema.composed_text(["refund"]))
     assert cedarpy.validate_policies(_rule("refund"), composed).validation_passed

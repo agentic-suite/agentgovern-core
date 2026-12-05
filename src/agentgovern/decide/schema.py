@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from importlib import resources
 
-from agentgovern.action import Vocabulary
+from agentgovern.action import Vocabulary, normalize_tool_name
 
 SCHEMA_NAME = "agentgovern.cedar-schema.v1"
 #: The packaged file, relative to the ``agentgovern`` package.
@@ -113,16 +113,23 @@ def _tool_names(declared_tools: Iterable[object]) -> list[str]:
         except UnicodeEncodeError:
             raise ValueError(f"declared tool name {name!r} is not valid text") from None
         names.add(name)
-    return sorted(names)
+    ordered = sorted(names)
+    seen: dict[str, str] = {}
+    for name in ordered:  # a call's tool is compared in this form (IN-2): two names here are one tool
+        other = seen.setdefault(normalize_tool_name(name), name)
+        if other != name:
+            raise ValueError(f"declared tool names {other!r} and {name!r} name one tool; keep one of them")
+    return ordered
 
 
 def compose(base: str, declared_tools: Iterable[str]) -> str:
     """``base`` with the declared tools as ``entity DeclaredTool enum [...]`` (§6.3, Q12).
 
     The names are sorted and de-duplicated, so the text (and the policy hash over it) does not depend
-    on their order. ``DeclaredTool`` joins every action's resource list next to ``Tool``. With no
-    names, ``base`` is returned unchanged. ``ValueError`` for a name that is not non-empty text, or a
-    base this function cannot extend.
+    on their order. They keep the inventory's spelling, which is what rules name; the request builder
+    finds a call's entry by the normalized tool name. ``DeclaredTool`` joins every action's resource
+    list next to ``Tool``. With no names, ``base`` is returned unchanged. ``ValueError`` for a name
+    that is not non-empty text, two names that normalize alike, or a base this function cannot extend.
     """
     names = _tool_names(declared_tools)
     if not names:
