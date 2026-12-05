@@ -86,6 +86,11 @@ T_USAGE = f"{_P}usage.v1"
 T_SUMMARY = f"{_P}sampling-summary.v1"
 T_POLICY_LOADED = f"{_P}policy-loaded.v1"
 T_POLICY_CHANGED = f"{_P}policy-changed.v1"
+T_POLICY_FAILED = f"{_P}policy-load-failed.v1"
+#: ``recording-gap`` cause for a policy event the ledger refused for good and that was dropped.
+POLICY_EVENT_REFUSED = "policy_event_refused"
+#: Ledger refusals that the same record always gets again (decide §9.5).
+_PERMANENT = frozenset({"record_too_large", "event_invalid", "event_type_unregistered"})
 
 #: The socket phase that forces a policy reload (``agentgovern reload``, SIGHUP; design/decide.md §9.5).
 RELOAD_PHASE = "reload"
@@ -291,6 +296,22 @@ def _policy_version(record: Mapping[str, Any]) -> PolicyVersion | None:
     if isinstance(version, str) and isinstance(digest, str):
         return PolicyVersion(version=version, hash=digest)
     return None
+
+
+def _new_record(event: EventPayload) -> NewRecord:
+    return NewRecord(str(event.SCHEMA_ID), event.model_dump(mode="json"))
+
+
+def _event_policy(event: EventPayload) -> dict[str, str] | None:
+    """``{version, hash}`` of the policy a policy event is about, for the gap that stands in for it. A
+    failed load's version is ``unavailable``, as in the ``PolicyRef`` its decisions carry (decide §10.1)."""
+    body = event.model_dump(mode="json")
+    kind = str(event.SCHEMA_ID)
+    if kind == T_POLICY_FAILED:
+        digest = body.get("hash")
+        return {"version": "unavailable", "hash": digest} if isinstance(digest, str) else None
+    found = _policy_version({"type": kind, "payload": body})
+    return None if found is None else {"version": found.version, "hash": found.hash}
 
 
 class Pipeline:
@@ -948,16 +969,50 @@ class Pipeline:
         return None
 
     def _write_policy_events(self) -> list[str]:
-        """Append the queued policy events as one batch (all or none); the types written, in order."""
+        """Append the queued policy events as one batch (all or none); the types written, in order.
+
+        A refusal the same record would always get again (:data:`_PERMANENT`: too large, not valid) must
+        not keep the event at the head of the queue, where it would refuse every later decision. The
+        events are then written one at a time, and one the ledger refuses for good is replaced by a
+        ``recording-gap`` that names it. Any other failure raises and leaves the queue as it was.
+        """
         loader = self._policy_loader()
         if loader is not None:
             self._policy_queue.extend(loader.drain_events())
         if not self._policy_queue:
             return []
-        batch = [NewRecord(str(e.SCHEMA_ID), e.model_dump(mode="json")) for e in self._policy_queue]
-        self._ledger.append_batch(batch)
+        batch = [_new_record(e) for e in self._policy_queue]
+        try:
+            self._ledger.append_batch(batch)
+        except AgentgovernError as exc:
+            if exc.reason not in _PERMANENT:
+                raise
+            return self._write_one_at_a_time()
         self._policy_queue.clear()
         return [r.type for r in batch]
+
+    def _write_one_at_a_time(self) -> list[str]:
+        """Each queued event alone, oldest first; one refused for good becomes a gap. An event leaves the
+        queue only once it, or its gap, is written, so none is lost or written twice."""
+        written: list[str] = []
+        while self._policy_queue:
+            event = self._policy_queue[0]
+            record = _new_record(event)
+            try:
+                self._ledger.append_batch([record])
+            except AgentgovernError as exc:
+                if exc.reason not in _PERMANENT:
+                    raise
+                now = ts_text(self._guard.now())
+                version = _event_policy(event)
+                extra: dict[str, Any] = {"event": record.type, "reason": exc.reason}
+                if version is not None:
+                    extra["policy"] = version
+                self._gap(now, now, POLICY_EVENT_REFUSED, **extra)
+                record = NewRecord(GAP_TYPE, {})
+            written.append(record.type)
+            self._policy_queue.pop(0)
+        return written
 
     def _fresh_policy(self) -> None:
         """Check the policy files before deciding, so a changed policy is read here and not inside the
@@ -979,7 +1034,7 @@ class Pipeline:
     def reload_policy(self) -> Reply:
         """Read the policy again whatever its fingerprint says, and write its events now (``agentgovern
         reload``, SIGHUP; decide §9.5, Q13). The reply says which policy is in force, or why none is."""
-        from agentgovern.decide.policy.load import Failed  # noqa: PLC0415
+        from agentgovern.decide.policy.load import Failed, listed_errors  # noqa: PLC0415
 
         loader = self._policy_loader()
         if loader is None:
@@ -987,15 +1042,12 @@ class Pipeline:
                 return Reply(False, reason="engine_unavailable", message="The policy could not be opened.")
             return Reply(True, {"reloaded": False})
         loader.reload()
+        refused: str | None = None
         try:
             written = self._write_policy_events()
-        except Exception:  # the ledger refused or failed: the events stay queued
-            return Reply(
-                False,
-                reason="audit_sink_error",
-                message="The policy events could not be written.",
-                recorded=False,
-            )
+        except Exception as exc:  # the ledger refused or failed: the events stay queued
+            written = []
+            refused = exc.reason if isinstance(exc, AgentgovernError) else "audit_sink_error"
         result = loader.result
         out: dict[str, Any] = {
             "reloaded": True,
@@ -1004,9 +1056,11 @@ class Pipeline:
             "events": written,
             "policy": None if result is None else result.policy.model_dump(mode="json"),
         }
-        if isinstance(result, Failed):
+        if refused is not None:
+            out["refused"] = refused
+        if isinstance(result, Failed):  # listed as the event lists them, so the reply fits one frame
             out["code"] = result.code
-            out["errors"] = [e.model_dump(mode="json") for e in result.errors]
+            out["errors"] = [e.model_dump(mode="json") for e in listed_errors(result.errors)]
         return Reply(True, out)
 
     def flush_policy_events(self) -> None:

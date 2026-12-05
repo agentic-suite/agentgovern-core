@@ -23,7 +23,7 @@ from agentgovern.config import Config
 from agentgovern.decide import engine as engine_mod
 from agentgovern.decide.engine import default_decider
 from agentgovern.decide.policy.load import PolicyLoader
-from agentgovern.errors import ExitCode
+from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.layout import ensure_store
@@ -292,6 +292,48 @@ def test_agentgovern_reload_of_a_malformed_policy_names_the_place_and_fails_clos
     assert "written: policy-load-failed" in captured.out
     assert "policy_unavailable" in captured.err
     assert sequence(d.records())[-1] == "policy-load-failed"
+
+
+RELOADED = {
+    "reloaded": True,
+    "loaded": True,
+    "root": "/p",
+    "events": [],
+    "policy": {"version": "1", "hash": "sha256:ab", "posture": "balanced", "packs": []},
+}
+
+
+def test_reload_whose_events_the_ledger_refused_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
+    """M3-CR-T49-2: the policy loads but its events are not on record: not a success."""
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload({**RELOADED, "refused": "store_full"})
+    out = capsys.readouterr().out
+    assert raised.value.reason == "store_full"
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert "written: nothing; the ledger refused the policy events (store_full)" in out
+    assert "/p: policy 1 (sha256:ab) is in force" in out
+
+
+def test_reload_prints_the_load_errors_when_the_events_were_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = {
+        **RELOADED,
+        "loaded": False,
+        "refused": "audit_sink_error",
+        "code": "policy_unavailable",
+        "errors": [
+            {"code": "policy_invalid", "file": "rules.cedar", "line": 9, "column": 2, "message": "bad"},
+            {"code": "policy_invalid", "file": None, "line": None, "column": None, "message": "3 more"},
+        ],
+    }
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload(body)
+    out = capsys.readouterr().out
+    assert raised.value.reason == "policy_unavailable"  # every call is denied: that comes first
+    assert "/p/rules.cedar:9:2: error policy_invalid: bad" in out
+    assert "/p: error policy_invalid: 3 more" in out
+    assert "written: nothing; the ledger refused the policy events (audit_sink_error)" in out
 
 
 def test_agentgovern_reload_dry_run_sends_nothing(

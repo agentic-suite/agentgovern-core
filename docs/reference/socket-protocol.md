@@ -189,9 +189,14 @@ The reload runs on the daemon's worker, between two frames, and its events are w
 | `loaded` | `true` when the policy loads, `false` when it does not (every call is then denied `policy_unavailable`) |
 | `root` | the policy root that was read |
 | `events` | the types of the policy events written, in order; empty when nothing changed |
-| `policy` | `{version, hash}` of the policy in force, or of the files that failed |
-| `code`, `errors` | when `loaded` is `false`: the deny reason, and the load errors (`file`, `line`, `column`, `code`, `message`) |
+| `policy` | `{version, hash, posture, packs}` of the policy in force, or of the files that failed |
+| `code`, `errors` | when `loaded` is `false`: the deny reason, and the load errors (`file`, `line`, `column`, `code`, `message`), listed as the `policy-load-failed` event lists them (below) |
+| `refused` | only when the ledger did not take the events: the reason (`audit_sink_error`, `store_full`, ...). The events stay queued and go with the next record |
 
-A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the events cannot be written the reply is `audit_sink_error`.
+A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the events cannot be written the reply still says what was read, with `refused` set.
+
+`policy-load-failed` and the reply list the first 50 load errors, each message cut to 1000 characters, then one entry per code (`file`, `line` and `column` null) that counts the errors left out: `"750 more policy_invalid errors are not listed (800 errors in all); agentgovern check lists every one"`. `agentgovern check` lists every error.
+
+A policy event the ledger refuses for good (`record_too_large`, `event_invalid`, `event_type_unregistered`) is not kept queued, where it would refuse every later decision. It is dropped, and a `recording-gap` stands in its place: `cause: "policy_event_refused"`, `event` (the type dropped), `reason` (the refusal) and `policy` (`{version, hash}` of the policy it was about). `verify` reports the ledger as incomplete. Any other failure leaves the events queued.
 
 `agentgovern reload` prints the load errors as `agentgovern check` does, the events written and the version in force. It exits 0 when the policy loads, 4 (`policy_unavailable`) when it does not, and 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload channel: it reads a changed policy at its next decision.

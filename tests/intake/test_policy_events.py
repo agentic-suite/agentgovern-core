@@ -23,10 +23,13 @@ import pytest
 import agentgovern
 from agentgovern import sdk
 from agentgovern.action import Action
+from agentgovern.config import Config
 from agentgovern.decide.engine import Engine, PolicySource, Settings, default_decider
 from agentgovern.decide.policy import load as load_mod
 from agentgovern.decide.policy.load import PolicyLoader
+from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decision import Outcome
+from agentgovern.errors import AgentgovernError
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
 from agentgovern.intake.registry import AdapterRegistry
@@ -42,7 +45,10 @@ LOADED = "agentgovern.policy-loaded.v1"
 FAILED = "agentgovern.policy-load-failed.v1"
 CHANGED = "agentgovern.policy-changed.v1"
 POLICY_TYPES = (LOADED, FAILED, CHANGED)
+GAP = "agentgovern.recording-gap.v1"
 DECISION_TYPES = ("agentgovern.decision.evaluated.v1", "agentgovern.denied.v1")
+#: A 64 KiB record ceiling (4 x max_record_bytes): a load error list of a few hundred rules is above it.
+SMALL = Config.model_validate({"capture": {"max_record_bytes": 16_384}})
 #: Flips the read rule from allow to deny; the same length, so an in-place edit keeps the file's size.
 ALLOW_READS = (b"permit (principal, action in", b"forbid (principal, action in")
 #: A parse error at rules.cedar:9.
@@ -92,11 +98,11 @@ def engine_for(store: Path) -> Engine:
 
 
 def sequence(records: list[dict[str, Any]]) -> list[str]:
-    """Policy events and decisions in ledger order, short names."""
+    """Policy events, recording gaps and decisions in ledger order, short names."""
     out = []
     for r in records:
         t = r["type"]
-        if t in POLICY_TYPES:
+        if t in (*POLICY_TYPES, GAP):
             out.append(t.removeprefix("agentgovern.").removesuffix(".v1"))
         elif t in DECISION_TYPES:
             out.append("decision:" + r["payload"]["decision"]["outcome"])
@@ -148,10 +154,10 @@ def with_policy(r: Rig, opener: Callable[[], PolicySource | None]) -> None:
 
 
 @contextmanager
-def policy_rig(store: Path, engine: Engine | None = None) -> Iterator[Rig]:
+def policy_rig(store: Path, engine: Engine | None = None, config: Config | None = None) -> Iterator[Rig]:
     """The daemon's pipeline on ``store`` with a real engine and its policy loader."""
     chosen = engine or engine_for(store)
-    with rig(store, decider=chosen) as r:
+    with rig(store, decider=chosen, config=config) as r:
         with_policy(r, chosen.policy_source)
         yield r
 
@@ -456,6 +462,161 @@ def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
         pre(r, 2)
         records = r.records()
     assert sequence(records) == ["policy-loaded", "decision:allow"]  # once: not lost, not twice
+
+
+def add_bad_rules(store: Path, n: int) -> bytes:
+    """Append ``n`` rules with no annotations (two load errors each); returns the bytes before."""
+    path = store / "policy" / "rules.cedar"
+    before = path.read_bytes()
+    path.write_bytes(before + b"\n" + b"permit (principal, action, resource);\n" * n)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    return before
+
+
+def restore_rules(store: Path, data: bytes) -> None:
+    path = store / "policy" / "rules.cedar"
+    path.write_bytes(data)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+
+def test_a_load_with_many_errors_writes_a_bounded_failure_and_later_decisions_are_recorded(
+    tmp_path: Path,
+) -> None:
+    """M3-CR-T49-2: an event listing every error is above the ledger ceiling and would block the queue."""
+    store = policy_store(tmp_path)
+    with policy_rig(store, config=SMALL) as r:
+        pre(r, 1)
+        good = add_bad_rules(store, 400)
+        full = load_mod.load(PolicyRoot(store / "policy", "store"), Settings())
+        denied = pre(r, 2)
+        reloaded = r.pipeline.handle("reload", {})
+        restore_rules(store, good)
+        allowed = pre(r, 3)
+        records = r.records()
+    assert denied.recorded
+    assert json.loads(denied.payload["answer"])["deny"] == "policy_unavailable"
+    assert allowed.recorded
+    assert allowed.payload["answer"] == ""  # an allow: the fixed policy decides again
+    assert isinstance(full, load_mod.Failed)
+    total = len(full.errors)
+    listed = load_mod.EVENT_ERRORS
+    assert total > listed
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "policy-loaded",
+        "decision:allow",
+    ]
+    errors = policy_records(records)[1]["payload"]["errors"]
+    assert errors[:listed] == [e.model_dump(mode="json") for e in full.errors[:listed]]
+    (summary,) = errors[listed:]  # every error left out has one code here
+    assert summary["code"] == "policy_invalid"
+    assert summary["file"] is None
+    assert summary["message"].startswith(f"{total - listed} more policy_invalid errors are not listed")
+    assert f"({total} errors in all)" in summary["message"]
+    # the reload reply is bounded the same way, so it fits a socket frame
+    assert reloaded.ok
+    assert reloaded.payload["errors"] == errors
+    check_events(records)
+    check_used(records)
+
+
+def test_a_policy_event_the_ledger_refuses_for_good_becomes_a_gap_and_decisions_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3-CR-T49-2: a refusal that the same record always gets (too large, invalid) is not kept queued."""
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        real = r.ledger.append_batch
+
+        def refuse_loaded(records: Any) -> Any:
+            if any(x.type == LOADED for x in records):
+                raise AgentgovernError(
+                    "record_too_large", what="Too large", now="Nothing was written", next_step="Cut it"
+                )
+            return real(records)
+
+        monkeypatch.setattr(r.ledger, "append_batch", refuse_loaded)
+        first = pre(r, 1)
+        second = pre(r, 2)
+        records = r.records()
+    assert (first.recorded, second.recorded) == (True, True)
+    assert sequence(records) == ["recording-gap", "decision:allow", "decision:allow"]
+    gap = next(x for x in records if x["type"] == GAP)["payload"]
+    used = decisions(records)[0]["payload"]["decision"]["policy"]
+    assert gap["cause"] == "policy_event_refused"
+    assert (gap["event"], gap["reason"]) == (LOADED, "record_too_large")
+    assert gap["policy"] == {"version": used["version"], "hash": used["hash"]}
+    default_registry().validate_payload(GAP, gap)
+
+
+def test_a_transient_refusal_in_a_refused_batch_keeps_the_rest_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a permanent refusal each event is written alone; a transient failure there loses nothing."""
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        r.pipeline.handle("reload", {})  # the failure is written
+        edit(store, (BREAK[1], BREAK[0]))
+        edit(store, ALLOW_READS)  # loaded and changed are queued together
+        real = r.ledger.append_batch
+        calls = {"n": 0}
+
+        def batch_too_large_then_disk_full(records: Any) -> Any:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise AgentgovernError(
+                    "record_too_large", what="Too large", now="Nothing was written", next_step="Cut it"
+                )
+            if calls["n"] == 3:
+                raise OSError("disk full")  # the second event alone: transient
+            return real(records)
+
+        monkeypatch.setattr(r.ledger, "append_batch", batch_too_large_then_disk_full)
+        refused = pre(r, 2)
+        monkeypatch.undo()
+        pre(r, 3)
+        records = r.records()
+    assert refused.recorded is False
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "policy-loaded",  # written alone before the disk filled
+        "policy-changed",  # kept queued, written once with the next record
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_reload_returns_the_load_errors_even_when_the_events_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit_unseen(store, BREAK)
+
+        def disk_full(records: Any) -> Any:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(r.ledger, "append_batch", disk_full)
+        reply = r.pipeline.handle("reload", {})
+        monkeypatch.undo()
+        pre(r, 2)
+        records = r.records()
+    assert reply.ok, reply
+    assert (reply.payload["loaded"], reply.payload["code"]) == (False, "policy_unavailable")
+    assert [(e["file"], e["line"]) for e in reply.payload["errors"]] == [("rules.cedar", 9)]
+    assert (reply.payload["events"], reply.payload["refused"]) == ([], "audit_sink_error")
+    # the events stayed queued and went with the next record
+    assert sequence(records) == ["policy-loaded", "decision:allow", "policy-load-failed", "decision:deny"]
 
 
 def test_the_resulting_ledger_verifies(tmp_path: Path) -> None:

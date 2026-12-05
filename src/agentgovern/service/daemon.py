@@ -299,17 +299,29 @@ def _show_reload(body: Mapping[str, Any]) -> int:
         if line is not None:
             where += f":{line}:{error.get('column') or 1}"
         print(f"{where}: error {error.get('code')}: {error.get('message')}")
+    refused = body.get("refused")
     names = [str(t).removeprefix("agentgovern.").removesuffix(".v1") for t in body.get("events") or []]
     quiet = "the policy did not change" if loaded else "this failure is already recorded"
-    print("written: " + (", ".join(names) if names else f"nothing; {quiet}"))
+    if isinstance(refused, str):
+        print(f"written: nothing; the ledger refused the policy events ({refused}), so they stay queued")
+    else:
+        print("written: " + (", ".join(names) if names else f"nothing; {quiet}"))
     if loaded:
         policy = body.get("policy") or {}
         print(f"{root}: policy {policy.get('version')} ({policy.get('hash')}) is in force")
-        return ExitCode.OK
-    code = _registered(body.get("code"), "policy_unavailable")
-    raise AgentgovernError(
-        code,
-        what=f"The daemon read the policy in {root} again and it does not load",
-        now=f"Every call is denied {code} until a good load",
-        next_step="Fix the places named above; agentgovern check shows the same errors",
-    )
+    else:
+        code = _registered(body.get("code"), "policy_unavailable")
+        raise AgentgovernError(
+            code,
+            what=f"The daemon read the policy in {root} again and it does not load",
+            now=f"Every call is denied {code} until a good load",
+            next_step="Fix the places named above; agentgovern check shows the same errors",
+        )
+    if isinstance(refused, str):
+        raise AgentgovernError(
+            _registered(refused, "audit_sink_error"),
+            what="The daemon read the policy again but the ledger refused its policy events",
+            now="They stay queued, and every decision is denied until the ledger takes them",
+            next_step="Run agentgovern doctor to see why the ledger refuses writes",
+        )
+    return ExitCode.OK

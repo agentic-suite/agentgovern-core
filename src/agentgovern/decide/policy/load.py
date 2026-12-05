@@ -26,8 +26,10 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   in part.
 * **Events (Q15).** ``policy-loaded`` when a good load has a new hash (or follows a failure),
   ``policy-changed`` (``reviewed: false`` until signed policy, DE-12) when it differs from the last good
-  hash, and ``policy-load-failed`` once per distinct failing hash. The loader does no ledger I/O: the
-  events wait in its outbox until the holder of the ledger drains them (:func:`pending_events`).
+  hash, and ``policy-load-failed`` once per distinct failing hash. That event lists the first
+  :data:`EVENT_ERRORS` errors and counts the rest (:func:`listed_errors`), so its size does not grow with
+  the number of bad rules. The loader does no ledger I/O: the events wait in its outbox until the holder
+  of the ledger drains them (:func:`pending_events`).
 
 Error codes in ``LoadError.code``: ``policy_unavailable`` for the root and file reads,
 ``policy_invalid`` for what the owner wrote, ``engine_unavailable`` for agentgovern's own parts.
@@ -773,7 +775,7 @@ class PolicyLoader:
                         root_kind=self._root.kind,
                         hash=result.policy.hash,
                         files=list(result.files),
-                        errors=list(result.errors),
+                        errors=listed_errors(result.errors),
                     )
                 )
             return
@@ -797,6 +799,41 @@ class PolicyLoader:
                 PolicyChanged(from_=self._last_good, to=now, reviewed=False, review="unsigned")
             )
         self._last_good = now
+
+
+#: Load errors listed in a ``policy-load-failed`` event and a reload reply. The rest are counted, one
+#: entry per code, so a policy with thousands of bad rules still gives an event the ledger takes.
+EVENT_ERRORS = 50
+#: Characters of one listed error message; a longer one is cut and marked.
+EVENT_MESSAGE_CHARS = 1000
+_CUT = " [truncated]"
+
+
+def listed_errors(errors: Sequence[LoadError]) -> list[LoadError]:
+    """``errors`` as an event or a reply lists them: the first :data:`EVENT_ERRORS`, each message cut to
+    :data:`EVENT_MESSAGE_CHARS`, then one entry per code that counts the errors left out.
+
+    The messages were redacted when the errors were made, so a cut never lets a secret through.
+    ``agentgovern check`` still lists every error.
+    """
+    kept = [
+        e
+        if len(e.message) <= EVENT_MESSAGE_CHARS
+        else e.model_copy(update={"message": e.message[: EVENT_MESSAGE_CHARS - len(_CUT)] + _CUT})
+        for e in errors[:EVENT_ERRORS]
+    ]
+    left: dict[str, int] = {}
+    for e in errors[EVENT_ERRORS:]:
+        left[e.code] = left.get(e.code, 0) + 1
+    for code, count in left.items():
+        kept.append(
+            LoadError(
+                code=code,
+                message=f"{count} more {code} errors are not listed ({len(errors)} errors in all); "
+                "agentgovern check lists every one",
+            )
+        )
+    return kept
 
 
 def _racy(found: Fingerprint, files: Sequence[FileDigest], since: int) -> dict[str, tuple[str | None, int]]:
