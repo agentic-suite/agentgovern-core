@@ -1,19 +1,26 @@
-"""The Python SDK: ``evaluate``, ``ask``, ``trace_agent`` and span helpers (WBS 2.11, IN-30; design §13).
+"""The Python SDK: ``evaluate``, ``enforce``, ``ask``, ``trace_agent`` and span helpers (WBS 2.11, IN-30).
 
     import agentgovern
 
     decision = agentgovern.evaluate(action, ctx)          # -> Decision
+    try:
+        agentgovern.enforce(action, ctx)                  # -> Decision, or raises agentgovern.Refused
+    except agentgovern.Refused as exc:
+        tool_result = str(exc)                            # the refusal the model reads
     with agentgovern.trace_agent("triage", version="1.2"):
         with agentgovern.span("tool", "lookup"):
             ...
 
-Every function has an async twin with an ``a`` prefix (``aevaluate``, ``aask``). Decide and record are local
-and do no network I/O (Q13), so both forms run one implementation; the async one runs it off the event loop.
+Every function has an async twin with an ``a`` prefix (``aevaluate``, ``aenforce``, ``aask``). Decide and
+record are local and do no network I/O (Q13), so both forms run one implementation; the async one runs it off
+the event loop. design/intake.md §13; ``enforce`` is design/decide.md §15.3 (Q22).
 
 Rules this module keeps:
 
 * The decide path fails closed: any error becomes a deny (``audit_sink_error`` when the record could not be
-  written), never an allow. :func:`evaluate` and :func:`ask` do not raise for it.
+  written), never an allow. :func:`evaluate` and :func:`ask` do not raise for it. :func:`enforce` raises
+  exactly one exception, :class:`~agentgovern.decide.refusal.Refused`, for every outcome but ``allow`` and
+  ``redact``, failures included.
 * No function returns a secret. Results are typed models with reason codes.
 * Records are written synchronously. An ``atexit`` hook closes runs and spans still open as ``interrupted``
   and then frees the ledger, so a normal process exit loses no span.
@@ -40,6 +47,7 @@ from agentgovern._model import Model
 from agentgovern.action import Action
 from agentgovern.clock import SystemClock
 from agentgovern.context import RunContext, new_ulid
+from agentgovern.decide.refusal import Refused
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import AgentgovernError, reason
 from agentgovern.intake import library
@@ -55,9 +63,11 @@ __all__ = [
     "Span",
     "TraceAgent",
     "aask",
+    "aenforce",
     "aevaluate",
     "ask",
     "configure",
+    "enforce",
     "evaluate",
     "span",
     "trace_agent",
@@ -189,6 +199,25 @@ def evaluate(action: Action, ctx: RunContext | None = None) -> Decision:
 async def aevaluate(action: Action, ctx: RunContext | None = None) -> Decision:
     """:func:`evaluate`, awaitable: the same implementation, run off the event loop."""
     return await asyncio.to_thread(evaluate, action, ctx)
+
+
+def enforce(action: Action, ctx: RunContext | None = None) -> Decision:
+    """Decide ``action`` like :func:`evaluate`; raise ``Refused`` unless the call may run.
+
+    Returns the Decision for ``allow`` and ``redact``. Every other outcome, and every failure (which
+    :func:`evaluate` turns into a deny), raises :class:`~agentgovern.decide.refusal.Refused`: ``str(exc)``
+    is the refusal to hand the model, ``exc.refusal`` its fields and ``exc.decision`` the full Decision.
+    The decision is recorded before it raises.
+    """
+    decision = evaluate(action, ctx)
+    if decision.outcome in (Outcome.ALLOW, Outcome.REDACT):
+        return decision
+    raise Refused(decision)
+
+
+async def aenforce(action: Action, ctx: RunContext | None = None) -> Decision:
+    """:func:`enforce`, awaitable: the same implementation, run off the event loop."""
+    return await asyncio.to_thread(enforce, action, ctx)
 
 
 class ApprovalResolution(Model):
