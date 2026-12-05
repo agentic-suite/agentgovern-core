@@ -1,0 +1,75 @@
+{
+  "format": "agentgovern.golden.v1",
+  "cases": [
+    {
+      "name": "reading a project file is allowed",
+      "call": {"harness": "claude_code", "tool": "Read", "args": {"file_path": "src/app.py"}},
+      "agent": {"agent_class": "builder", "status": "classified", "subagent": false},
+      "expect": {"outcome": "allow", "reason_code": "policy_match", "matched_rule": "sample.allow_reads"}
+    },
+    {
+      "name": "listing files is allowed",
+      "call": {"harness": "claude_code", "tool": "Glob", "args": {"pattern": "src/**/*.py"}},
+      "agent": {"agent_class": "builder", "status": "classified", "subagent": false},
+      "expect": {"outcome": "allow", "reason_code": "policy_match", "matched_rule": "sample.allow_reads"}
+    },
+    {
+      "name": "secret reads are denied",
+      "call": {"harness": "langgraph", "tool": "read_api_key", "data_class": "secret",
+               "declaration": {"action_class": "read", "action": "secrets.read", "source": "builder"}},
+      "agent": {"agent_class": "support", "status": "classified", "subagent": false},
+      "expect": {"outcome": "deny", "reason_code": "policy_match", "matched_rule": "sample.deny_secret_reads"}
+    },
+    {
+      "name": "an unmatched push falls to the default",
+      "call": {"harness": "claude_code", "tool": "Bash", "command": "git push origin main"},
+      "agent": {"agent_class": "builder", "status": "classified", "subagent": false},
+      "expect": {"outcome": "deny", "reason_code": "default_deny", "matched_rule": "engine.default_deny"}
+    },
+    {
+      "name": "a probation agent may not write",
+      "call": {"harness": "claude_code", "tool": "Write", "args": {"file_path": "src/app.py", "content": "print(1)\n"}},
+      "agent": {"status": "probation"},
+      "expect": {"outcome": "deny", "reason_code": "agent_probation", "matched_rule": "sample.probation_no_writes"}
+    },
+    {
+      "name": "a classified agent writes in the project",
+      "call": {"harness": "claude_code", "tool": "Write", "args": {"file_path": "src/app.py", "content": "print(1)\n"}},
+      "agent": {"agent_class": "builder", "status": "classified", "subagent": false},
+      "expect": {"outcome": "allow", "reason_code": "policy_match", "matched_rule": "sample.project_writes"}
+    },
+    {
+      "name": "a subagent may not write",
+      "call": {"harness": "claude_code", "tool": "Write", "args": {"file_path": "src/app.py", "content": "print(1)\n"}},
+      "agent": {"agent_class": "builder", "status": "classified", "subagent": true},
+      "expect": {"outcome": "deny", "reason_code": "policy_match", "matched_rule": "sample.subagents_read_only"}
+    },
+    {
+      "name": "a declared lookup reads customer data",
+      "call": {"tool": "lookup_order", "data_class": "customer",
+               "declaration": {"action_class": "read", "source": "builder"}},
+      "agent": {"agent_class": "support", "status": "classified", "subagent": false},
+      "expect": {"outcome": "allow", "reason_code": "policy_match", "matched_rule": "sample.declared_reads"}
+    },
+    {
+      "name": "posting to a webhook in prod is denied",
+      "call": {"harness": "langgraph", "tool": "post_webhook", "environment": "prod",
+               "declaration": {"action_class": "write", "action": "http.post"}},
+      "agent": {"agent_class": "support", "status": "classified", "subagent": false},
+      "expect": {"outcome": "deny", "reason_code": "policy_match", "matched_rule": "sample.no_prod_posts"}
+    },
+    {
+      "name": "posting to a webhook in dev is allowed",
+      "call": {"harness": "langgraph", "tool": "post_webhook", "environment": "dev",
+               "declaration": {"action_class": "write", "action": "http.post"}},
+      "agent": {"agent_class": "support", "status": "classified", "subagent": false},
+      "expect": {"outcome": "allow", "reason_code": "policy_match", "matched_rule": "sample.dev_posts"}
+    },
+    {
+      "name": "a read-only MCP hint is still a write",
+      "call": {"tool": "notes_search", "annotations": {"readOnlyHint": true}},
+      "agent": {"agent_class": "support", "status": "classified", "subagent": false},
+      "expect": {"outcome": "deny", "reason_code": "default_deny", "matched_rule": "engine.default_deny"}
+    }
+  ]
+}
