@@ -32,7 +32,8 @@ ci          ``policy.posture = strict``, ``log.level = WARNING``,
 
 Policy scaffold (design/decide.md §12, Q29): with ``--posture`` init also writes ``policy.toml`` and
 ``posture.cedar`` (the preset) into ``<store>/policy/``, through this same plan. A policy file already
-there with different bytes is the owner's: the plan is refused with ``init_conflict``.
+there with different bytes is the owner's: the plan is refused with ``init_conflict``. So is a scaffold
+the engine would never read, because ``AGENTGOVERN_POLICY_PATH`` names another root (§9.1).
 
 Extension point: harness hook installation is M2. Register a planner in ``HARNESS_PLANNERS``; it gets
 ``(project_dir, profile, enforce)`` and returns more ``PlannedWrite`` items, which then go through the same
@@ -410,16 +411,29 @@ def _prior(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
-def _policy_scaffold(store: Path, posture: str) -> list[tuple[Path, bytes]]:
+def _policy_scaffold(store: Path, posture: str, env: Mapping[str, str]) -> list[tuple[Path, bytes]]:
     """``policy.toml`` and ``posture.cedar`` for ``init --posture`` (design/decide.md §12, Q29).
 
     They go into the store's policy root. A file that is already there with the same bytes is planned
     like any other (uninstall then restores it); one with different bytes is the owner's policy, so the
-    plan is refused with ``init_conflict`` and nothing is written.
+    plan is refused with ``init_conflict`` and nothing is written. When ``AGENTGOVERN_POLICY_PATH``
+    names another root, the engine reads that one (§9.1) and never this scaffold, and the plan writes
+    only inside the project, so the plan is refused with ``init_conflict`` too.
     """
+    from agentgovern.decide.policy.root import POLICY_PATH_ENV  # noqa: PLC0415 - lazy, as below
     from agentgovern.decide.posture import scaffold  # noqa: PLC0415 - lazy: plain init never needs it
 
     root = store / POLICY_DIR
+    named = env.get(POLICY_PATH_ENV, "")
+    if named and _elsewhere(Path(named), root, store.parent):
+        raise _fail(
+            "init_conflict",
+            f"{POLICY_PATH_ENV} is set to {named}, so agentgovern reads the policy there and never the "
+            f"{posture} scaffold init --posture would write in {root}",
+            "Nothing was written",
+            f"Unset {POLICY_PATH_ENV} and run init --posture again, or run init without --posture and "
+            f"keep the policy in {named}",
+        )
     _no_link(root, store=True)
     out: list[tuple[Path, bytes]] = []
     for name, data in scaffold(posture).items():
@@ -437,21 +451,30 @@ def _policy_scaffold(store: Path, posture: str) -> list[tuple[Path, bytes]]:
     return out
 
 
+def _elsewhere(named: Path, root: Path, project_dir: Path) -> bool:
+    """Whether ``named`` (relative to the project, as the CLI runs there) is another path than
+    ``root``, compared with links resolved (a missing tail is kept as written)."""
+    named = named if named.is_absolute() else project_dir / named
+    return named.resolve() != root.resolve()
+
+
 # ---------------------------------------------------------------------------- init
 
 
-def plan_init(
+def plan_init(  # noqa: PLR0913 - one keyword per init input, keyword-only
     *,
     project_dir: Path,
     profile: str,
     posture: str | None = None,
     overrides: Mapping[str, Any],
     ledger_key: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> Plan:
     """Build the plan. Reads the project, writes nothing. Config is validated before it is planned.
 
     ``ledger_key`` (the ``init`` command sets it, Q22) adds the creation of the ``ledger`` signing key
-    when the store has none; uninstall never removes a key.
+    when the store has none; uninstall never removes a key. ``env`` (default: the process environment)
+    is read for ``AGENTGOVERN_POLICY_PATH`` when ``posture`` asks for the policy scaffold.
     """
     if profile not in PROFILES:
         raise _fail(
@@ -473,7 +496,7 @@ def plan_init(
     for planner in HARNESS_PLANNERS:
         targets.extend((w.path, w.new_bytes) for w in planner(project_dir, profile, enforce))
     if posture is not None:  # the config validated it above
-        targets.extend(_policy_scaffold(store, posture))
+        targets.extend(_policy_scaffold(store, posture, os.environ if env is None else env))
     writes = []
     for path, new in targets:
         _key(project_dir, path)
