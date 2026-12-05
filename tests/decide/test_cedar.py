@@ -1,0 +1,347 @@
+"""The Cedar evaluator: handles, validation, evaluation and result mapping (3.1 seam for 3.3; DE-10;
+design/decide.md §5.2 to §5.5).
+
+Hazards checked here (§5.5): the schema is always passed, any ``diagnostics.errors`` entry fails
+closed, nothing is printed, and ``cedarpy`` is imported by ``decide/cedar.py`` only, lazily.
+"""
+
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentgovern.decide import cedar, schema
+from agentgovern.decide.candidate import Request, RuleKind
+from agentgovern.decision import Criticality, Outcome
+
+pytestmark = pytest.mark.req("DE-10", "DE-2", "DE-7")
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = ROOT / "src" / "agentgovern"
+
+OWNER = """
+@id("allow.reads") @reason_code("policy_match") @criticality("low")
+permit (principal, action in [Agentgovern::Action::"fs.read", Agentgovern::Action::"fs.list"], resource);
+
+// a permit that asks a human (DE-10 advice)
+@id("ask.writes") @reason_code("human_gate_required") @human_gate("required")
+permit (principal, action == Agentgovern::Action::"fs.write", resource)
+when { context.environment == "prod" };
+
+@id("allow.writes") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"fs.write", resource);
+
+@id("deny.prod_db_drop") @reason_code("policy_match") @criticality("critical")
+forbid (principal, action == Agentgovern::Action::"db.drop", resource)
+when { context.environment == "prod" || context.environment == "unknown" };
+
+@id("deny.probation") @reason_code("agent_probation")
+forbid (principal, action, resource) when { context.session.agent_status == "probation" };
+"""
+
+GATE = """
+@id("gate.money") @reason_code("human_gate_required") @criticality("high")
+permit (principal, action in Agentgovern::Action::"payment", resource);
+
+@id("gate.self_protect") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.write", resource)
+when { context.path_scope == "store" };
+"""
+
+RISK = {"none": 0, "low": 1, "med": 2, "high": 3, "critical": 4}
+
+
+def context(pair: str, **over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "tool_category": pair.partition(".")[0],
+        "action_class": "unknown",
+        "environment": "dev",
+        "data_class": "unknown",
+        "agent_class": "unknown",
+        "risk": 1,
+        "human_gate": "default",
+        "declared": False,
+        "target": "x",
+        "path_scope": "project",
+        "harness": "raw",
+        "session": {"is_subagent": False, "agent_status": "classified"},
+    }
+    base.update(over)
+    return base
+
+
+def request(pair: str, **over: Any) -> Request:
+    return Request(principal="agent-1", pair=pair, resource="Tool", context=context(pair, **over))
+
+
+@pytest.fixture(scope="module")
+def handles() -> cedar.Handles:
+    return cedar.load_handles(schema_text=schema.base_text(), owner_text=OWNER, gate_text=GATE)
+
+
+def outcomes(cands: list[Any]) -> list[tuple[str, str, str]]:
+    return sorted((c.outcome.value, c.rule, c.reason_code) for c in cands)
+
+
+# ---- handles (§5.2) -------------------------------------------------------------------------------
+
+
+def test_rules_are_keyed_by_their_id_annotation(handles: cedar.Handles) -> None:
+    assert set(handles.owner.rules) == {
+        "allow.reads",
+        "ask.writes",
+        "allow.writes",
+        "deny.prod_db_drop",
+        "deny.probation",
+    }
+    assert set(handles.gate.rules) == {"gate.money", "gate.self_protect"}
+    rule = handles.owner.rules["ask.writes"]
+    assert (rule.effect, rule.reason_code, rule.human_gate, rule.criticality) == (
+        "permit",
+        "human_gate_required",
+        True,
+        None,
+    )
+    assert handles.owner.rules["deny.prod_db_drop"].criticality is Criticality.CRITICAL
+
+
+def test_rules_know_which_dimensions_they_read(handles: cedar.Handles) -> None:
+    rules = handles.owner.rules
+    assert rules["allow.reads"].reads == {"action"}
+    assert rules["ask.writes"].reads == {"action", "environment"}
+    assert rules["deny.probation"].reads == {"session_state"}
+
+
+def test_empty_sets_load() -> None:
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text="", gate_text="// none\n")
+    assert loaded.owner.rules == {}
+    assert loaded.gate.rules == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "needle"),
+    [
+        ("permit (principal, action, resourcee);", "parse", "resourcee"),
+        ('@reason_code("policy_match") permit (principal, action, resource);', "annotation", "@id"),
+        ('@id("a") permit (principal, action, resource);', "annotation", "@reason_code"),
+        ('@id("a") @reason_code("made_up") permit (principal, action, resource);', "annotation", "made_up"),
+        (
+            '@id("a") @reason_code("policy_match") @criticality("severe")\n'
+            "permit (principal, action, resource);",
+            "annotation",
+            "severe",
+        ),
+        (
+            '@id("a") @reason_code("policy_match") @human_gate("maybe")\n'
+            "permit (principal, action, resource);",
+            "annotation",
+            "maybe",
+        ),
+        (
+            '@id("a") @reason_code("policy_match") permit (principal, action, resource);\n'
+            '@id("a") @reason_code("policy_match") forbid (principal, action, resource);',
+            "annotation",
+            "twice",
+        ),
+        (
+            '@id("t") @reason_code("policy_match") permit (principal == ?principal, action, resource);',
+            "annotation",
+            "template",
+        ),
+        (
+            '@id("engine.x") @reason_code("policy_match") permit (principal, action, resource);',
+            "annotation",
+            "reserved",
+        ),
+        (
+            '@id("v") @reason_code("policy_match")\n'
+            'permit (principal, action, resource) when { context.enviroment == "prod" };',
+            "validation",
+            "enviroment",
+        ),
+    ],
+)
+def test_a_bad_owner_set_is_refused_with_a_problem(text: str, kind: str, needle: str) -> None:
+    with pytest.raises(cedar.CedarLoadError) as err:
+        cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    problem = err.value.problems[0]
+    assert problem.kind == kind
+    assert needle in problem.message
+
+
+def test_a_validation_problem_names_the_rule_and_its_position() -> None:
+    text = (
+        '@id("ok") @reason_code("policy_match") permit (principal, action, resource);\n'
+        '@id("bad") @reason_code("policy_match")\n'
+        'permit (principal, action, resource) when { context.enviroment == "prod" };'
+    )
+    with pytest.raises(cedar.CedarLoadError) as err:
+        cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    problem = err.value.problems[0]
+    assert (problem.policy_id, problem.index) == ("bad", 1)
+    assert "`bad`" in problem.message
+    assert "policy1" not in problem.message
+
+
+def test_a_gate_rule_must_use_the_gate_prefix() -> None:
+    text = '@id("money") @reason_code("human_gate_required") permit (principal, action, resource);'
+    with pytest.raises(cedar.CedarLoadError, match="gate"):
+        cedar.load_handles(schema_text=schema.base_text(), owner_text="", gate_text=text)
+
+
+def test_a_schema_that_does_not_compile_is_a_schema_problem() -> None:
+    with pytest.raises(cedar.CedarLoadError) as err:
+        cedar.load_handles(schema_text="namespace A {} namespace A {}", owner_text="", gate_text="")
+    assert err.value.problems[0].kind == "schema"
+
+
+def test_parse_json_gives_the_normalized_form() -> None:
+    one = cedar.parse_json('@id("a") @reason_code("policy_match")\npermit(principal,action,resource);')
+    two = cedar.parse_json(
+        '// c\n@id("a")   @reason_code("policy_match")  permit (principal, action, resource);\n'
+    )
+    assert one == two
+
+
+# ---- evaluation and result mapping (§5.4) ---------------------------------------------------------
+
+
+def test_a_plain_permit_allows(handles: cedar.Handles) -> None:
+    cands = cedar.evaluate(handles, request("fs.read"), default=Outcome.DENY)
+    assert outcomes(cands) == [("allow", "allow.reads", "policy_match")]
+    (only,) = cands
+    assert (only.kind, only.criticality, only.pair) == (RuleKind.OWNER, Criticality.LOW, "fs.read")
+    assert only.reads == {"action"}
+
+
+def test_every_satisfied_rule_is_a_candidate_and_human_gate_asks(handles: cedar.Handles) -> None:
+    cands = cedar.evaluate(handles, request("fs.write", environment="prod", risk=2), default=Outcome.DENY)
+    assert outcomes(cands) == [
+        ("allow", "allow.writes", "policy_match"),
+        ("ask", "ask.writes", "human_gate_required"),
+    ]
+    asked = next(c for c in cands if c.outcome is Outcome.ASK)
+    assert asked.criticality is Criticality.MED  # no @criticality: the pair's effective risk
+
+
+def test_a_forbid_denies(handles: cedar.Handles) -> None:
+    cands = cedar.evaluate(handles, request("db.drop", environment="unknown", risk=4), default=Outcome.ASK)
+    assert outcomes(cands) == [("deny", "deny.prod_db_drop", "policy_match")]
+
+
+@pytest.mark.parametrize(("default", "code"), [(Outcome.DENY, "default_deny"), (Outcome.ASK, "default_ask")])
+def test_no_rule_is_the_manifest_default(handles: cedar.Handles, default: Outcome, code: str) -> None:
+    cands = cedar.evaluate(handles, request("fs.delete", risk=3), default=default)
+    assert outcomes(cands) == [(default.value, f"engine.{code}", code)]
+    assert cands[0].kind is RuleKind.DEFAULT
+    assert cands[0].criticality is Criticality.HIGH
+
+
+def test_the_default_must_be_deny_or_ask(handles: cedar.Handles) -> None:
+    with pytest.raises(ValueError, match="default"):
+        cedar.evaluate(handles, request("fs.delete"), default=Outcome.ALLOW)
+
+
+def test_a_gate_permit_asks(handles: cedar.Handles) -> None:
+    for pair in ("payment.refund", "payment.charge"):
+        cands = cedar.evaluate(handles, request(pair, risk=3), default=Outcome.DENY)
+        gate = [c for c in cands if c.kind is RuleKind.GATE]
+        assert [(c.outcome, c.rule) for c in gate] == [(Outcome.ASK, "gate.money")]
+
+
+def test_a_gate_forbid_denies(handles: cedar.Handles) -> None:
+    cands = cedar.evaluate(handles, request("fs.write", path_scope="store"), default=Outcome.DENY)
+    assert ("deny", "gate.self_protect", "policy_match") in outcomes(cands)
+
+
+def test_no_gate_match_adds_no_candidate(handles: cedar.Handles) -> None:
+    cands = cedar.evaluate(handles, request("fs.read"), default=Outcome.DENY)
+    assert not [c for c in cands if c.kind is RuleKind.GATE]
+
+
+def test_an_evaluation_error_fails_closed_naming_the_rule() -> None:
+    text = (
+        '@id("deny.overflow") @reason_code("policy_match")\n'
+        "forbid (principal, action, resource) when { context.risk + 9223372036854775807 > 0 };\n"
+        '@id("allow.all") @reason_code("policy_match") permit (principal, action, resource);'
+    )
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    # Cedar skips the erroring forbid and says Allow; any diagnostics error must fail closed (hazard 2).
+    cands = cedar.evaluate(loaded, request("fs.read"), default=Outcome.DENY)
+    assert outcomes(cands) == [("deny", "deny.overflow", "policy_evaluation_error")]
+    asked = cedar.evaluate(loaded, request("fs.read"), default=Outcome.DENY, on_error="ask")
+    assert outcomes(asked) == [("ask", "deny.overflow", "policy_evaluation_error")]
+
+
+def test_a_request_that_does_not_fit_the_schema_is_engine_unavailable(handles: cedar.Handles) -> None:
+    bad = Request(principal="a", pair="fs.read", resource="Read", context={"tool_category": "fs"})
+    cands = cedar.evaluate(handles, bad, default=Outcome.DENY)
+    assert {(c.outcome.value, c.reason_code) for c in cands} == {("deny", "engine_unavailable")}
+    unknown = Request(principal="a", pair="zz.top", resource="x", context=context("zz.top"))
+    assert {c.reason_code for c in cedar.evaluate(handles, unknown, default=Outcome.DENY)} == {
+        "engine_unavailable"
+    }
+
+
+def test_odd_entity_ids_are_passed_as_data(handles: cedar.Handles) -> None:
+    odd = Request(principal='a"b\nc', pair="fs.read", resource="mcp__x\u0000y", context=context("fs.read"))
+    assert outcomes(cedar.evaluate(handles, odd, default=Outcome.DENY)) == [
+        ("allow", "allow.reads", "policy_match")
+    ]
+
+
+def test_evaluation_prints_nothing(handles: cedar.Handles, capfd: pytest.CaptureFixture[str]) -> None:
+    cedar.evaluate(handles, request("fs.write", environment="prod"), default=Outcome.DENY)
+    out, err = capfd.readouterr()
+    assert (out, err) == ("", "")  # hazard 3: a hook's stdout is the harness answer
+
+
+def test_verbose_is_never_passed() -> None:
+    source = (PACKAGE / "decide" / "cedar.py").read_text(encoding="utf-8")
+    calls = [
+        n
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call) and any(k.arg == "verbose" for k in n.keywords)
+    ]
+    assert calls == []
+
+
+def test_a_missing_binding_is_reported_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cedarpy", None)  # import cedarpy now raises ImportError
+    with pytest.raises(cedar.BindingUnavailableError):
+        cedar.load_handles(schema_text=schema.base_text(), owner_text="", gate_text="")
+
+
+# ---- the one home of cedarpy (hazard 5) -----------------------------------------------------------
+
+
+def _imports_cedarpy(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "cedarpy" for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "cedarpy":
+            return True
+    return False
+
+
+def test_only_decide_cedar_imports_cedarpy() -> None:
+    found = sorted(
+        path.relative_to(PACKAGE).as_posix()
+        for path in PACKAGE.rglob("*.py")
+        if _imports_cedarpy(ast.parse(path.read_text(encoding="utf-8")))
+    )
+    assert found == ["decide/cedar.py"]
+
+
+def test_decide_cedar_imports_cedarpy_lazily() -> None:
+    tree = ast.parse((PACKAGE / "decide" / "cedar.py").read_text(encoding="utf-8"))
+    top_level = [n for n in tree.body if isinstance(n, ast.Import | ast.ImportFrom)]
+    assert not any(_imports_cedarpy(n) for n in top_level)
+    code = "import sys, agentgovern.decide.cedar; print('cedarpy' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False"
