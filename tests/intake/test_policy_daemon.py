@@ -24,6 +24,7 @@ from agentgovern.decide import engine as engine_mod
 from agentgovern.decide.engine import Settings, default_decider
 from agentgovern.decide.policy.load import PolicyLoader
 from agentgovern.errors import AgentgovernError, ExitCode
+from agentgovern.intake import pipeline as pipeline_mod
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.pipeline import Pipeline
 from agentgovern.intake.registry import AdapterRegistry
@@ -32,7 +33,7 @@ from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
-from tests.intake.hook_support import Daemon, FakeHook, payload, rig, tool_raw, wait_for
+from tests.intake.hook_support import Daemon, FakeHook, FixedDecider, payload, rig, tool_raw, wait_for
 from tests.intake.test_policy_events import (
     ALLOW_READS,
     BREAK,
@@ -449,6 +450,118 @@ def test_agentgovern_reload_with_no_daemon_fails_closed(rt: Path, capsys: pytest
     err = capsys.readouterr().err
     assert "No daemon answered" in err
     assert "Nothing was reloaded" in err
+
+
+def test_agentgovern_reload_on_a_daemon_that_could_not_read_its_ledger_fails_closed(
+    rt: Path, tmp_path: Path, fresh: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """M3-CR-T49-4 through the socket: the daemon cannot read the last policy version, so it refuses to
+    reload (and to decide) with ``audit_sink_error``; the command says so and exits 4."""
+
+    def unreadable(_ledger: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(pipeline_mod, "last_policy_version", unreadable)
+    _, d = started(tmp_path)
+    with d:
+        code = cli.main(["reload"])
+    err = capsys.readouterr().err
+    assert code == ExitCode.FAIL_CLOSED
+    assert "The daemon did not reload its policy: The last policy version could not be read" in err
+    assert sequence(d.records()) == []
+
+
+def test_agentgovern_reload_of_a_daemon_with_no_policy_files_changes_nothing(
+    rt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = tmp_path / "store"
+    with Daemon(store, decider=FixedDecider()):
+        code = cli.main(["reload"])
+    assert code == ExitCode.OK
+    assert "the daemon decides with no policy files; nothing was reloaded" in capsys.readouterr().out
+
+
+def test_agentgovern_reload_with_an_unusable_socket_path_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / ("d" * 120)))  # too long for AF_UNIX
+    assert cli.main(["reload"]) == ExitCode.FAIL_CLOSED
+    err = capsys.readouterr().err
+    assert "The daemon socket cannot be used" in err
+    assert "Nothing was reloaded" in err
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason", "said"),
+    [
+        ({"ok": False, "error": {"reason": "audit_sink_error", "message": "m"}}, "audit_sink_error", ": m"),
+        ({"ok": False, "error": {"reason": "no_such_code", "message": "m"}}, "engine_unavailable", ": m"),
+        ({"ok": False, "error": "text"}, "engine_unavailable", ": no reason given"),
+        ({"ok": True, "payload": "text"}, "engine_unavailable", ": no reason given"),
+    ],
+)
+def test_a_reload_reply_that_is_not_a_reload_fails_closed_with_a_registered_reason(
+    rt: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], reason: str, said: str
+) -> None:
+    monkeypatch.setattr(daemon, "request", lambda *_args: reply)
+    args = cli.build_parser().parse_args(["reload"])
+    with pytest.raises(AgentgovernError) as raised:
+        daemon.cmd_reload(args)
+    assert raised.value.reason == reason
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert f"The daemon did not reload its policy{said}" in str(raised.value)
+
+
+def test_a_reload_error_that_is_not_an_object_is_skipped(capsys: pytest.CaptureFixture[str]) -> None:
+    body = {
+        **RELOADED,
+        "errors": ["junk", {"code": "policy_invalid", "file": None, "line": None, "message": "x"}],
+    }
+    assert daemon._show_reload(body) == ExitCode.OK
+    out = capsys.readouterr().out
+    assert "junk" not in out
+    assert "/p: error policy_invalid: x" in out
+
+
+def test_a_sighup_before_the_service_exists_or_on_a_stopped_worker_is_dropped() -> None:
+    """The signal has no caller: before the service exists the first decision reads the policy anyway,
+    and a worker that cannot take the reload leaves it to the next reload or decision."""
+
+    frames: list[dict[str, Any]] = []
+
+    class Stopped:
+        def submit(self, frame: dict[str, Any]) -> Any:
+            frames.append(frame)
+            raise RuntimeError("the worker stopped")
+
+    daemon._reload_on_worker([])
+    stopped: Any = Stopped()
+    daemon._reload_on_worker([stopped])
+    assert [f["phase"] for f in frames] == ["reload"]
+
+
+def test_a_daemon_that_fails_before_it_serves_releases_the_store(tmp_path: Path) -> None:
+    """A failure before the intake opens (here a participant's pending changes cannot be read) puts the
+    signal handlers back and closes the ledger, so the next start can take the store."""
+
+    class Unreadable:
+        def prepare(self, tx_id: str, /, *args: Any, **kwargs: Any) -> None: ...
+        def finalize(self, tx_id: str) -> None: ...
+        def abort(self, tx_id: str) -> None: ...
+
+        def pending(self) -> Any:
+            raise OSError(5, "Input/output error")
+
+    store = policy_store(tmp_path)
+    ensure_store(store)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with pytest.raises(OSError, match="Input/output error"):
+            daemon.serve(store, Config(), participants=[Unreadable()])
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    assert Daemon(store).records() is not None  # the ledger lock was released
 
 
 # ---- library mode with the daemon holding the store ---------------------------------------------
