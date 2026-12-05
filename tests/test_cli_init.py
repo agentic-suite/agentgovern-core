@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -130,6 +131,51 @@ def test_uninstall_after_plain_init_posture_still_removes_the_scaffold(
     assert f"  remove {root / 'policy.toml'}\n" in out
     assert f"  remove {root / 'posture.cedar'}\n" in out
     assert not root.exists()
+
+
+def test_policy_init_while_the_uninstall_prompt_waits_is_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The plan saw only init's files; policy init ran before the answer. Exit 2, nothing removed."""
+    root = project / ".agentgovern" / "policy"
+    assert main(["init", "--yes", "--posture", "balanced"]) == 0
+
+    def policy_init_then_yes(_question: str) -> bool:
+        _policy_init_from_tools(project, root, monkeypatch)
+        return True
+
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli, "_confirm", policy_init_then_yes)
+    capsys.readouterr()
+    assert main(["uninstall"]) == 2
+    err = capsys.readouterr().err
+    assert f"The policy root {root} changed after the plan was made. Nothing was changed." in err
+    assert "Run agentgovern uninstall again to see the current plan." in err
+    assert sorted(p.name for p in root.iterdir() if not p.name.startswith(".")) == [
+        "policy.toml",
+        "posture.cedar",
+        "tools.cedar",
+        "tools.toml",
+    ]
+    assert (project / ".agentgovern" / "install" / "manifest.json").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="root ignores directory permissions")
+def test_uninstall_with_an_unreadable_policy_root_is_an_x9_error(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = project / ".agentgovern" / "policy"
+    assert main(["init", "--yes", "--posture", "balanced"]) == 0
+    root.chmod(0o000)
+    capsys.readouterr()
+    try:
+        assert main(["uninstall", "--yes"]) == 4
+    finally:
+        root.chmod(0o700)
+    err = capsys.readouterr().err
+    assert f"The policy root {root} could not be read (PermissionError). Nothing was changed." in err
+    assert "internal_error" not in err
+    assert (root / "policy.toml").is_file()
 
 
 def test_init_posture_and_enforce(project: Path) -> None:

@@ -136,12 +136,12 @@ With no policy files, the `[policy] posture` preset applies as is. To start from
 agentgovern init --posture balanced
 ```
 
-writes two files into the project's policy folder, `.agentgovern/policy/`, through the same consent-first plan as the rest of `init` (backup, prompt, `uninstall` restores):
+writes two files into the project's policy folder, `.agentgovern/policy/`, through the same consent-first plan as the rest of `init` (backup, prompt; `uninstall` removes or restores them, or keeps them once you add policy files of your own, see below):
 
 - `posture.cedar`: the preset, byte for byte, with a comment above each rule saying what it does;
 - `policy.toml`: version `"1"`, the posture, the schema, the preset's default (strict `deny`, balanced and permissive `ask`), `shadow = false` and an empty `[gate] waive`, each with a comment.
 
-Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. So does an `AGENTGOVERN_POLICY_PATH` that names another folder: the engine would read that folder and never these files, so nothing is written. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it. Once the folder holds a file `init` did not write (your own `.cedar` file, or what `agentgovern policy init` writes), `uninstall` leaves the folder as it is, these two files included, so your policy still loads; its plan names each of the two it keeps.
+Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. So does an `AGENTGOVERN_POLICY_PATH` that names another folder: the engine would read that folder and never these files, so nothing is written. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it. Once the folder holds a policy file `init` did not write (a `.cedar` file of your own, or what `agentgovern policy init` writes), `uninstall` leaves the folder as it is, these two files included, so your policy still loads; its plan names each of the two it keeps. A README or other non-policy file there does not count.
 
 ## The human gate
 

@@ -678,16 +678,146 @@ def test_uninstall_keeps_a_policy_root_policy_init_made_without_init(project: Pa
     assert {p.name: p.read_bytes() for p in root.iterdir()} == written
 
 
+@pytest.mark.parametrize("name", ["mine.cedar", "tools.toml", ".policy-init-pending.json"])
+def test_one_policy_file_init_did_not_write_keeps_the_root(project: Path, name: str) -> None:
+    """The loader's policy names, and the marker a stopped ``policy init`` leaves, are the owner's."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / name).write_bytes(b"[]\n")
+    assert plan_uninstall(project).policy_kept == root
+    run_uninstall(project)
+    assert (root / name).read_bytes() == b"[]\n"
+
+
+def test_files_the_loader_does_not_read_do_not_keep_init_scaffold(project: Path) -> None:
+    """A README or ``.DS_Store`` is not a policy file: the scaffold is undone as usual, and they stay."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / "README.md").write_bytes(b"notes\n")
+    (root / ".DS_Store").write_bytes(b"\0")
+    plan = plan_uninstall(project)
+    assert plan.policy_kept is None
+    assert plan.policy_kept_files == ()
+    assert _kept_lines(render_plan(plan)) == []
+    res = run_uninstall(project)
+    assert sorted(p.name for p in root.iterdir()) == [".DS_Store", "README.md"]
+    assert root in res.kept  # not empty, so the directory stays
+
+
+def _policy_root_error(exc: AgentgovernError, root: Path) -> None:
+    assert exc.reason == "policy_unavailable"
+    assert exc.code == ExitCode.FAIL_CLOSED
+    assert exc.message.startswith(f"The policy root {root} could not be read (PermissionError). ")
+    assert exc.message.endswith(
+        ". Nothing was changed. Check that the directory and its files can be read, then run agentgovern "
+        "uninstall again."
+    )
+
+
 @ROOT_SKIP
-def test_uninstall_names_a_policy_root_it_cannot_list(project: Path) -> None:
-    run_init(project)
+@pytest.mark.parametrize(
+    ("posture", "mode"),
+    [(None, 0o000), (None, 0o300), ("balanced", 0o000), ("balanced", 0o300), ("balanced", 0o600)],
+)
+def test_a_policy_root_that_cannot_be_read_is_an_x9_error(
+    project: Path, posture: str | None, mode: int
+) -> None:
+    """No read (it cannot be listed), or no search when init's files in it must be read: nothing changes."""
+    apply_init(init(project, posture=posture), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
     root = project / ".agentgovern" / "policy"
     _policy_init_files(root)
-    root.chmod(0o000)
+    before = snapshot(project)
+    prior = mode_of(root)
+    root.chmod(mode)
     try:
-        assert plan_uninstall(project).policy_kept == root
+        with pytest.raises(AgentgovernError) as exc:
+            plan_uninstall(project)
     finally:
-        root.chmod(0o700)
+        root.chmod(prior)
+    _policy_root_error(exc.value, root)
+    assert snapshot(project) == before
+
+
+@ROOT_SKIP
+def test_a_policy_root_that_can_be_listed_but_not_entered_is_kept_when_init_wrote_nothing_there(
+    project: Path,
+) -> None:
+    """Its names say whether it holds policy files, and uninstall touches nothing in it."""
+    run_init(project)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root)
+    prior = mode_of(root)
+    root.chmod(0o600)
+    try:
+        plan = plan_uninstall(project)
+        assert plan.policy_kept == root
+        run_uninstall(project)
+    finally:
+        root.chmod(prior)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+
+
+@ROOT_SKIP
+def test_a_scaffold_file_that_cannot_be_read_is_an_x9_error(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / "policy.toml").chmod(0o000)
+    try:
+        with pytest.raises(AgentgovernError) as exc:
+            plan_uninstall(project)
+    finally:
+        (root / "policy.toml").chmod(0o600)
+    _policy_root_error(exc.value, root)
+
+
+def _changed_error(exc: AgentgovernError, root: Path) -> None:
+    assert exc.reason == "init_conflict"
+    assert exc.code == ExitCode.USAGE
+    assert exc.message == (
+        f"The policy root {root} changed after the plan was made. Nothing was changed. "
+        "Run agentgovern uninstall again to see the current plan."
+    )
+
+
+def test_policy_files_added_after_the_plan_stop_uninstall(project: Path) -> None:
+    """The prompt can wait: a ``policy init`` meanwhile must not lose the ``policy.toml`` its rules need."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    plan = plan_uninstall(project)
+    assert plan.policy_kept is None
+    _policy_init_files(root)
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    _changed_error(exc.value, root)
+    assert snapshot(project) == before
+    run_uninstall(project)  # the new plan keeps them
+    names = sorted(p.name for p in root.iterdir())
+    assert names == ["policy.toml", "posture.cedar", "tools.cedar", "tools.toml"]
+
+
+def test_policy_files_removed_after_the_plan_stop_uninstall(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept == root
+    for name in written:
+        (root / name).unlink()
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    _changed_error(exc.value, root)
+    assert snapshot(project) == before
+
+
+def test_a_dry_run_does_not_check_the_policy_root_again(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    plan = plan_uninstall(project)
+    _policy_init_files(project / ".agentgovern" / "policy")
+    res = apply_uninstall(plan, is_tty=False, yes=False, dry_run=True, confirm=no_confirm)
+    assert res.dry_run
+    assert not res.applied
 
 
 def test_uninstall_names_no_policy_root_when_init_wrote_all_of_it(project: Path) -> None:

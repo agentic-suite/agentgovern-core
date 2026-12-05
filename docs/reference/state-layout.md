@@ -98,16 +98,20 @@ A later `init` never rewrites an entry that is already in the manifest, so the s
 `uninstall` first checks the manifest and every saved copy against its digest. If anything does not match, or a path points outside the project, it stops and changes nothing. Then it:
 
 1. restores each file that existed, byte for byte, with its prior mode; removes each file `init` created;
-2. removes the saved copies;
-3. removes `manifest.json`;
+2. removes `manifest.json`;
+3. removes the saved copies;
 4. removes the directories `init` created, deepest first, only if they are empty.
+
+`manifest.json` goes before the saved copies, so a run that stopped before it can be run again.
 
 End state: the project looks as it did before `init`, except that a directory which is not empty stays. For example, `logs/` stays if a log file was written. Kept directories are reported. A store directory that existed before `init` is never removed.
 
-The store's policy root (`policy/`) is kept when it holds files `init` did not write: what `agentgovern policy init` wrote, or your own rules. Those are your policy. `uninstall` keeps them, and it also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, as they are now (not removed, and no saved copy put back), because the rules in the root do not load without a `policy.toml`. Their saved copies are removed with the rest. The plan says so in one line that names each of init's files it keeps:
+The store's policy root (`policy/`) is kept when it holds policy files `init` did not write: what `agentgovern policy init` wrote, or your own rules. A policy file is a name the loader reads (`policy.toml`, `tools.toml`, a `.cedar` file) or the `.policy-init-pending.json` a stopped `policy init` leaves; a README or `.DS_Store` alone does not count. Those are your policy. `uninstall` keeps them, and it also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, as they are now (not removed, and no saved copy put back), because the rules in the root do not load without a `policy.toml`. Their saved copies are removed with the rest. The plan says so in one line that names each of init's files it keeps:
 
 ```
   keep .agentgovern/policy: it holds policy files agentgovern init did not write; init's policy.toml and posture.cedar stay with them so that policy still loads
 ```
 
-(The plan prints full paths.) A policy root that holds only init's files is undone like everything else.
+(The plan prints full paths.) A policy root that holds no such file is undone like everything else.
+
+The confirmation prompt can wait, so `uninstall` looks at the policy root again before it changes anything. If the keep decision would now differ from the plan (for example `policy init` ran meanwhile), it changes nothing and stops with `init_conflict` (exit 2): run it again to see the current plan. A policy root that cannot be read (no read or search permission, or a file of init's in it that cannot be read) stops the plan with `policy_unavailable` (exit 4), and nothing is changed.
