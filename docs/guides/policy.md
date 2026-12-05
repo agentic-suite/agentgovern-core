@@ -11,7 +11,7 @@ Every tool call becomes an Action with a canonical `domain.verb` (for example `f
 1. **Your policy**: the `.cedar` files in the policy root, or a shipped preset when there are none.
 2. **The human gate**: a rule set agentgovern ships. You cannot edit it.
 
-Every rule that matches is a candidate. The strongest wins: `deny` beats `ask`, and `ask` beats `allow`. On a tie, the rule with the higher criticality wins, then the lower rule id. When none of your rules decides a pair, the manifest `default` applies: `deny` or `ask`, never `allow`.
+Every rule that matches is a candidate. The strongest wins: `deny` beats `ask`, and `ask` beats `allow`. On a tie, the rule with the higher criticality wins, then a rule that matched over the manifest default, then the lower rule id. When none of your rules decides a pair, the manifest `default` applies: `deny` or `ask`, never `allow`.
 
 So a gate match turns your `allow` into `ask`, and your `forbid` turns the gate's `ask` into `deny`. You can make the gate stricter, never weaker.
 
@@ -25,9 +25,13 @@ The first match wins:
 
 1. `AGENTGOVERN_POLICY_PATH`, when set and not empty. It must be a directory with a `policy.toml`; otherwise every call is denied `policy_unavailable`. A typo never falls back to anything else.
 2. `<store>/policy/`. For a project, that is `.agentgovern/policy/`, in your repo.
-3. Neither has any policy file: the preset named by `[policy] posture` applies (default `balanced`). Its policy version is `agentgovern-<version>`.
+3. Nothing at `<store>/policy/`, or a folder there with no `policy.toml`, `tools.toml` or `.cedar` file: the preset named by `[policy] posture` applies (default `balanced`). Its policy version is `agentgovern-<version>`.
 
-A `<store>/policy/` that holds `.cedar` files but no `policy.toml` does not fall back to the preset: every call is denied `policy_unavailable`.
+Anything else there is your policy, so it never falls back to the preset and is never loaded in part. Every call is denied `policy_unavailable` when `<store>/policy/`:
+
+- holds `.cedar` files or a `tools.toml` but no `policy.toml`;
+- is there but cannot be used: a broken link, a file, no access;
+- holds a `policy.toml`, `tools.toml` or `.cedar` name that is not a plain file: a link, a folder, a pipe.
 
 `agentgovern check`, `posture diff` and `policy init` take `--policy PATH` to name a root directly.
 
@@ -41,7 +45,7 @@ A `<store>/policy/` that holds `.cedar` files but no `policy.toml` does not fall
   tools.cedar      one rule per declared tool, written by the same command; yours to edit
 ```
 
-Names that start with `.` are skipped. Any other entry is not read: `check` prints a note for it, or a finding with `--strict`. A sub-folder that holds policy files is always a finding, because only top-level files are loaded.
+Names that start with `.` are skipped. The policy files must be plain files, not links. Any other entry is not read: `check` prints a note for it, or a finding with `--strict`. A sub-folder that holds policy files is always a finding, because only top-level files are loaded.
 
 The files are read once per load, and the policy hash covers exactly the bytes that were parsed. Every decision carries the policy version and hash.
 
@@ -105,7 +109,7 @@ A policy that does not load denies every call with `policy_unavailable`: a typo 
 .agentgovern/policy: the policy does not load (1 error); every call is denied policy_unavailable
 ```
 
-The engine reads the files again at the next decision once you fix them: before each decision it compares the files' name, size, modification time and inode with the last load. `agentgovern reload` makes the running daemon read them now, whatever that check says; it prints the errors the same way, the events it wrote and the version in force. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload command: it reads a changed policy at its next decision.
+The engine reads the files again at the next decision once you fix them: before each decision it compares the files' name, size, modification time and inode with the last load. A file changed within 2 seconds of the load is also read again and its bytes compared, so a quick rewrite of the same size is not missed. `agentgovern reload` makes the running daemon read them now, whatever that check says; it prints the errors the same way, the events it wrote and the version in force. It reloads the policy files only. The `[policy]` and `[vocabulary]` config (posture, `on_error`, environment, disabled domains, risk overrides) is read when the daemon starts: when it has changed since, `reload` exits 4 and tells you to restart the daemon, and it prints the posture in force. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload command: it reads a changed policy at its next decision.
 
 The ledger shows each change: `policy-loaded` when a good load has a new hash, `policy-load-failed` once per distinct failure, and `policy-changed` with `reviewed: false` when the hash differs from the last good one, also across a restart. They are written before the decision that used the policy. See [events](../reference/events.md).
 
@@ -137,7 +141,7 @@ writes two files into the project's policy folder, `.agentgovern/policy/`, throu
 - `posture.cedar`: the preset, byte for byte, with a comment above each rule saying what it does;
 - `policy.toml`: version `"1"`, the posture, the schema, the preset's default (strict `deny`, balanced and permissive `ask`), `shadow = false` and an empty `[gate] waive`, each with a comment.
 
-Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it.
+Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. So does an `AGENTGOVERN_POLICY_PATH` that names another folder: the engine would read that folder and never these files, so nothing is written. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it.
 
 ## The human gate
 
@@ -147,13 +151,13 @@ The gate is a rule set that ships with agentgovern and runs on every call, after
 |---|---|---|---|
 | `gate.destructive_shell` | `shell.exec_destructive` | `irreversible_action` | critical |
 | `gate.prod_infra` | `cloud.create/update/deploy/delete/scale`, `db.schema_change/drop/truncate`, in `prod` or `unknown` | `human_gate_required` | high |
-| `gate.external_send` | `email.send`, every `notify` action, `tool.external_send` | `human_gate_required` | high |
+| `gate.external_send` | `email.send`, every `notify` action, `tool.external_send`, or a tool declared `external_send` | `human_gate_required` | high |
 | `gate.secrets_write` | `secrets.write/rotate/delete` | `human_gate_required` | high |
 | `gate.iam` | `iam.grant`, `iam.issue_token` | `human_gate_required` | high |
 | `gate.money` | `payment.charge/refund/transfer/payout/subscribe`, `tool.money`, or a tool declared `money` | `human_gate_required` | critical |
 | `gate.irreversible` | `tool.irreversible`, a tool declared `irreversible`, or any action whose risk is critical | `irreversible_action` | critical |
 | `gate.declared` | a tool declared with `human_gate = "required"` | `human_gate_required` | high |
-| `gate.self_protect` (forbid) | `fs.write/append/move/delete/chmod` into the store or the policy root | `policy_match` | critical |
+| `gate.self_protect` (forbid) | every `fs` action but `read`, `list` and `stat` (`fs.write/append/copy/move/delete/chmod`) on the store or the policy root, on a folder that holds them, or on a path that could be one of them (`path_scope == "store"`, see the [schema](../reference/cedar-schema.md#path_scope)) | `policy_match` | critical |
 
 Every gate rule but `gate.self_protect` asks; `gate.self_protect` denies. When two gate rules match, the tie-break picks one: a refund matches `gate.money` and `gate.irreversible` (refunds are critical), and the decision names `gate.irreversible`.
 
@@ -174,8 +178,8 @@ Loads the policy root exactly as the engine does, then prints one line per item,
 
 | Level | Examples | Counts for the exit |
 |---|---|---|
-| `error` | a parse, schema or annotation error; a manifest error; a `[gate] waive` entry; a golden decision that loosened | yes |
-| `finding` | a golden decision that tightened or is now made by another rule or with another reason code; a sub-folder with policy files; a `golden` path that does not exist; with `--strict`, any entry the loader ignores | yes |
+| `error` | a parse, schema or annotation error; a manifest error; a `[gate] waive` entry; a golden decision that loosened; a golden file that cannot be read, is not JSON or is not a valid golden file | yes |
+| `finding` | a golden decision that tightened or is now made by another rule or with another reason code; a sub-folder with policy files; a `golden` path that does not exist, or a golden folder with no `*.json` file directly in it; a sub-folder of the golden folder that holds `*.json` files (it is not replayed); with `--strict`, any entry the loader ignores | yes |
 | `note` | an entry the loader ignores (without `--strict`); `shadow = true`; no policy files, so the preset applies | no |
 
 Exit codes:
@@ -183,7 +187,7 @@ Exit codes:
 | Exit | When |
 |---|---|
 | 0 | clean; notes do not count |
-| 2 `USAGE` | the policy would not load for a reason in your files (`policy_invalid`), or a golden decision loosened |
+| 2 `USAGE` | the policy would not load for a reason in your files (`policy_invalid`, `policy_unavailable`), a golden decision loosened, or a golden file is in error |
 | 4 `FAIL_CLOSED` | the load failed for agentgovern's own reasons only (`engine_unavailable`: the Cedar binding, the schema or a shipped file) |
 | 14 `LINT_FINDINGS` | findings |
 
@@ -255,7 +259,7 @@ record_golden("tests/golden/support.json", policy=".agentgovern/policy")   # wri
 check_golden("tests/golden/support.json", policy=".agentgovern/policy")    # raises GoldenMismatch on any change
 ```
 
-`path` is a golden file, or a folder whose `*.json` files are all replayed. `policy` is a policy root or a loaded snapshot. `GoldenMismatch` is an `AssertionError`; its message has one line per changed case:
+`path` is a golden file, or a folder whose `*.json` files directly in it are replayed; sub-folders are not read, and a folder with no `*.json` file in it raises `GoldenError`. `policy` is a policy root or a loaded snapshot. `GoldenMismatch` is an `AssertionError`; its message has one line per changed case:
 
 ```
 golden flip: case "deploy to dev runs" (tests/golden/support.json): expected allow by mine.deploys, got ask by engine.default_ask (policy sha256:…)
