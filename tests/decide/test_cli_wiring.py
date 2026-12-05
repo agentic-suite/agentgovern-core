@@ -47,8 +47,9 @@ WIRING = {
 }
 
 
-#: Commands whose ticket has landed: their handler runs (check: tests/decide/test_policy_check.py).
-BUILT = frozenset({"check"})
+#: Commands whose ticket has landed: their handler runs (check: tests/decide/test_policy_check.py;
+#: policy init: tests/decide/test_generate.py).
+BUILT = frozenset({"check", "policy init"})
 NOT_BUILT = sorted(set(WIRING) - BUILT)
 
 
