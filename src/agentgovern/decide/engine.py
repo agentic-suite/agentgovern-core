@@ -12,12 +12,13 @@ process.
 4. combine (DE-2), then shape: fields, ``PolicyRef``, factors, explanation.
 
 :meth:`Engine.decide` is the total form (§8): an exception is ``engine_unavailable``, a decision past
-50 ms is ``evaluation_timeout``, and ``[policy] on_error`` chooses deny or ask. It never allows on error.
+50 ms of evaluation is ``evaluation_timeout``, and ``[policy] on_error`` chooses deny or ask. It never
+allows on error. Loading settings and policy and opening the collaborators is not evaluation, so it is
+kept out of that budget (Q17).
 
 The collaborators are seams, each with one owner: the policy source (``decide/policy/load.py``, 3.6),
 the request builder (``decide/context.py``, 3.8) and the session reader (``decide/session.py``, 3.8).
-Tests inject them. Until the loader lands, a store has no policy, so every call is denied
-``policy_unavailable`` (DE-11).
+Tests inject them. A store with no policy files decides with its ``[policy] posture`` preset (DE-11).
 """
 
 from __future__ import annotations
