@@ -2,7 +2,8 @@
 
 Every public number comes from a results file (PRD 18 C1), and every results file says what it does
 not prove (C2): ``does_not_prove`` is required and holds at least one non-blank line. The decide
-benchmark (3.19) is the first producer; this module only defines the shape.
+benchmark (3.19, ``scripts/bench_decide.py``) is the first producer. This module defines the shape and
+its one text form, :func:`to_text`.
 
 Numbers are ``Decimal`` and are written as decimal strings, never as floats (the canonical encoder
 refuses floats, design/base.md §4.1). Times are strings the producer formats from its clock, so a run
@@ -17,6 +18,7 @@ from typing import Annotated, Literal
 from pydantic import Field, PlainSerializer, StringConstraints, WithJsonSchema
 
 from agentgovern._model import Model
+from agentgovern.canonical import sorted_json
 
 SCHEMA: Literal["agentgovern.results.v1"] = "agentgovern.results.v1"
 
@@ -81,3 +83,11 @@ class Results(Model):
     baselines: list[Baseline] = Field(default_factory=list)
     cost: Cost | None = None
     does_not_prove: list[Line] = Field(min_length=1)
+
+
+def to_text(results: Results) -> str:
+    """The file text of ``results``: sorted keys, two-space indent, decimal strings, a final newline.
+
+    Every producer writes this form, so the same results give the same bytes.
+    """
+    return sorted_json(results.model_dump(mode="json"), indent=2) + "\n"
