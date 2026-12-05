@@ -788,6 +788,86 @@ def test_a_spooled_guard_frame_records_the_deny_the_hook_gave(r: Rig) -> None:
     assert r.decider.calls == 0  # type: ignore[attr-defined]
 
 
+_LATE = {"stdout": "x", "exit": 0, "deny_reason": "engine_unavailable"}
+
+
+def test_a_late_allow_then_the_hooks_static_deny_are_both_on_record(r: Rig) -> None:
+    """M3-CR-REF-6: the daemon recorded an allow, but the reply reached the hook after its deadline, so
+    the hook denied and spooled the frame. The ledger must say the call was denied, once."""
+    assert pre(r, tool_raw()).ok  # the allow is recorded; its reply arrives too late
+    spooled = {**payload(tool_raw()), "spooled": True, "hook_answer": _LATE}
+    r.pipeline.handle("pre", spooled, recovered=True)
+    r.pipeline.handle("pre", spooled, recovered=True)  # the drain replays it again
+    allowed = only(r, "decision.evaluated.v1")
+    denied = only(r, "denied.v1")
+    assert denied["seq"] > allowed["seq"]
+    body = denied["payload"]
+    assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "engine_unavailable")
+    assert (body["intake"]["span_id"], body["intake"]["step_type"]) == ("tu-1", "pre.hook")
+    assert r.decider.calls == 1  # type: ignore[attr-defined]
+
+
+def test_a_static_deny_after_a_recorded_deny_adds_nothing(tmp_path: Path) -> None:
+    with rig(tmp_path / "s", decider=FixedDecider(Outcome.DENY)) as r:
+        pre(r, tool_raw())
+        spooled = {**payload(tool_raw()), "spooled": True, "hook_answer": _LATE}
+        r.pipeline.handle("pre", spooled, recovered=True)
+        assert only(r, "denied.v1")["payload"]["intake"]["step_type"] == "pre"
+
+
+def _lib_action() -> Action:
+    ctx = new_run_context(agent_id="a:1", harness="raw", project="/p", session_id="s1")
+    return Action.build(
+        id="call-1",
+        principal=Principal(agent_id="a:1"),
+        action=ActionName(domain="fs", verb="read"),
+        resource=Resource(tool="t", target="t"),
+        arguments={},
+        ctx=ctx,
+        producer=Producer(kind=ProducerKind.SDK, name="n", version="1"),
+    )
+
+
+def _lib_frame(op: str, action: Action, **body: Any) -> dict[str, Any]:
+    ctx, doc = action.ctx.model_dump(mode="json"), action.model_dump(mode="json")
+    return {"library": {"op": op, "observed_at": 1_764_000_000_001, "ctx": ctx, "action": doc, **body}}
+
+
+def _lib_outcomes(r: Rig) -> list[tuple[str, str]]:
+    found = [x for x in r.records() if "decision" in x["payload"]]
+    return [(x["type"].removeprefix("agentgovern."), x["payload"]["decision"]["outcome"]) for x in found]
+
+
+def test_every_library_evaluation_of_one_action_is_recorded(tmp_path: Path) -> None:
+    """M3-CR-REF-7: a loop that retries the same Action (a retryable refusal says to) gets a new decision
+    each time, and each one is on record, the allow that lets the tool run included."""
+    decider = FixedDecider(None)  # the engine fails: engine_unavailable, retryable
+    with rig(tmp_path / "s", decider=decider) as r:
+        action = _lib_action()
+        assert r.pipeline.handle("pre", _lib_frame("evaluate", action)).ok
+        decider.outcome = Outcome.ALLOW
+        assert r.pipeline.handle("pre", _lib_frame("evaluate", action)).ok
+        assert r.pipeline.handle("pre", _lib_frame("evaluate", action)).ok
+        assert _lib_outcomes(r) == [
+            ("denied.v1", "deny"),
+            ("decision.evaluated.v1", "allow"),
+            ("decision.evaluated.v1", "allow"),
+        ]
+
+
+def test_a_library_decision_sent_again_is_one_record_and_a_new_one_is_another(r: Rig) -> None:
+    """M3-CR-REF-7: a LangGraph node run again sends the decision again (one record); a decision that
+    differs from the recorded one for the same action and stage is appended."""
+    action = _lib_action()
+    for outcome in (Outcome.DENY, Outcome.DENY, Outcome.ALLOW, Outcome.ALLOW, Outcome.DENY):
+        made = Decision(
+            outcome=outcome, reason_code="policy_match", criticality=Criticality.LOW, explanation="x"
+        )
+        frame = _lib_frame("decision", action, decision=made.model_dump(mode="json"), stage="pre")
+        assert r.pipeline.handle("pre", frame).ok
+    assert _lib_outcomes(r) == [("denied.v1", "deny"), ("decision.evaluated.v1", "allow")]
+
+
 def test_an_abandoned_sampled_session_still_gets_its_sampling_summary(tmp_path: Path) -> None:
     with rig(tmp_path / "s", config=_sampled_config()) as r:
         pre(r, tool_raw(1), mode="record")

@@ -42,7 +42,7 @@ from agentgovern.action import Action, keyed_args_digest
 from agentgovern.canonical import decimalize, sorted_json
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Capture
-from agentgovern.context import RunContext
+from agentgovern.context import RunContext, new_ulid
 from agentgovern.decide.engine import Decider, PolicySource
 from agentgovern.decide.refusal import refusal_code
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, PolicyRef, RecordPhase
@@ -112,6 +112,8 @@ FALLBACK_TYPES: tuple[str, ...] = tuple(
     )
 )
 
+#: The dedup step of the hook's static deny when the daemon already recorded an allow for the call.
+_HOOK_STEP = "pre.hook"
 _PRE_SURFACE = "PreToolUse"
 _DENIED_SURFACE = "PermissionDenied"
 _USAGE_SURFACES = frozenset({"Stop", "SubagentStop", "SessionEnd"})
@@ -442,7 +444,12 @@ class Pipeline:
         return EnforcedBy.NONE
 
     def _hook_denied(self, f: _Frame, call: ToolCall, c: _Ctx, given: Mapping[str, Any]) -> Reply:
-        """A spooled guard frame the hook already denied: record what happened, do not decide again."""
+        """A spooled guard frame the hook already denied: record what happened, do not decide again.
+
+        The daemon may have decided the live frame and recorded an allow whose reply reached the hook after
+        its deadline. The call did not run, so the hook's deny is then appended under its own step,
+        ``pre.hook``; a replay of it is still written once. After a recorded deny nothing is added.
+        """
         action = call.action.model_copy(update={"ctx": c.ctx})
         code = given.get("deny_reason")
         decision = deny_decision(
@@ -459,7 +466,12 @@ class Pipeline:
             ),
             "hook_answer": {"exit": given.get("exit"), "deny_reason": decision.reason_code},
         }
-        out = self._record(f, c, body, _Rec(T_DENIED, "pre", call.span_id))
+        step = "pre"
+        if call.span_id:
+            live = self._intake.lookup(session_id=c.ctx.session_id, span_id=call.span_id, step_type=step)
+            if live is not None and self._stored_type(live.seq) != T_DENIED:
+                step = _HOOK_STEP
+        out = self._record(f, c, body, _Rec(T_DENIED, step, call.span_id))
         return out if isinstance(out, Reply) else Reply(True, {"ack": True, "seq": out})
 
     def _pre(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
@@ -771,7 +783,7 @@ class Pipeline:
         decision = self._decide(action, c.ctx).model_copy(
             update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.NONE}
         )
-        return self._lib_decision_record(action, decision, c, at=at, stage="pre", request_id=None)
+        return self._lib_decision_record(action, decision, c, at=at, stage="pre", request_id=None, fresh=True)
 
     def _lib_decision(self, body: Mapping[str, Any], at: int) -> Reply:
         """Record a decision someone else made (the LangGraph guard decides, then records here)."""
@@ -784,10 +796,20 @@ class Pipeline:
         if request_id is not None and not isinstance(request_id, str):
             raise _FrameError("request_id must be text")
         self._catch_up(decision.policy)
-        return self._lib_decision_record(action, decision, c, at=at, stage=stage, request_id=request_id)
+        return self._lib_decision_record(
+            action, decision, c, at=at, stage=stage, request_id=request_id, fresh=False
+        )
 
     def _lib_decision_record(  # noqa: PLR0913 - one keyword per record field
-        self, action: Action, decision: Decision, c: _Ctx, *, at: int, stage: str, request_id: str | None
+        self,
+        action: Action,
+        decision: Decision,
+        c: _Ctx,
+        *,
+        at: int,
+        stage: str,
+        request_id: str | None,
+        fresh: bool,
     ) -> Reply:
         failed = self._policy_events()
         if failed is not None:
@@ -795,17 +817,44 @@ class Pipeline:
         doc = self._decision_body(action, decision)
         if request_id is not None:
             doc["request_id"] = request_id
+        step = f"decision.{stage}"
+        span = self._decision_span(c, action.id, step, decision, at=at, fresh=fresh)
+        if isinstance(span, int):  # this decision is already on record
+            return Reply(True, {"decision": decision.model_dump(mode="json"), "seq": span})
         shown = decision.outcome in (Outcome.ALLOW, Outcome.ASK, Outcome.REDACT)
         rec = _Rec(
             T_DECISION if shown else T_DENIED,
-            f"decision.{stage}",
-            action.id,
+            step,
+            span,
             Candidate("decision.evaluated", outcome=decision.outcome.value),
         )
         out = self._record_at(at, False, c, doc, rec)
         if isinstance(out, Reply):
             return out
         return Reply(True, {"decision": decision.model_dump(mode="json"), "seq": out})
+
+    def _decision_span(  # noqa: PLR0913 - the key parts and how to treat a taken key
+        self, c: _Ctx, action_id: str, step: str, decision: Decision, *, at: int, fresh: bool
+    ) -> str | int:
+        """The span to record a library decision under, or the seq of the record that already holds it.
+
+        The first decision for an action is keyed by its id. A later one must not be lost to that key:
+        a loop retries the same Action when a refusal says ``retryable``, and the allow it then gets
+        lets the tool run. ``fresh`` (``evaluate``) is a new decision every time, so it gets a span of its
+        own. A decision made elsewhere and sent again (a LangGraph node run again) is written once: the
+        same outcome and reason code as the record already there is that record; a different one is
+        keyed by its own digest, so it is written once too.
+        """
+        found = self._intake.lookup(session_id=c.ctx.session_id, span_id=action_id, step_type=step)
+        if found is None:
+            return action_id
+        if fresh:
+            return f"{action_id}~{new_ulid(at)}"
+        said = (decision.outcome.value, decision.reason_code)
+        if self._stored_said(found.seq) == said:
+            return found.seq
+        digest = keyed_digest(self._key, ["library.decision", step, action_id, *said])
+        return f"{action_id}~{digest.removeprefix('hmac-sha256:')[:20]}"
 
     def _lib_record(self, body: Mapping[str, Any], at: int) -> Reply:
         """Record one library event (run, step, tool marker or result) under the caller's context."""
@@ -830,6 +879,21 @@ class Pipeline:
         if found is not None and body.get("field") == "args_digest":
             reply["args_digest"] = self._stored_text(found.seq, "args_digest")
         return Reply(True, reply)
+
+    def _stored_type(self, seq: int) -> str | None:
+        """The event type of a stored record, or ``None`` if it cannot be read."""
+        for line in self._ledger.sink.read(seq, seq):
+            value = json.loads(line).get("type")
+            return value if isinstance(value, str) else None
+        return None
+
+    def _stored_said(self, seq: int) -> tuple[object, object] | None:
+        """The outcome and reason code of a stored decision record, or ``None`` if it has none."""
+        for line in self._ledger.sink.read(seq, seq):
+            payload = json.loads(line).get("payload")
+            said = payload.get("decision") if isinstance(payload, Mapping) else None
+            return (said.get("outcome"), said.get("reason_code")) if isinstance(said, Mapping) else None
+        return None
 
     def _stored_text(self, seq: int, name: str) -> str | None:
         """One text field of a stored record's payload; ``None`` if it is absent or was removed."""

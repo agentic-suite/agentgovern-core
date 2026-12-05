@@ -39,6 +39,17 @@ _LITERAL_ESCAPE = {**_HIDE, **_HIDE_LITERAL}
 _PLACEHOLDER = "$__subst__"
 _DYNAMIC = frozenset("$`*?[")
 _NO_TARGET = re.compile(r"^(\d+|-|/dev/(null|stdout|stderr|tty))$")
+#: An unquoted, unescaped character after which the next one begins a word, so a ``#`` there starts a
+#: comment. ``<`` and ``>`` are left out: bash, dash and zsh read ``>#x`` as a comment and then stop on the
+#: missing file name, but ksh writes to ``#x`` and runs what follows, so the ksh reading is kept.
+_WORD_BREAK = frozenset(" \t\n;&|()")
+#: Text in a comment that a shell not reading it as a comment would act on (quotes, nesting, escapes).
+_ACTIVE_IN_COMMENT = frozenset("'\"`$\\(){}<")
+#: An IO number (``2`` of ``2>x``, ``{fd}`` of ``{fd}>x``): a whole word joined to a redirect. It names the
+#: descriptor, so it is neither the command word nor an argument. A private-use mark keeps it a word of
+#: its own through tokenizing, and the segment splitter drops it.
+_IO_NUMBER = re.compile(r"(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")
+_IO_MARK = ""
 _MAX_SEGMENTS = 256
 _MAX_SUBST_DEPTH = 3
 _MAX_SHELL_DEPTH = 1
@@ -169,9 +180,12 @@ class _State:
 
 # ---- pass 1: substitutions and quoting ---------------------------------------------------------
 
-# `<<TAG`, `<<'TAG'`, `<<"TAG"`, `<<\TAG` and the `<<-` forms. A tag starts with a letter or `_`, so the
-# shift in `$((1 << 2))` is not read as a heredoc. `<<<` (a here-string) is not one.
-_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([A-Za-z_][A-Za-z0-9_.-]*))")
+# `<<WORD` and `<<-WORD`; `<<<` (a here-string) is not one. Inside `$(( ))` a `<<` is a shift and is not
+# looked at; inside `(( ))` and `$[ ]` shells disagree, so `_flatten` refuses it.
+_HEREDOC_OP = re.compile(r"<<(-?)[ \t]*")
+#: Unquoted characters that end a shell word.
+_WORD_END = frozenset(" \t\n;&|()<>")
+_BAD_DELIMITER = "a heredoc delimiter this parser does not read"
 
 
 @dataclass(frozen=True)
@@ -184,36 +198,66 @@ class _Heredoc:
 
 
 def _heredoc_at(text: str, i: int) -> tuple[_Heredoc, int] | None:
-    """The heredoc operator at ``i`` and the index after its tag, or ``None``."""
+    """The heredoc operator at ``i`` and the index after its delimiter word, or ``None``."""
     if text.startswith("<<<", i) or (i > 0 and text[i - 1] == "<"):
         return None
-    m = _HEREDOC.match(text, i)
+    m = _HEREDOC_OP.match(text, i)
     if m is None:
         return None
-    single, double, backslash, bare = m.group(2), m.group(3), m.group(4), m.group(5)
-    tag = next(t for t in (single, double, bare) if t is not None)
-    return _Heredoc(
-        tag, single is not None or double is not None or bool(backslash), bool(m.group(1))
-    ), m.end()
+    word = _delimiter(text, m.end())
+    if word is None:
+        return None  # no word: the shell stops on a syntax error; the redirect check refuses it
+    tag, quoted, end = word
+    return _Heredoc(tag, quoted, bool(m.group(1))), end
+
+
+def _delimiter(text: str, j: int) -> tuple[str, bool, int] | None:
+    """The delimiter word at ``j`` read as the shell reads it: ``(tag, quoted, end)``, or ``None`` if empty.
+
+    The word runs to an unquoted blank, newline or operator; a CR is part of it. Quotes and backslashes
+    are removed and make the body literal, so ``E"OF"`` and ``E\\OF`` are ``EOF``. No shell expands the
+    word, but a ``$``, a backtick, a ``#`` first, a backslash-newline or an escape inside double quotes
+    is refused rather than guessed at.
+    """
+    start, tag, quoted = j, [], False
+    if text.startswith("#", j):
+        raise _Refuse(_BAD_DELIMITER)
+    while j < len(text) and text[j] not in _WORD_END:
+        c = text[j]
+        if c in "$`" or text.startswith("\\\n", j):
+            raise _Refuse(_BAD_DELIMITER)
+        if c == "\\":
+            tag.append(text[j + 1 : j + 2])
+            quoted, j = True, j + 2
+        elif c in "'\"":
+            close = text.find(c, j + 1)
+            body = text[j + 1 : close]
+            if close < 0 or (c == '"' and any(x in body for x in "\\$`")):
+                raise _Refuse(_BAD_DELIMITER)
+            tag.append(body)
+            quoted, j = True, close + 1
+        else:
+            tag.append(c)
+            j += 1
+    return None if j == start else ("".join(tag), quoted, j)
 
 
 def _heredoc_body(text: str, start: int, hd: _Heredoc) -> tuple[str, int]:
-    """The body that begins at ``start`` and the index of the line break after its terminator line."""
+    """The body that begins at ``start`` and the index of the newline after its terminator line.
+
+    A line ends at a newline only, and must equal the delimiter exactly (after ``<<-`` strips leading
+    tabs), as the shell compares it: with CRLF lines the delimiter word and its terminator both end in CR.
+    """
     i = start
     while True:
         nl = text.find("\n", i)
         end = len(text) if nl < 0 else nl
-        line = text[i:end].removesuffix("\r")
+        line = text[i:end]
         if (line.lstrip("\t") if hd.strip else line) == hd.tag:
             return text[start:i], end
         if nl < 0:
             raise _Refuse("unterminated heredoc")
         i = nl + 1
-
-
-def _skip_line_break(text: str, i: int) -> int:
-    """Index after the line break at ``i`` (``\\r\\n`` is one)."""
-    return i + 2 if text.startswith("\r\n", i) else i + 1
 
 
 def _line_feeds_shell(line: str) -> bool:
@@ -226,37 +270,85 @@ def _line_feeds_shell(line: str) -> bool:
     return any(skeleton(posixpath.basename(w.translate(_SHOW))) in shells for w in words)
 
 
-def _close_paren(text: str, start: int) -> int:
-    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes, escapes and heredoc bodies."""
-    depth, i, quote = 0, start, ""
+def _close_paren(text: str, start: int, *, arith: bool = False) -> int:  # noqa: PLR0912, PLR0915
+    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes, escapes, heredoc bodies,
+    comments and ``${ }``. Inside ``(( ))`` (or all of it, with ``arith``) a ``<<`` is a shift.
+
+    Shells differ inside ``$( )``: bash 3.2 reads only some comments there, and zsh and dash keep a ``)``
+    inside ``${ }`` while bash 3.2 and ksh end the substitution at it. So a comment whose text could move
+    the end (a quote, a parenthesis, ``$``, a backslash), and a parenthesis inside ``${ }``, are refused,
+    not guessed.
+    """
+    depth, i, quote, brace = 0, start, "", 0
+    arith_at = 0 if arith else -1  # the depth an `((` opened at, while inside it
+    word_start = False
     pending: list[_Heredoc] = []
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
+            word_start = word_start and text.startswith("\n", i + 1)  # a line continuation keeps it
             i += 2
             continue
         if quote:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
-        elif c == "<" and (hd := _heredoc_at(text, i)) is not None:
+        elif text.startswith("$'", i):
+            _ansi_c(text, i)
+        elif text.startswith("${", i):
+            brace += 1
+            i += 2
+            word_start = False
+            continue
+        elif brace:  # inside ${ }: no heredoc, no comment, and the parentheses are part of the word
+            if c in "()" or (c == "#" and word_start and _comment_could_act(text, i)):
+                raise _Refuse("${ } inside $( ) that shells read differently")
+            brace -= c == "}"
+        elif c == "<" and arith_at < 0 and (hd := _heredoc_at(text, i)) is not None:
             pending.append(hd[0])
             i = hd[1]
             continue
-        elif c in "\r\n" and pending:
-            i = _skip_line_break(text, i)
+        elif c == "\n" and pending:
+            i += 1
             for h in pending:
                 i = _heredoc_body(text, i, h)[1]
             pending.clear()
+            word_start = True
+            continue
+        elif c == "#" and word_start:
+            if _comment_could_act(text, i):
+                raise _Refuse("a comment inside $( ) that shells read differently")
+            i = _comment_end(text, i)
             continue
         elif c == "(":
+            if arith_at < 0 and text.startswith("((", i):
+                arith_at = depth
             depth += 1
         elif c == ")":
             depth -= 1
             if depth == 0:
                 return i
+            arith_at = -1 if depth <= arith_at else arith_at
+        word_start = not quote and c in _WORD_BREAK
         i += 1
     raise _Refuse("unterminated command substitution")
+
+
+def _ansi_c(text: str, start: int) -> None:
+    """Check the unquoted ``$'...'`` at ``start``; with no backslash in it, it reads as ``'...'``.
+
+    bash, zsh and ksh read a backslash inside ``$'...'`` as an escape, so ``\\'`` does not end it; a shell
+    without ``$'...'`` (dash before 0.5.12) ends it there. Where it ends, and what it holds, then depend on
+    the shell, so it is refused. With no backslash every shell ends it at the next ``'``.
+    """
+    end = text.find("'", start + 2)
+    if "\\" in text[start + 2 : len(text) if end < 0 else end]:
+        raise _Refuse("$'...' with a backslash, which shells read differently")
+
+
+def _comment_could_act(text: str, start: int) -> bool:
+    """The comment at ``start`` holds text a shell that does not read it as a comment would act on."""
+    return any(ch in _ACTIVE_IN_COMMENT for ch in text[start : _comment_end(text, start)])
 
 
 def _backtick_end(text: str, start: int) -> int:
@@ -272,16 +364,19 @@ def _backtick_end(text: str, start: int) -> int:
 
 
 def _comment_end(text: str, start: int) -> int:
-    """Index of the line break that ends the comment starting at ``start`` (or the end of the text)."""
-    ends = [j for j in (text.find("\n", start), text.find("\r", start)) if j >= 0]
-    return min(ends) if ends else len(text)
+    """Index of the newline that ends the comment starting at ``start`` (or the end of the text).
+
+    A CR does not end it: to the shell a CR is a word character, and the comment runs to the newline.
+    """
+    end = text.find("\n", start)
+    return len(text) if end < 0 else end
 
 
 def _substitution(text: str, i: int, st: _State, subst: int, shell: int) -> int | None:
     """If ``$( )``, ``$(( ))`` or a backtick pair starts at ``i``: parse it, return the index after it."""
     if text.startswith("$(", i):
         end = _close_paren(text, i + 1)
-        if text.startswith("$((", i) and _close_paren(text, i + 2) == end - 1:
+        if text.startswith("$((", i) and _close_paren(text, i + 2, arith=True) == end - 1:
             body = text[i + 3 : end - 1]
             if "$(" in body or "`" in body:
                 raise _Refuse("command substitution inside arithmetic")
@@ -298,13 +393,13 @@ def _substitution(text: str, i: int, st: _State, subst: int, shell: int) -> int 
 def _heredoc_bodies(  # noqa: PLR0913, PLR0917
     text: str, i: int, pending: list[_Heredoc], line: str, st: _State, subst: int, shell: int
 ) -> int:
-    """Skip the bodies of the heredocs opened on ``line`` (the break is at ``i``); return the index after.
+    """Skip the bodies of the heredocs opened on ``line`` (its newline is at ``i``); return the index after.
 
     A body is data for a reader such as ``cat``. A body fed to a shell is commands, so it is parsed. An
     unquoted body still runs ``$( )`` and backticks, so those are parsed either way.
     """
     feeds_shell = _line_feeds_shell(line)
-    i = _skip_line_break(text, i)
+    i += 1
     for hd in pending:
         body, i = _heredoc_body(text, i, hd)
         if feeds_shell:
@@ -322,18 +417,32 @@ def _heredoc_bodies(  # noqa: PLR0913, PLR0917
     return i
 
 
-def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
-    """Replace substitutions with a placeholder (parsing their bodies) and hide quoted operators."""
+def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR0912, PLR0915 - per construct
+    """Replace substitutions with a placeholder (parsing their bodies) and hide quoted operators.
+
+    Words are read the way the shell reads them. A backslash-newline is removed, so the words on both
+    sides join. A ``#`` starts a comment only where a word starts: at the start, or after an unquoted,
+    unescaped blank, newline or operator (an escaped blank, a CR or a closing quote does not end a word).
+    Inside ``${ }`` there is no comment and no heredoc. A heredoc body starts after the newline, not a CR.
+    Inside ``(( ))`` and ``$[ ]`` bash, zsh and ksh read ``<<`` as a shift and dash as a heredoc, so it is
+    refused.
+    """
     out: list[str] = []
     i, quote = 0, ""
     pending: list[_Heredoc] = []
     line_start = 0
+    word_start, brace = True, 0
+    paren, arith_at, bracket = 0, -1, 0  # `(` depth, the depth an `((` opened at, `$[ ]` depth
     while i < len(text):
         c = text[i]
+        starts = False  # does the next character begin a word?
         if quote == "'":
             out.append(_LITERAL_ESCAPE.get(c, c))
             quote = "" if c == "'" else quote
             i += 1
+        elif c == "\\" and text.startswith("\n", i + 1):
+            i += 2  # a line continuation: the shell removes it, and the word goes on
+            continue
         elif c == "\\":
             pair = text[i : i + 2]
             out.append(pair[0] + "".join(_LITERAL_ESCAPE.get(x, x) for x in pair[1:]))
@@ -341,27 +450,60 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
         elif c in "$`" and (end := _substitution(text, i, st, subst, shell)) is not None:
             out.append(_PLACEHOLDER)
             i = end
-        elif c == "<" and not quote and (hd := _heredoc_at(text, i)) is not None:
+        elif not quote and text.startswith("$'", i):
+            _ansi_c(text, i)
+            out.append(c)  # the `'` that follows opens a single-quoted string
+            i += 1
+        elif not quote and text.startswith("${", i):
+            out.append("${")
+            brace += 1
+            i += 2
+        elif not quote and brace and c == "}":
+            out.append(c)
+            brace -= 1
+            i += 1
+        elif not quote and text.startswith("$[", i):
+            out.append("$[")
+            bracket += 1
+            i += 2
+        elif not quote and not brace and word_start and (io := _IO_NUMBER.match(text, i)) is not None:
+            out.append(_IO_MARK + io.group())  # `2` of `2>x`: part of the redirect, dropped in _split
+            i = io.end()
+        elif c == "<" and not quote and not brace and (hd := _heredoc_at(text, i)) is not None:
+            if arith_at >= 0 or bracket:
+                raise _Refuse("<< inside (( )) or $[ ], which shells read differently")
             pending.append(hd[0])
             out.append(" << _ ")  # a redirect from a file named `_`; the body is read below
             i = hd[1]
-        elif c in "\r\n" and not quote and pending:
+        elif c == "\n" and not quote and pending:
             line = "".join(out[line_start:])
             out.append(" ; ")
             i = _heredoc_bodies(text, i, pending, line, st, subst, shell)
             line_start = len(out)
+            starts = True
         else:
             if c in "'\"" and (not quote or c == quote):
                 quote = "" if quote else c
                 out.append(c)
             elif c in "\r\n" and not quote:
                 out.append(" ; ")
-            elif c == "#" and not quote and (i == 0 or text[i - 1] in " \t\r\n;&|("):
+            elif c == "#" and not quote and not brace and word_start:
                 i = _comment_end(text, i)
                 continue
             else:
                 out.append(_HIDE.get(c, c) if quote else c)
+            if not quote and not brace and c in "()[]":
+                if c == "(":
+                    arith_at = paren if arith_at < 0 and text.startswith("((", i) else arith_at
+                    paren += 1
+                elif c == ")":
+                    paren -= 1
+                    arith_at = -1 if paren <= arith_at else arith_at
+                elif bracket:
+                    bracket += 1 if c == "[" else -1
+            starts = not quote and not brace and c in _WORD_BREAK
             i += 1
+        word_start = starts
     return "".join(out)
 
 
@@ -413,6 +555,8 @@ def _split(tokens: Sequence[str]) -> Iterator[tuple[list[str], list[str]]]:
     redirects: list[str] = []
     it = iter(tokens)
     for tok in it:
+        if tok.startswith(_IO_MARK):
+            continue  # the descriptor of the redirect that follows
         if not _is_operator(tok):
             words.append(tok.translate(_SHOW))
         elif ("<" in tok or ">" in tok) and "(" not in tok:  # `<(cmd)` starts a segment, like `(`
@@ -660,11 +804,30 @@ def _classify(words: list[str], redirects: list[str], st: _State, subst: int, sh
     st.add(chosen, word)
 
 
+#: bash and zsh read ``&>`` and ``&>>`` as one redirect of both outputs. dash and ksh (and so ``sh`` where it
+#: is dash) read ``&``, which runs the command in the background, then a redirect of the next command.
+_POSIX_READING = {"&>": ("&", ">"), "&>>": ("&", ">>")}
+
+
 def _run(command: str, st: _State, subst: int, shell: int) -> None:
+    """Classify ``command`` into ``st``. With ``&>`` in it, both readings are classified and the pairs the
+    POSIX one adds are kept too, so the command after ``&>`` is never taken for a file name only."""
     if subst > _MAX_SUBST_DEPTH:
         raise _Refuse("substitutions nested too deeply")
-    flat = _flatten(command, st, subst, shell)
-    for words, redirects in _split(_tokens(flat)):
+    tokens = _tokens(_flatten(command, st, subst, shell))
+    _segments(tokens, st, subst, shell)
+    if any(t in _POSIX_READING for t in tokens):
+        posix = _State()
+        _segments([p for t in tokens for p in _POSIX_READING.get(t, (t,))], posix, subst, shell)
+        seen = {p for p, _ in st.segments}
+        for pair, word in posix.segments:
+            if pair not in seen:
+                seen.add(pair)
+                st.add(pair, word)
+
+
+def _segments(tokens: Sequence[str], st: _State, subst: int, shell: int) -> None:
+    for words, redirects in _split(tokens):
         if words or redirects:
             _classify(words, redirects, st, subst, shell)
 

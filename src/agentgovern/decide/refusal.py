@@ -222,3 +222,7 @@ class Refused(Exception):  # noqa: N818 - the public name of the custom-loop API
         self.decision = decision
         self.refusal = refusal_for(decision)
         super().__init__(render_text(self.refusal))
+
+    def __reduce__(self) -> tuple[type[Refused], tuple[Decision]]:
+        """Rebuild from the Decision, not the text: copies and pickles (a worker process) keep working."""
+        return (type(self), (self.decision,))
