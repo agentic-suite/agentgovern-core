@@ -31,6 +31,11 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="canary_touched"></a>`canary_touched` | 3 `DENIED` | The action touched a canary |
 | <a id="fleet_budget_exhausted"></a>`fleet_budget_exhausted` | 3 `DENIED` | The fleet-wide budget is used up |
 | <a id="safe_variant_applied"></a>`safe_variant_applied` | by outcome | A safer variant of the action was applied |
+| <a id="default_ask"></a>`default_ask` | by outcome | No rule decided the action, so the posture default asks a human |
+| <a id="policy_evaluation_error"></a>`policy_evaluation_error` | 4 `FAIL_CLOSED` | A policy rule failed to evaluate, so the call is denied |
+| <a id="policy_invalid"></a>`policy_invalid` | 2 `USAGE` | The policy files could not be parsed, validated or loaded |
+| <a id="policy_findings"></a>`policy_findings` | 14 `LINT_FINDINGS` | check found problems that do not stop the policy loading |
+| <a id="tools_unresolved"></a>`tools_unresolved` | 2 `USAGE` | policy init --from-tools could not import or read the tool list |
 
 ## Approve
 

@@ -76,6 +76,7 @@ Types: `int >= 1` is a positive integer; `int >= 0` is a non-negative integer.
 |---|---|---|
 | `posture` | `strict`, `balanced`, `permissive` | `balanced` |
 | `on_error` | `deny`, `ask` (`allow` is never valid) | `deny` |
+| `environment` | `dev`, `test`, `staging`, `prod`, `unknown`; shipped rules treat `unknown` like `prod` | `unknown` |
 | `signing.required_signers` | int >= 1 | `2` |
 
 ### `[approval]`

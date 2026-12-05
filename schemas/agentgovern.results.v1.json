@@ -1,0 +1,220 @@
+{
+  "$defs": {
+    "Baseline": {
+      "additionalProperties": true,
+      "description": "A named comparison point and its metrics.",
+      "properties": {
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/Metric"
+          },
+          "title": "Metrics",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Baseline",
+      "type": "object"
+    },
+    "Cost": {
+      "additionalProperties": true,
+      "description": "What the run cost: model tokens and money (a decimal amount).",
+      "properties": {
+        "money": {
+          "default": "0",
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+          "title": "Money",
+          "type": "string"
+        },
+        "tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "Cost",
+      "type": "object"
+    },
+    "Metric": {
+      "additionalProperties": true,
+      "description": "One measured number with its unit, sample size and, when computed, its confidence interval.",
+      "properties": {
+        "ci_high": {
+          "anyOf": [
+            {
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci High"
+        },
+        "ci_low": {
+          "anyOf": [
+            {
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Low"
+        },
+        "ci_method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Method"
+        },
+        "n": {
+          "minimum": 0,
+          "title": "N",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "unit",
+        "n"
+      ],
+      "title": "Metric",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.results.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "One results file (PRD 14 §10). ``does_not_prove`` is required and non-empty (invariant 8).",
+  "properties": {
+    "baselines": {
+      "items": {
+        "$ref": "#/$defs/Baseline"
+      },
+      "title": "Baselines",
+      "type": "array"
+    },
+    "code_rev": {
+      "title": "Code Rev",
+      "type": "string"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Cost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "does_not_prove": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Does Not Prove",
+      "type": "array"
+    },
+    "experiment": {
+      "title": "Experiment",
+      "type": "string"
+    },
+    "generated_at": {
+      "title": "Generated At",
+      "type": "string"
+    },
+    "manifest_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Manifest Ref"
+    },
+    "metrics": {
+      "items": {
+        "$ref": "#/$defs/Metric"
+      },
+      "title": "Metrics",
+      "type": "array"
+    },
+    "models": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "n": {
+      "minimum": 0,
+      "title": "N",
+      "type": "integer"
+    },
+    "schema": {
+      "const": "agentgovern.results.v1",
+      "default": "agentgovern.results.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "seeds": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Seeds",
+      "type": "array"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "experiment",
+    "version",
+    "generated_at",
+    "code_rev",
+    "n",
+    "metrics",
+    "does_not_prove"
+  ],
+  "title": "Results",
+  "type": "object"
+}

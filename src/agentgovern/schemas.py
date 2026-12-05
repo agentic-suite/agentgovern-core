@@ -1,8 +1,8 @@
 """Generated JSON Schemas (design/base.md §4, design/ledger.md §12.2). Committed under ``schemas/``.
 
-Covers the shared records, the ledger envelope and every registered event type, plus the generated
-event reference ``docs/reference/events.md``. ``make generate`` writes them all; a test fails when a
-committed file is stale.
+Covers the shared records, the ledger envelope, every registered event type and the results file,
+plus the generated event reference ``docs/reference/events.md``. ``make generate`` writes them all; a
+test fails when a committed file is stale.
 
 A ``pattern`` in JSON Schema is an ECMA-262 regex, so published patterns are translated from the
 Python ones (:func:`_ecma`). ``agentgovern.event.v1`` shipped with the Python anchors; it is immutable
@@ -261,9 +261,22 @@ def generated_verify_files() -> dict[str, str]:
     return {f"schemas/{schema['$id']}.json": sorted_json(schema, indent=2) + "\n"}
 
 
+def generated_results_files() -> dict[str, str]:
+    """The ``agentgovern.results.v1`` schema (PRD 14 §10, design/decide.md Q26)."""
+    from agentgovern.results import Results  # noqa: PLC0415 - keep this module's imports to the records
+
+    schema = {"$schema": _DIALECT, "$id": Results.SCHEMA_ID, **Results.model_json_schema()}
+    return {f"schemas/{Results.SCHEMA_ID}.json": sorted_json(schema, indent=2) + "\n"}
+
+
 def generated_files() -> dict[str, str]:
     """Every generated file ``make generate`` writes through this module."""
-    return {**generated_schemas(), **generated_event_files(), **generated_verify_files()}
+    return {
+        **generated_schemas(),
+        **generated_event_files(),
+        **generated_verify_files(),
+        **generated_results_files(),
+    }
 
 
 def write_schemas(root: str | Path) -> None:

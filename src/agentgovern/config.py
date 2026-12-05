@@ -90,6 +90,9 @@ class Policy(_Section):
     posture: Literal["strict", "balanced", "permissive"] = "balanced"
     #: ``allow`` is never valid (D-30, PRD 19 §5): safety that cannot be established means deny or ask.
     on_error: Literal["deny", "ask"] = "deny"
+    #: Where the actions run (design/decide.md §6.2, Q9). Owner code may set ``resource.environment``
+    #: per action instead; shipped rules treat ``unknown`` like ``prod``.
+    environment: Literal["dev", "test", "staging", "prod", "unknown"] = "unknown"
     signing: PolicySigning = PolicySigning()
 
 

@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "FileDigest": {
+      "additionalProperties": true,
+      "description": "One policy file as read: its path relative to the policy root and the digest of its bytes.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "FileDigest",
+      "type": "object"
+    },
+    "LoadError": {
+      "additionalProperties": true,
+      "description": "One reason a load failed. ``file``, ``line`` and ``column`` are null when nothing names a place.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "column": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "LoadError",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.policy-load-failed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A policy load failed, so every call is denied ``policy_unavailable`` until a good load.",
+  "properties": {
+    "errors": {
+      "items": {
+        "$ref": "#/$defs/LoadError"
+      },
+      "title": "Errors",
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/FileDigest"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "hash": {
+      "title": "Hash",
+      "type": "string"
+    },
+    "root_kind": {
+      "enum": [
+        "env",
+        "store"
+      ],
+      "title": "Root Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "root_kind",
+    "hash",
+    "files",
+    "errors"
+  ],
+  "title": "PolicyLoadFailed",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

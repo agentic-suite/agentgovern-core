@@ -248,6 +248,11 @@ policy_unsigned | FAIL_CLOSED | The policy is not signed and signing is required
 canary_touched | DENIED | The action touched a canary
 fleet_budget_exhausted | DENIED | The fleet-wide budget is used up
 safe_variant_applied | - | A safer variant of the action was applied
+default_ask | - | No rule decided the action, so the posture default asks a human
+policy_evaluation_error | FAIL_CLOSED | A policy rule failed to evaluate, so the call is denied
+policy_invalid | USAGE | The policy files could not be parsed, validated or loaded
+policy_findings | LINT_FINDINGS | check found problems that do not stop the policy loading
+tools_unresolved | USAGE | policy init --from-tools could not import or read the tool list
 """
 
 _APPROVE = """

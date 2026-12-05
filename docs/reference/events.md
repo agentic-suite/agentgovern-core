@@ -58,7 +58,10 @@ is a new type; old types stay readable.
 | `agentgovern.ledger.tombstoned.v1` | 0.1.0 | yes | `seq`, `reason`, `hold_checked` | A payload was nulled. Names the tombstoned record by ``seq`` (verify checks it). |
 | `agentgovern.mode-transition.v1` | 0.1.0 | no | none | The system mode changed (for example enforcement mode). |
 | `agentgovern.outcome-divergence.v1` | 0.1.0 | no | none | What happened differed from what was decided. |
+| `agentgovern.policy-changed.v1` | 0.1.0 | yes | `from`, `to`, `reviewed`, `review` | A load succeeded with a different hash from the last one (DE-12); unreviewed until signing (M4). |
 | `agentgovern.policy-fired.v1` | 0.1.0 | no | none | A policy rule matched. |
+| `agentgovern.policy-load-failed.v1` | 0.1.0 | yes | `root_kind`, `hash`, `files`, `errors` | A policy load failed, so every call is denied ``policy_unavailable`` until a good load. |
+| `agentgovern.policy-loaded.v1` | 0.1.0 | yes | `policy`, `source`, `root_kind`, `files`, `schema`, `schema_digest`, `pins`, `shadow_requested` | A policy load succeeded: what was loaded, from where, and the pins. |
 | `agentgovern.privacy-mode-changed.v1` | 0.1.0 | yes | none | The privacy mode changed. |
 | `agentgovern.prompt.submitted.v1` | 0.1.0 | no | `length` | A user prompt was submitted. Content only when privacy and capture flags both allow (§11). |
 | `agentgovern.recorder-installed.v1` | 0.1.0 | yes | none | The recorder was installed into a harness. |

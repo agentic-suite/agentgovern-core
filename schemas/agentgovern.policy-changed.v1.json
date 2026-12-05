@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "PolicyVersion": {
+      "additionalProperties": true,
+      "description": "A policy's owner-set version and its hash.",
+      "properties": {
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "hash"
+      ],
+      "title": "PolicyVersion",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.policy-changed.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A load succeeded with a different hash from the last one (DE-12); unreviewed until signing (M4).",
+  "properties": {
+    "from": {
+      "$ref": "#/$defs/PolicyVersion"
+    },
+    "review": {
+      "title": "Review",
+      "type": "string"
+    },
+    "reviewed": {
+      "title": "Reviewed",
+      "type": "boolean"
+    },
+    "to": {
+      "$ref": "#/$defs/PolicyVersion"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "reviewed",
+    "review"
+  ],
+  "title": "PolicyChanged",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

@@ -277,6 +277,7 @@ class Registry:
 def default_registry() -> Registry:
     """The registry of every shipped event type, built once from the ``definitions_*`` modules."""
     from agentgovern.record.events import (  # noqa: PLC0415 - lazy: definitions import this module
+        definitions_decide,
         definitions_flow,
         definitions_intake,
         definitions_ledger,
@@ -291,6 +292,7 @@ def default_registry() -> Registry:
         definitions_flow,
         definitions_recorder,
         definitions_intake,
+        definitions_decide,
     ):
         for model in module.EVENTS:
             registry.register_model(model)

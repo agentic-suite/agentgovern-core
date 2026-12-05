@@ -1,0 +1,153 @@
+{
+  "$defs": {
+    "FileDigest": {
+      "additionalProperties": true,
+      "description": "One policy file as read: its path relative to the policy root and the digest of its bytes.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "FileDigest",
+      "type": "object"
+    },
+    "Pins": {
+      "additionalProperties": true,
+      "description": "What a re-run must match to give the same decisions (DE-4, design/decide.md §10.2).",
+      "properties": {
+        "agentgovern": {
+          "title": "Agentgovern",
+          "type": "string"
+        },
+        "cedar": {
+          "title": "Cedar",
+          "type": "string"
+        },
+        "cedarpy": {
+          "title": "Cedarpy",
+          "type": "string"
+        },
+        "config": {
+          "title": "Config",
+          "type": "string"
+        },
+        "vocabulary": {
+          "title": "Vocabulary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentgovern",
+        "cedarpy",
+        "cedar",
+        "vocabulary",
+        "config"
+      ],
+      "title": "Pins",
+      "type": "object"
+    },
+    "PolicyRef": {
+      "additionalProperties": true,
+      "properties": {
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "packs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Packs",
+          "type": "array"
+        },
+        "posture": {
+          "title": "Posture",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "hash",
+        "posture"
+      ],
+      "title": "PolicyRef",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.policy-loaded.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A policy load succeeded: what was loaded, from where, and the pins.",
+  "properties": {
+    "files": {
+      "items": {
+        "$ref": "#/$defs/FileDigest"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "pins": {
+      "$ref": "#/$defs/Pins"
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyRef"
+    },
+    "root_kind": {
+      "enum": [
+        "env",
+        "store"
+      ],
+      "title": "Root Kind",
+      "type": "string"
+    },
+    "schema": {
+      "title": "Schema",
+      "type": "string"
+    },
+    "schema_digest": {
+      "title": "Schema Digest",
+      "type": "string"
+    },
+    "shadow_requested": {
+      "title": "Shadow Requested",
+      "type": "boolean"
+    },
+    "source": {
+      "enum": [
+        "files",
+        "preset"
+      ],
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "policy",
+    "source",
+    "root_kind",
+    "files",
+    "schema",
+    "schema_digest",
+    "pins",
+    "shadow_requested"
+  ],
+  "title": "PolicyLoaded",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}
