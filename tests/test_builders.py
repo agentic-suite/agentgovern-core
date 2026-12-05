@@ -16,6 +16,7 @@ import agentgovern
 from agentgovern import builders
 from agentgovern.context import RunContext, valid_traceparent
 from agentgovern.decide.engine import default_decider
+from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
 from agentgovern.tool import govern_tools
 from tests.decide.preset_support import assert_preset
@@ -194,7 +195,7 @@ def test_custom_loop_guarded_call_in_five_lines(monkeypatch: pytest.MonkeyPatch,
     call = {"name": "refund", "args": {"order_id": "o1"}, "id": "c1"}
     action = agentgovern.action_from_tool_call(call, tool=refund, ctx=ctx)
     decision = default_decider().decide(action, ctx)
-    assert_preset(decision)  # an empty store decides with the posture preset
+    assert_preset(decision, Outcome.ASK)  # an empty store: the balanced preset asks for a refund
     assert action.ctx.session_id == "s-1"
 
 
