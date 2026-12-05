@@ -794,11 +794,30 @@ def _classify(words: list[str], redirects: list[str], st: _State, subst: int, sh
     st.add(chosen, word)
 
 
+#: bash and zsh read ``&>`` and ``&>>`` as one redirect of both outputs. dash and ksh (and so ``sh`` where it
+#: is dash) read ``&``, which runs the command in the background, then a redirect of the next command.
+_POSIX_READING = {"&>": ("&", ">"), "&>>": ("&", ">>")}
+
+
 def _run(command: str, st: _State, subst: int, shell: int) -> None:
+    """Classify ``command`` into ``st``. With ``&>`` in it, both readings are classified and the pairs the
+    POSIX one adds are kept too, so the command after ``&>`` is never taken for a file name only."""
     if subst > _MAX_SUBST_DEPTH:
         raise _Refuse("substitutions nested too deeply")
-    flat = _flatten(command, st, subst, shell)
-    for words, redirects in _split(_tokens(flat)):
+    tokens = _tokens(_flatten(command, st, subst, shell))
+    _segments(tokens, st, subst, shell)
+    if any(t in _POSIX_READING for t in tokens):
+        posix = _State()
+        _segments([p for t in tokens for p in _POSIX_READING.get(t, (t,))], posix, subst, shell)
+        seen = {p for p, _ in st.segments}
+        for pair, word in posix.segments:
+            if pair not in seen:
+                seen.add(pair)
+                st.add(pair, word)
+
+
+def _segments(tokens: Sequence[str], st: _State, subst: int, shell: int) -> None:
+    for words, redirects in _split(tokens):
         if words or redirects:
             _classify(words, redirects, st, subst, shell)
 

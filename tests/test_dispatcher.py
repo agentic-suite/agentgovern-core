@@ -866,3 +866,28 @@ def test_heredoc_delimiters_are_read_like_the_shell_reads_them() -> None:
     assert parse("echo $((1 << 2))\nls").segments == (("shell", "exec_readonly"), ("fs", "list"))
     for command in ("cat <<$x\n$x\nls", "cat <<E`x`\nE`x`\nls", "cat <<#x\n#x\nls", 'cat <<"E\\"F"\nx'):
         assert parse(command).refused == "a heredoc delimiter this parser does not read", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dash -c 'echo a &>/dev/null rm -rf build'",  # dash: `echo a &`, then `>/dev/null rm -rf build`
+        "sh -c 'echo a &>/dev/null rm -rf build'",  # /bin/sh is dash on Debian and Ubuntu
+        "ksh -c 'echo a &>x rm -rf build'",
+        "echo a &>/dev/null rm -rf build",  # the Bash tool may run a POSIX shell too
+        "echo a&>x rm -rf build",
+        "echo a &>>x rm -rf build",
+        "echo $(echo a &>/dev/null rm -rf build)",
+    ],
+)
+def test_and_greater_than_is_read_as_bash_and_as_posix_sh_read_it(command: str) -> None:
+    """M3-CR-REF-4: `&>` is one redirect to bash and zsh, `&` then `>` to dash and ksh."""
+    assert parse(command).pair == DESTRUCTIVE, command
+
+
+def test_and_greater_than_keeps_both_readings() -> None:
+    p = parse("echo hi &> all.txt")
+    assert p.pair == ("fs", "write")
+    assert p.segments == (("fs", "write"), ("shell", "exec_readonly"))
+    assert pair("git push &>/dev/null --force") == "git.force_push"  # bash: --force is git's
+    assert parse("cat a &>>log.txt").segments == (("fs", "write"), ("fs", "read"), ("fs", "append"))
