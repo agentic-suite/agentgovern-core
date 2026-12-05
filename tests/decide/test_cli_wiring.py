@@ -47,6 +47,11 @@ WIRING = {
 }
 
 
+#: Commands whose ticket has landed: their handler runs (check: tests/decide/test_policy_check.py).
+BUILT = frozenset({"check"})
+NOT_BUILT = sorted(set(WIRING) - BUILT)
+
+
 def _command(name: str) -> cli.Command:
     (cmd,) = [c for c in cli.COMMANDS if c.name == name]
     return cmd
@@ -57,7 +62,7 @@ def test_each_decide_command_has_a_handler(name: str) -> None:
     assert _command(name).handler is not None
 
 
-@pytest.mark.parametrize("name", sorted(WIRING))
+@pytest.mark.parametrize("name", NOT_BUILT)
 def test_until_its_ticket_lands_the_command_is_not_available(
     name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -68,7 +73,7 @@ def test_until_its_ticket_lands_the_command_is_not_available(
     assert "Nothing was run and nothing changed" in err
 
 
-@pytest.mark.parametrize("name", sorted(WIRING))
+@pytest.mark.parametrize("name", NOT_BUILT)
 def test_every_designed_flag_is_accepted(name: str, capsys: pytest.CaptureFixture[str]) -> None:
     argv = WIRING[name][2]
     assert main(argv) == 2  # parsed (no usage error), then not available

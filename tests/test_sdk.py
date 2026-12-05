@@ -19,6 +19,7 @@ from agentgovern import builders, sdk
 from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCall, normalize
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
+from tests.decide.preset_support import assert_preset
 from tests.intake.hook_support import FixedDecider
 
 pytestmark = pytest.mark.req("IN-30")
@@ -78,14 +79,14 @@ def test_evaluate_decides_and_records_the_decision(store: Path) -> None:
     assert rows[0]["ctx"]["session_id"] == "s1"
 
 
-def test_the_default_decider_is_the_store_engine_and_denies_without_a_policy(tmp_path: Path) -> None:
+def test_the_default_decider_of_an_empty_store_decides_with_the_posture_preset(tmp_path: Path) -> None:
     sdk.configure(store=tmp_path / "store")
     try:
         decision = agentgovern.evaluate(make_action())
     finally:
         rows = records(tmp_path / "store")
-    assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "policy_unavailable")
-    assert kinds(rows) == ["denied"]
+    assert_preset(decision)  # what it decides is the preset's (see tests/decide/preset_support.py)
+    assert len(rows) == 1  # one decision record
 
 
 def test_evaluate_uses_the_trace_context_over_the_action_context(store: Path) -> None:

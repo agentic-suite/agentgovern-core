@@ -161,6 +161,8 @@ class ContextBuilder:
         )
         target = action.resource.target or UNKNOWN
         tool = action.resource.tool
+        root = getattr(snapshot, "policy_root", None)  # the loader's resolved root: both agree (§9.1)
+        protected = self._protected if root is None else (*self._protected, os.path.abspath(root))
         values: dict[str, Any] = {
             "tool_category": domain,
             "action_class": UNKNOWN
@@ -173,7 +175,7 @@ class ContextBuilder:
             "human_gate": gate,
             "declared": declaration is not None,
             "target": target,
-            "path_scope": path_scope(target, project=ctx.project, protected=self._protected),
+            "path_scope": path_scope(target, project=ctx.project, protected=protected),
             "harness": ctx.harness.name.value,
             "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
         }

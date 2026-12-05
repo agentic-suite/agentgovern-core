@@ -1,0 +1,9 @@
+# A valid policy root for the loader and check tests (design/decide.md §9.2).
+version = "2026.12.1"
+posture = "balanced"
+schema = "agentgovern.cedar-schema.v1"
+default = "ask"
+shadow = false
+
+[gate]
+waive = []

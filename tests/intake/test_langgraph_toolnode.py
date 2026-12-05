@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from agentgovern.decision import Outcome
 from agentgovern.intake.langgraph import adapter as lg
 from agentgovern.intake.langgraph.recorder import LedgerRecorder, Resolution
 from agentgovern.intake.langgraph.toolnode import GovernedToolNode
+from tests.decide.preset_support import assert_preset
 from tests.intake.langgraph_support import (
     Counter,
     FixedDecider,
@@ -72,16 +74,23 @@ def test_replacing_toolnode_with_governedtoolnode_is_the_only_change() -> None:
     assert [m.content for m in tool_messages(after)] == [m.content for m in tool_messages(before)]
 
 
-def test_with_the_default_engine_and_no_policy_every_call_is_refused() -> None:
+def test_with_the_default_decider_an_empty_store_decides_with_the_preset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("AGENTGOVERN_HOME", str(tmp_path / "store"))  # an empty store, not the user's
+    monkeypatch.delenv("AGENTGOVERN_POLICY_PATH", raising=False)
     counter = Counter()
-    guard = lg.LangGraphGuard(recorder=MemoryRecorder(), versions=OK_VERSIONS)
+    rec = MemoryRecorder()
+    guard = lg.LangGraphGuard(recorder=rec, versions=OK_VERSIONS)
     graph = build_graph(
         GovernedToolNode(make_tools(counter), guard=guard), ai(tool_call("lookup", "c1", order_id="o1"))
     )
     out = tool_messages(graph.invoke({"messages": []}))
-    assert counter.calls == 0
-    assert out[0].status == "error"
-    assert "policy_unavailable" in out[0].content
+    assert counter.calls == 0  # the empty preset allows nothing: balanced asks (default_ask)
+    decision = rec.decisions[0][1]
+    assert_preset(decision)
+    assert decision.outcome in (Outcome.ASK, Outcome.DENY)
+    assert all(m.status == "error" for m in out)  # a refusal, or no message while the ask waits
 
 
 def test_it_is_a_toolnode_and_keeps_toolnodes_own_arguments() -> None:
