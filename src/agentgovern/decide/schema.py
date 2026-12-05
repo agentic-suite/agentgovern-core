@@ -138,8 +138,10 @@ def compose(base: str, declared_tools: Iterable[str]) -> str:
     at = next((i for i, line in enumerate(lines) if line.startswith(_TOOL_LINE)), None)
     if at is None or _RESOURCE not in base:
         raise ValueError("the base schema has no Tool entity or no action that applies to it")
+    # The base's own resource lists, before the quoted names join: a name is never rewritten.
+    lines = [line.replace(_RESOURCE, "resource: [Tool, DeclaredTool]") for line in lines]
     lines.insert(at + 1, f"  entity DeclaredTool enum [{', '.join(quote(n) for n in names)}];")
-    return "\n".join(lines).replace(_RESOURCE, "resource: [Tool, DeclaredTool]")
+    return "\n".join(lines)
 
 
 def composed_text(declared_tools: Iterable[str] = ()) -> str:

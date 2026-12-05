@@ -133,6 +133,16 @@ def test_any_tool_name_round_trips_through_quote(name: str) -> None:
     assert not result.diagnostics.errors
 
 
+@pytest.mark.parametrize("name", ["x resource: [Tool] y", "resource: [Tool]", "  entity Tool;"])
+def test_a_tool_name_that_holds_schema_text_is_kept_as_written(name: str) -> None:
+    """M3-CR-CTX-7: only the schema's own resource lists gain DeclaredTool, never a quoted name."""
+    text = schema.composed_text([name])
+    assert f"  entity DeclaredTool enum [{schema.quote(name)}];" in text.splitlines()
+    assert text.count("resource: [Tool, DeclaredTool]") == text.count("appliesTo")
+    composed = cedarpy.Schema.from_str(text)
+    assert cedarpy.validate_policies(_rule(name), composed).validation_passed
+
+
 def test_quote_escapes_what_cedar_needs() -> None:
     assert schema.quote('a"b\\c\nd') == '"a\\"b\\\\c\\u{a}d"'
     assert schema.quote("plain") == '"plain"'
