@@ -385,8 +385,8 @@ def replay(snapshot: Snapshot, path: PathLike, *, settings: Settings | None = No
     """One result per case of ``path`` (a golden file, or the ``*.json`` files directly in a folder).
 
     ``snapshot`` is a loaded policy. This is the seam ``agentgovern check`` calls (§10.3, Q24). A
-    folder with no golden file gives no result. :class:`GoldenError` when a file is not valid or a case
-    has no ``expect`` block.
+    folder with no golden file gives no result, which ``check`` reports as a finding. :class:`GoldenError`
+    when a file is not valid or a case has no ``expect`` block.
     """
     settings = settings if settings is not None else Settings()
     out: list[GoldenResult] = []

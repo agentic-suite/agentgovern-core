@@ -17,7 +17,8 @@ Exit codes (PRD 19 §2, Q24):
   Cedar binding, the schema or a shipped file).
 * 14 (LINT_FINDINGS): findings. A golden decision that tightened or now names another rule; a folder
   in the policy root that holds policy files (only top-level files are read in 0.1.0); a golden path
-  that does not exist.
+  that does not exist or replays nothing; a folder in the golden folder that holds ``*.json`` files
+  (only the files directly in it are replayed).
 
 ``--strict`` also counts the other entries of the policy root that the loader ignores as findings;
 without it they are notes. ``shadow = true`` is always a note (Q28).
@@ -207,7 +208,31 @@ def _golden(snap: Snapshot, *, cwd: Path, replay: Replay | None, settings: Setti
     if replay is None:
         message = f"the golden decisions in {named} were not replayed: this agentgovern has no golden runner"
         return [Item("note", None, message, MANIFEST, line, 1)]
-    return [_golden_item(snap, r) for r in replay(snap, path, settings=settings) if r.changed]
+    results = replay(snap, path, settings=settings)
+    items = [_golden_item(snap, r) for r in results if r.changed]
+    if not results:  # an empty folder, or golden files only in its subfolders: nothing was checked
+        message = f"golden = {named!r} has no golden file (*.json) directly in it, so none was replayed"
+        items.append(Item("finding", "policy_findings", message, MANIFEST, line, 1, ExitCode.LINT_FINDINGS))
+    for sub in _golden_subfolders(path):
+        shown = (Path(named) / sub).as_posix()
+        message = f"{shown}/ is not replayed: only the *.json files directly in {named} are"
+        items.append(Item("finding", "policy_findings", message, MANIFEST, line, 1, ExitCode.LINT_FINDINGS))
+    return items
+
+
+def _golden_subfolders(path: Path) -> list[str]:
+    """The folders in a golden folder that hold ``*.json`` files: replay reads only the top level."""
+    if not path.is_dir():
+        return []
+    found: list[str] = []
+    for sub in sorted(p for p in path.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        try:
+            holds = any(f.suffix == ".json" for f in sub.rglob("*"))
+        except OSError:
+            holds = True  # it cannot be read, so it is not known to hold none: report it
+        if holds:
+            found.append(sub.name)
+    return found
 
 
 def _golden_item(snap: Snapshot, r: GoldenResult) -> Item:

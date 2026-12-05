@@ -103,3 +103,39 @@ def test_a_malformed_golden_file_exits_2_naming_it(project: Path, capsys: pytest
     captured = capsys.readouterr()
     assert code == ExitCode.USAGE
     assert "sample.json is not a valid agentgovern.golden.v1 file: cases" in captured.err
+
+
+@pytest.mark.parametrize("where", ["empty", "one folder down"])
+def test_a_golden_folder_that_replays_nothing_is_a_finding(
+    project: Path, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    """Only the ``*.json`` files directly in the folder are replayed. A folder with none, here with the
+    planted flip one folder down, must not pass clean: no golden decision was checked."""
+    _policy(project, FLIP)
+    sample = project / "golden" / "sample.json"
+    if where == "empty":
+        sample.unlink()
+    else:
+        (project / "golden" / "support").mkdir()
+        sample.rename(project / "golden" / "support" / "sample.json")
+    code, lines = _check(capsys)
+    assert code == ExitCode.LINT_FINDINGS
+    assert lines[0] == (
+        f"{ROOT}/policy.toml:6:1: finding policy_findings: golden = 'golden' has no golden file (*.json) "
+        "directly in it, so none was replayed"
+    )
+    assert lines[-1].endswith("0 errors, " + ("1 finding" if where == "empty" else "2 findings"))
+
+
+def test_golden_files_in_a_subfolder_are_a_finding(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A subfolder's golden files are not replayed, even when the folder itself holds one."""
+    _policy(project)
+    (project / "golden" / "support").mkdir()
+    shutil.copy(SAMPLE_FILE, project / "golden" / "support" / "more.json")
+    code, lines = _check(capsys)
+    assert code == ExitCode.LINT_FINDINGS
+    assert lines[0] == (
+        f"{ROOT}/policy.toml:6:1: finding policy_findings: golden/support/ is not replayed: only the "
+        "*.json files directly in golden are"
+    )
+    assert lines[1].endswith("0 errors, 1 finding")
