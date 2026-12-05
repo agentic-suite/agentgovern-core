@@ -1,19 +1,22 @@
 """Claude Code hook adapter (2.5, IN-10, IN-12; design/intake.md §9, §6, §10, §11, §17).
 
 Raw hook JSON in, one of ``ToolCall`` / ``Lifecycle`` / ``Unknown`` out; a ``Decision`` in, the
-harness-native answer out. The adapter classifies, normalizes and answers. It never decides and
-never imports ``decide/`` (§17).
+harness-native answer out. The adapter classifies, normalizes and answers. It never decides: from
+``decide/`` it imports only the refusal renderer, which holds no policy (§17; design/decide.md §15).
 
 Rules this module keeps:
 
 * Guard ``allow`` is **empty output, exit 0** (Q3): Claude Code's own permission rules and prompt still
   apply. Agentgovern never answers ``permissionDecision: "allow"``, which would skip the user's prompt.
 * ``deny``, ``rate_limit`` and ``stop`` answer ``permissionDecision: "deny"``. ``ask`` answers deny with
-  ``human_approval_required`` until approvals exist (Q2); it is never mapped to the harness's own ask.
+  ``human_approval_required`` until approvals exist (Q2), or with its failure code when ``on_error = ask``
+  made it (decide Q18); it is never mapped to the harness's own ask.
 * Only ``PreToolUse`` is answered. Every other event gets empty output (record mode never answers
   blocking events, IN-12).
-* The refusal text is rendered once, here, from the registered reason code. It never holds argument
-  text (BX-4).
+* The refusal text is rendered once, by ``decide.refusal``, from a template per reason code. It never
+  holds argument text or a rule id (BX-4, decide Q21).
+* The hook's ``agent_type`` is the subagent type. It is not the agent class, which a human sets in the
+  registry (decide Q10); the subagent identity is recorded with the subagent's run (§10).
 * Prompt text, the compaction summary and the last assistant message are recorded only when both gates
   are set: ``privacy`` allows content and ``capture_prompts`` is on (§11). Otherwise only the length.
 * Unparseable or unknown input is ``Unknown``, never a guess; a guard-mode hook denies it.
@@ -42,8 +45,8 @@ from agentgovern.action import (
 from agentgovern.canonical import digest, sorted_json
 from agentgovern.config import parse_toml
 from agentgovern.context import HarnessName, RunContext
+from agentgovern.decide.refusal import refusal_for, render_text
 from agentgovern.decision import Decision, EnforcedBy, Outcome, RecordPhase
-from agentgovern.errors import reason
 from agentgovern.intake.claude_code.events import KNOWN_EVENT_GAPS, enforced_by, spec_for
 from agentgovern.intake.contract import (
     AdapterManifest,
@@ -56,13 +59,12 @@ from agentgovern.intake.contract import (
 from agentgovern.intake.sessions import CLAUDE_CODE_END_GAPS, claude_code_end_reason
 from agentgovern.redact import DEFAULT
 
-__all__ = ["ADAPTER", "ADAPTER_NAME", "ClaudeCodeAdapter", "refusal_text", "tool_table"]
+__all__ = ["ADAPTER", "ADAPTER_NAME", "ClaudeCodeAdapter", "tool_table"]
 
 ADAPTER_NAME = "claude_code"
 _TOOL_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"})
 _DENYING = frozenset({Outcome.DENY, Outcome.RATE_LIMIT, Outcome.STOP, Outcome.ASK})
 _CONTENT_PRIVACY = frozenset({"truncated", "hashed", "full"})
-_GENERIC_HINT = "Use a narrower action or ask the owner to change the policy."
 
 
 @cache
@@ -109,20 +111,6 @@ def _manifest() -> AdapterManifest:
         capabilities=frozenset(guard | record),
         known_gaps=frozenset(gaps),
     )
-
-
-def refusal_text(decision: Decision) -> str:
-    """The BX-4 refusal, rendered once: reason code, one sentence, a rescope hint and ``retryable``."""
-    code = "human_approval_required" if decision.outcome is Outcome.ASK else decision.reason_code
-    try:
-        sentence = reason(code).summary.rstrip(".")
-    except KeyError:
-        sentence = "The action was refused"
-    retryable = decision.outcome is Outcome.RATE_LIMIT or decision.retry_after is not None
-    hint = f"Retry after {decision.retry_after} seconds." if decision.retry_after else _GENERIC_HINT
-    if decision.outcome is Outcome.ASK:
-        hint = "A human must approve this action before it can run."
-    return f"agentgovern refused this action ({code}). {sentence}. {hint} retryable={str(retryable).lower()}"
 
 
 def _deny(text: str) -> HookAnswer:
@@ -210,7 +198,7 @@ class ClaudeCodeAdapter:
                 tool=name,
                 arguments=tool_input if isinstance(tool_input, dict) else {},
                 id=use_id,
-                principal=Principal(agent_id=ctx.agent_id, agent_class=_str(obj, "agent_type") or "unknown"),
+                principal=Principal(agent_id=ctx.agent_id),  # the class comes from the registry (Q10)
                 ctx=ctx,
                 producer=Producer(kind=ProducerKind.HOOK, name=ADAPTER_NAME, version=__version__),
                 harness_table=tool_table(),
@@ -338,7 +326,7 @@ class ClaudeCodeAdapter:
         """The harness-native guard answer. Empty output for ``allow`` and for every non-guard event."""
         if surface != "PreToolUse" or decision.outcome not in _DENYING:
             return HookAnswer(stdout="")
-        return _deny(refusal_text(decision))
+        return _deny(render_text(refusal_for(decision)))
 
 
 #: The entry point object (``agentgovern.adapters`` group): defaults are record-safe, metadata only.

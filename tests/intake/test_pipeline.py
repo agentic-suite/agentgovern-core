@@ -22,7 +22,7 @@ from agentgovern.action import (
 )
 from agentgovern.canonical import canonical_bytes, decimalize
 from agentgovern.config import Capture, Config
-from agentgovern.decision import Outcome
+from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.pipeline import Reply
 from agentgovern.record.ledger.chain import verify_chain
@@ -83,7 +83,8 @@ def test_guard_deny_answers_a_deny_and_records_denied(tmp_path: Path) -> None:
         reply = pre(r, tool_raw())
         rec = only(r, "denied.v1")
         assert json.loads(reply.payload["answer"])["deny"] == "policy_unavailable"
-        assert rec["payload"]["authorization"] == {"source": "denied", "by": "policy", "taxonomy": 1}
+        # policy_unavailable fails closed, so agentgovern denied it, not a rule (decide Q31)
+        assert rec["payload"]["authorization"] == {"source": "denied", "by": "system", "taxonomy": 1}
         assert rec["payload"]["decision"]["outcome"] == "deny"
 
 
@@ -116,6 +117,72 @@ def test_a_decider_that_raises_is_a_deny(tmp_path: Path) -> None:
         reply = pre(r, tool_raw())
         assert json.loads(reply.payload["answer"])["deny"] == "engine_unavailable"
         assert r.of_type("denied.v1")[0]["payload"]["decision"]["reason_code"] == "engine_unavailable"
+        assert r.of_type("denied.v1")[0]["payload"]["authorization"]["by"] == "system"
+
+
+class CodeDecider:
+    """Returns one outcome with one reason code and rule, as the engine would."""
+
+    def __init__(self, outcome: Outcome, code: str, rule: str = "gate.money") -> None:
+        self.outcome, self.code, self.rule = outcome, code, rule
+
+    def decide(self, action: object, ctx: object) -> Decision:
+        return Decision(
+            outcome=self.outcome,
+            reason_code=self.code,
+            criticality=Criticality.MED,
+            explanation=f"Asked by {self.rule}.",
+            matched_rule=self.rule,
+        )
+
+
+@pytest.mark.parametrize(
+    ("code", "by"),
+    [
+        ("policy_unavailable", "system"),
+        ("policy_evaluation_error", "system"),
+        ("evaluation_timeout", "system"),
+        ("session_store_unavailable", "system"),
+        ("engine_unavailable", "system"),
+        ("policy_match", "policy"),
+        ("default_deny", "policy"),
+        ("unknown_action", "policy"),
+        ("irreversible_action", "policy"),
+    ],
+)
+def test_denied_by_is_system_for_fail_closed_codes_else_policy(tmp_path: Path, code: str, by: str) -> None:
+    """decide Q31: who denied is ``system`` when the code's exit is FAIL_CLOSED, else ``policy``."""
+    with rig(tmp_path / "s", decider=CodeDecider(Outcome.DENY, code, "deny.rule")) as r:
+        pre(r, tool_raw())
+        assert only(r, "denied.v1")["payload"]["authorization"] == {
+            "source": "denied",
+            "by": by,
+            "taxonomy": 1,
+        }
+
+
+@pytest.mark.parametrize("code", ["engine_unavailable", "evaluation_timeout", "unknown_action"])
+def test_an_on_error_ask_is_denied_with_its_failure_code(tmp_path: Path, code: str) -> None:
+    """decide Q18: with ``on_error = ask`` the ask keeps the failure code, also when it is answered as a
+    deny before approvals exist, so the operator still sees what failed."""
+    with rig(tmp_path / "s", decider=CodeDecider(Outcome.ASK, code, f"engine.{code}")) as r:
+        reply = pre(r, tool_raw())
+        assert json.loads(reply.payload["answer"])["deny"] == code
+        decision = only(r, "denied.v1")["payload"]["decision"]
+        assert (decision["outcome"], decision["reason_code"]) == ("deny", code)
+
+
+def test_a_policy_ask_is_denied_as_human_approval_required_and_keeps_its_rule(tmp_path: Path) -> None:
+    """intake Q2: no approvals before M6. The record still names the rule that asked (DE-50)."""
+    with rig(tmp_path / "s", decider=CodeDecider(Outcome.ASK, "human_gate_required")) as r:
+        reply = pre(r, tool_raw())
+        assert json.loads(reply.payload["answer"])["deny"] == "human_approval_required"
+        body = only(r, "denied.v1")["payload"]
+        decision = body["decision"]
+        assert (decision["outcome"], decision["reason_code"]) == ("deny", "human_approval_required")
+        assert (decision["matched_rule"], decision["criticality"]) == ("gate.money", "med")
+        assert decision["explanation"].startswith("Asked by gate.money.")
+        assert body["authorization"]["by"] == "policy"
 
 
 def test_a_redelivered_frame_appends_nothing_and_answers_again(r: Rig) -> None:
@@ -463,6 +530,19 @@ def test_a_subagent_gets_a_child_run(r: Rig) -> None:
     assert decision["ctx"]["run_id"] == started["ctx"]["run_id"]
     assert decision["ctx"]["parent_run_id"] is not None
     assert decision["payload"]["subagent"] == {"id": "ag1", "type": "x"}
+
+
+def test_a_subagent_call_with_no_start_seen_takes_its_type_from_the_input(r: Rig) -> None:
+    """intake §10: ``{id: agent_id, type: agent_type}`` on every record whose input has ``agent_id``. The
+    type is the subagent's, recorded here and never as the agent class (decide Q10)."""
+    pre(r, tool_raw(agent_id="ag2", agent_type="Explore"))
+    assert only(r, "decision.evaluated.v1")["payload"]["subagent"] == {"id": "ag2", "type": "Explore"}
+
+
+def test_the_type_the_subagent_started_with_is_kept(r: Rig) -> None:
+    r.pipeline.handle("event", payload(raw_event("SubagentStart", agent_id="ag1"), mode="record"))
+    pre(r, tool_raw(agent_id="ag1", agent_type="Other"))
+    assert only(r, "decision.evaluated.v1")["payload"]["subagent"] == {"id": "ag1", "type": "x"}
 
 
 def test_prompt_content_needs_both_gates(r: Rig, tmp_path: Path) -> None:

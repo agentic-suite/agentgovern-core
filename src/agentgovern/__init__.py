@@ -15,9 +15,12 @@ if TYPE_CHECKING:
     from agentgovern.builders import action_from_tool_call as action_from_tool_call
     from agentgovern.builders import context as context
     from agentgovern.builders import context_from_config as context_from_config
+    from agentgovern.decide.refusal import Refused as Refused
     from agentgovern.sdk import aask as aask
+    from agentgovern.sdk import aenforce as aenforce
     from agentgovern.sdk import aevaluate as aevaluate
     from agentgovern.sdk import ask as ask
+    from agentgovern.sdk import enforce as enforce
     from agentgovern.sdk import evaluate as evaluate
     from agentgovern.sdk import span as span
     from agentgovern.sdk import trace_agent as trace_agent
@@ -30,6 +33,9 @@ __all__ = ["__version__"]
 _LAZY: dict[str, str] = {
     "evaluate": "agentgovern.sdk",
     "aevaluate": "agentgovern.sdk",
+    "enforce": "agentgovern.sdk",
+    "aenforce": "agentgovern.sdk",
+    "Refused": "agentgovern.decide.refusal",  # light: no policy code, no Cedar, no intake
     "ask": "agentgovern.sdk",
     "aask": "agentgovern.sdk",
     "trace_agent": "agentgovern.sdk",

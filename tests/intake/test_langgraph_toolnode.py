@@ -72,7 +72,7 @@ def test_replacing_toolnode_with_governedtoolnode_is_the_only_change() -> None:
     assert [m.content for m in tool_messages(after)] == [m.content for m in tool_messages(before)]
 
 
-def test_with_the_default_decider_every_call_is_denied_until_policy_exists() -> None:
+def test_with_the_default_engine_and_no_policy_every_call_is_refused() -> None:
     counter = Counter()
     guard = lg.LangGraphGuard(recorder=MemoryRecorder(), versions=OK_VERSIONS)
     graph = build_graph(

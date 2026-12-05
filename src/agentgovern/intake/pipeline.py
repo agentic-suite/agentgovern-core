@@ -8,7 +8,8 @@ one thread, the ledger writer's. The path for each frame, in order:
 3. the Action is normalized by the adapter; floats became ``Decimal(repr(f))`` first (Q29) and
    ``args_digest`` is keyed (Q23);
 4. redaction (the one redactor), then limits (§5), then sampling (§22);
-5. decide, through the one ``Decider`` seam, with every error a deny;
+5. decide, through the one ``Decider`` seam, with every error a deny; an ``ask`` is answered as a deny
+   until approvals exist (Q2), keeping the failure code when ``on_error = ask`` made it (decide Q18);
 6. record through ``dedup.Intake`` (the append is durable before the reply);
 7. reply.
 
@@ -32,8 +33,9 @@ from agentgovern.clock import TimeGuard
 from agentgovern.config import Capture
 from agentgovern.context import RunContext
 from agentgovern.decide.engine import Decider
+from agentgovern.decide.refusal import refusal_code
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
-from agentgovern.errors import AgentgovernError
+from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
 from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknown
 from agentgovern.intake.limits import Limits, apply_limits
 from agentgovern.intake.registry import AdapterRegistry
@@ -47,7 +49,7 @@ from agentgovern.record.ledger.writer import Ledger
 from agentgovern.redact import DEFAULT, Redactor, placeholder_count
 from agentgovern.registry import derive_agent_id, new_run_context
 
-__all__ = ["FALLBACK_TYPES", "Pipeline", "Reply", "deny_decision"]
+__all__ = ["FALLBACK_TYPES", "Pipeline", "Reply", "denied_by", "deny_decision", "unapproved"]
 
 _P = "agentgovern."
 T_DECISION = f"{_P}decision.evaluated.v1"
@@ -107,6 +109,29 @@ def deny_decision(reason: str, explanation: str) -> Decision:
     )
 
 
+def unapproved(decision: Decision) -> Decision:
+    """An ``ask`` answered as a deny, because approvals do not exist before 0.1.0-M6 (intake Q2).
+
+    The code is ``human_approval_required``, or the failure code when ``on_error = ask`` made the ask
+    (decide Q18). The rule, policy, criticality and factors stay, so the record still names what asked.
+    """
+    base = decision.explanation.strip().rstrip(".")
+    tail = "No approval can be asked yet, so it is denied."
+    return decision.model_copy(
+        update={
+            "outcome": Outcome.DENY,
+            "reason_code": refusal_code(decision),
+            "explanation": f"{base}. {tail}" if base else tail,
+        }
+    )
+
+
+def denied_by(code: str) -> str:
+    """Who denied (decide Q31): ``system`` when agentgovern failed closed, else ``policy``."""
+    known = REASON_CODES.get(code)
+    return "system" if known is not None and known.exit is ExitCode.FAIL_CLOSED else "policy"
+
+
 @dataclass(frozen=True)
 class _Frame:
     """One frame being taken: its fields, its adapter and whether it is a spool replay."""
@@ -164,6 +189,19 @@ def _opt(value: object) -> str | None:
 
 def _full(event_type: str) -> str:
     return event_type if event_type.startswith(_P) else f"{_P}{event_type}.v1"
+
+
+def _subagent(known: dict[str, str | None] | None, raw: Mapping[str, Any]) -> dict[str, str | None] | None:
+    """The subagent identity on a record: the type its run started with, else the input's ``agent_type``.
+
+    intake §10 puts ``{id: agent_id, type: agent_type}`` on every record whose input carries ``agent_id``,
+    also when the ``SubagentStart`` was missed. ``agent_type`` is the subagent's type, never the agent
+    class (decide Q10).
+    """
+    if known is None or known.get("type") is not None:
+        return known
+    kind = raw.get("agent_type")
+    return {**known, "type": kind} if isinstance(kind, str) and kind else known
 
 
 def _origin(adapter: HookAdapter, raw: Mapping[str, Any]) -> Origin:
@@ -286,7 +324,7 @@ class Pipeline:
             reason = inbound.reason[:200] if isinstance(inbound, Unknown) else "unknown inbound type"
             return self._hook_error(f, "classify", reason, getattr(inbound, "surface", None))
         observed = self._tracker.observe(session_id, origin, subagent_id=subagent_id)
-        c = _Ctx(observed.run.context, observed.opened, observed.subagent)
+        c = _Ctx(observed.run.context, observed.opened, _subagent(observed.subagent, f.raw))
         if inbound.surface == _DENIED_SURFACE:
             return self._denied(f, inbound, c)
         return self._pre(f, inbound, c) if f.phase == "pre" else self._post(f, inbound, c)
@@ -305,7 +343,7 @@ class Pipeline:
         except Exception:  # any decider failure is a deny (R-1)
             return deny_decision("engine_unavailable", "The decision engine failed, so the call is denied.")
         if decision.outcome is Outcome.ASK:  # Q2: no approvals before M6
-            return deny_decision("human_approval_required", "A human must approve; none can be asked yet.")
+            return unapproved(decision)
         return decision
 
     def _enforcer(self, f: _Frame, surface: str) -> EnforcedBy:
@@ -363,7 +401,9 @@ class Pipeline:
     def _decision_body(self, action: Action, decision: Decision) -> dict[str, Any]:
         """The body of a decision record: what was asked, what was decided and how it was authorized."""
         allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
-        evidence = Evidence(rule_effect="allow") if allowed else Evidence(denied_by="policy")
+        evidence = (
+            Evidence(rule_effect="allow") if allowed else Evidence(denied_by=denied_by(decision.reason_code))
+        )
         return {
             "action": self._action_doc(action),
             "decision": decision.model_dump(mode="json"),
@@ -463,7 +503,7 @@ class Pipeline:
                     return failed
         else:
             observed = t.observe(session_id, origin, subagent_id=subagent_id)
-            run, opened, subagent = observed.run, observed.opened, observed.subagent
+            run, opened, subagent = observed.run, observed.opened, _subagent(observed.subagent, f.raw)
             if short == "prompt.submitted" and not self._content_allowed(self._capture.capture_prompts):
                 payload = {k: v for k, v in payload.items() if k != "content"}
         c = _Ctx(run.context, opened, subagent)

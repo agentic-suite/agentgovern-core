@@ -6,9 +6,11 @@ outcome. The source is *derived from observed evidence* by :func:`derive_authori
 inferred from ``outcome=ok`` (RE-33), and absent or conflicting evidence is ``unknown`` (I3).
 A classifier approval is ``classifier``, never a human source.
 
-No event model carries ``authorization`` yet: 0.1.0-M1 has no event that records a tool call's
-outcome. The wiring (the field on the model, with :func:`authorization_schema` in its JSON schema)
-lands with the tool-call events in M2/M3.
+The intake pipeline (``intake/pipeline.py``) writes ``authorization`` into the payload of every
+``decision.evaluated``, ``denied`` and ``tool.result`` record it appends. A denial is ``by: system`` when
+agentgovern failed closed (the reason code's exit is ``FAIL_CLOSED``) and ``by: policy`` otherwise
+(design/decide.md §16, Q31). The event models do not declare the field: it is an added payload key their
+``v1`` schemas allow. :func:`authorization_schema` is the fragment a later schema version embeds.
 
 ``manifest`` (DE-83) is deliberately not in taxonomy 1 (Q25); it arrives with DE-83 as a minor bump.
 """

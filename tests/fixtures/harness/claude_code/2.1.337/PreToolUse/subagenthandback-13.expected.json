@@ -23,7 +23,7 @@
     },
     "id": "toolu_30LMhfHk02ePa2d2oALFglbA",
     "principal": {
-      "agent_class": "general-purpose",
+      "agent_class": "unknown",
       "agent_id": "conformance-agent",
       "delegation_chain": [],
       "on_behalf_of": null
