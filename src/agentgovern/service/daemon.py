@@ -353,9 +353,9 @@ _CONFIG_LINES = {
 
 
 def _settings_not_in_force(changed: bool, posture: str) -> AgentgovernError:
-    """The config's ``[policy]`` or ``[vocabulary]`` is not what the daemon decides with (owner decision
-    2026-12-04: exit 4, restart). No registered reason code says "restart needed"; ``config_ambiguous``
-    (the config file and the running daemon disagree) is the closest, so it is used with exit 4."""
+    """The config's ``[policy]`` or ``[vocabulary]`` is not what the daemon decides with (owner decisions
+    2026-12-04 and 2026-12-05): refuse and say to restart, as ``config_ambiguous`` (the config file and
+    the running daemon disagree) with that code's own exit, 2."""
     kept = (
         "The daemon read its policy files again and still decides with the settings it started with "
         f"(posture {posture})"
@@ -369,6 +369,4 @@ def _settings_not_in_force(changed: bool, posture: str) -> AgentgovernError:
             "settings changed"
         )
         next_step = "Fix the config (agentgovern doctor shows the error), then restart the daemon"
-    return AgentgovernError(
-        "config_ambiguous", what=what, now=kept, next_step=next_step, code=ExitCode.FAIL_CLOSED
-    )
+    return AgentgovernError("config_ambiguous", what=what, now=kept, next_step=next_step)

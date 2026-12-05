@@ -174,7 +174,7 @@ Imports the module (this runs its code), reads each tool's declaration, and writ
 
 Reload policy in the running daemon. It asks the daemon to read its policy files again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does (the first 50, then a count per code), the events written, the posture in force and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
 
-Reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1. When those sections of the config differ from the ones in force (compared by digest), or the config cannot be read, reload says so, prints the posture in force and exits 4: restart the daemon to apply them.
+Reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1. When those sections of the config differ from the ones in force (compared by digest), or the config cannot be read, reload says so, prints the posture in force and exits 2 (`config_ambiguous`): restart the daemon to apply them.
 
 | Exit | When |
 |---|---|

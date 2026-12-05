@@ -376,7 +376,7 @@ def test_agentgovern_reload_with_a_changed_policy_config_says_to_restart_and_fai
         pre(d, 2)
     assert same == ExitCode.OK, first.err
     assert "posture in force: permissive" in first.out
-    assert changed == ExitCode.FAIL_CLOSED
+    assert changed == ExitCode.USAGE  # config_ambiguous's own exit (owner decision 2026-12-05)
     assert "posture in force: permissive" in second.out  # the running daemon's, not the file's
     assert "restart the daemon" in second.err.lower()
     assert "[policy] or [vocabulary]" in second.err
@@ -417,13 +417,13 @@ def test_the_reload_reply_says_whether_the_config_settings_changed(tmp_path: Pat
     ("state", "said"),
     [("changed", "changed after the daemon started"), ("unreadable", "cannot be read now")],
 )
-def test_reload_with_config_settings_not_in_force_fails_closed(
+def test_reload_with_config_settings_not_in_force_is_refused(
     capsys: pytest.CaptureFixture[str], state: str, said: str
 ) -> None:
     with pytest.raises(AgentgovernError) as raised:
         daemon._show_reload({**RELOADED, "config": state})
     out = capsys.readouterr().out
-    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert (raised.value.reason, raised.value.code) == ("config_ambiguous", ExitCode.USAGE)
     assert said in raised.value.message
     assert "posture in force: balanced" in out
     assert "/p: policy 1 (sha256:ab) is in force" in out
