@@ -1,9 +1,9 @@
 """What a store with no policy files decides with: the posture preset (design/decide.md §9.1, Q3).
 
 The tests that run the default decider on an empty store check that the preset applied, not the
-outcome. The outcome is not the loader's: it is ``engine_unavailable`` while the session reader (3.8)
-is a stub, the manifest default once it lands (``default_ask`` for ``balanced``), and what the
-preset's rules say once they are written (3.10).
+outcome. The outcome is not the loader's: while the preset files are empty it is the preset's manifest
+default (``default_deny`` for ``strict``, ``default_ask`` for ``balanced`` and ``permissive``), and
+once their rules are written (3.10) it is what those rules say.
 """
 
 from __future__ import annotations

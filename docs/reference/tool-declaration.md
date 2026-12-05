@@ -71,7 +71,7 @@ The Action carries the declaration in two places: `resource.data_class` is the d
 
 ## Human gate
 
-`human_gate: required` marks a tool that must go to a human whatever the policy says. The declaration is recorded and cannot be lowered without a signed policy change. In 0.1.0-M2 no policy engine is loaded, so every action is denied with `policy_unavailable`, and an action that would ask is denied with `human_approval_required`. The default gate for irreversible actions is built in M3, and approvals in M6.
+`human_gate: required` marks a tool that must go to a human whatever the policy says. The declaration is recorded and cannot be lowered without a signed policy change. The policy engine's shipped human-gate set makes such a tool ask, and irreversible actions too ([design/decide.md](../design/decide.md) §11, `gate.declared` and `gate.irreversible`). Until approvals exist (0.1.0-M6), an action that would ask is denied with `human_approval_required`.
 
 ## MCP annotations
 

@@ -86,10 +86,11 @@ def test_with_the_default_decider_an_empty_store_decides_with_the_preset(
         GovernedToolNode(make_tools(counter), guard=guard), ai(tool_call("lookup", "c1", order_id="o1"))
     )
     out = tool_messages(graph.invoke({"messages": []}))
-    assert counter.calls == 0  # the empty preset allows nothing
-    assert out[0].status == "error"
-    assert "policy_unavailable" not in out[0].content
-    assert_preset(rec.decisions[0][1])
+    assert counter.calls == 0  # the empty preset allows nothing: balanced asks (default_ask)
+    decision = rec.decisions[0][1]
+    assert_preset(decision)
+    assert decision.outcome in (Outcome.ASK, Outcome.DENY)
+    assert all(m.status == "error" for m in out)  # a refusal, or no message while the ask waits
 
 
 def test_it_is_a_toolnode_and_keeps_toolnodes_own_arguments() -> None:
