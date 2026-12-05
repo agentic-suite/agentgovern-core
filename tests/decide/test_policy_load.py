@@ -393,6 +393,31 @@ def test_validation_errors_are_reported_once_per_rule_and_message(tmp_path: Path
     assert "Agentgovern::Action::" not in failed.errors[0].message
 
 
+def test_a_validation_error_is_placed_without_reparsing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Placing a validation error never reparses prefixes: one misspelt attribute read many times
+    once took seconds under the loader's lock."""
+    cond = " || ".join(f'context.enviroment == "v{i}"' for i in range(200))
+    rules = f'@id("a") @reason_code("policy_match") permit (principal, action, resource) when {{ {cond} }};\n'
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text('version = "1"\n', encoding="utf-8")
+    (root / "rules.cedar").write_text(rules, encoding="utf-8")
+    calls: list[str] = []
+    real = load_mod._reparse
+
+    def counting(text: str) -> str | None:
+        calls.append(text)
+        return real(text)
+
+    monkeypatch.setattr(load_mod, "_reparse", counting)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    ((err),) = failed.errors
+    assert (err.line, err.column) == (1, rules.index("enviroment") + 1)
+    assert calls == []
+
+
 def test_error_messages_are_redacted(tmp_path: Path) -> None:
     canary = next(c for c in CANARIES if c.cls == "github-token")
     secret = canary.text.split()[-1]

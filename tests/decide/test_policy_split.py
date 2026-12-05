@@ -147,6 +147,33 @@ def test_locate_falls_back_to_the_statement_start() -> None:
     assert locate(stmt, "unexpected token `nowhere`", _reparse) == 0
 
 
+def test_locate_reparses_a_bounded_number_of_prefixes() -> None:
+    """The bad token is the last of many: found with a binary search, not one parse per occurrence
+    (the loader holds its lock while it places an error)."""
+    conditions = " && ".join(["context.risk > 1"] * 1000)
+    (stmt,) = split(f"permit (principal, action, resource) when {{ {conditions} 1 }};")
+    calls: list[str] = []
+
+    def counting(text: str) -> str | None:
+        calls.append(text)
+        return _reparse(text)
+
+    message = _reparse(stmt.text)
+    assert message == "unexpected token `1`"
+    assert locate(stmt, message, counting) == stmt.text.rindex(" 1 }") + 1
+    assert len(calls) <= 12
+
+
+def test_locate_without_reparse_takes_the_first_occurrence() -> None:
+    """A validation message is never a parse error, so the loader places it without reparsing."""
+    (stmt,) = split(
+        "permit (principal, action, resource) "
+        'when { context.enviroment == "a" || context.enviroment == "b" };'
+    )
+    message = "attribute `enviroment` in context for policy `policy0` not found"
+    assert locate(stmt, message, None) == stmt.text.index("enviroment")
+
+
 def test_locate_ignores_tokens_inside_comments() -> None:
     (stmt,) = split("permit (principal, action, // resource\n resource resource);")
     assert position(stmt.text, locate(stmt, "unexpected token `resource`", _reparse)) == (2, 11)

@@ -24,6 +24,8 @@ _POLICY_ID = re.compile(r"policy\d+")
 _WORD = re.compile(r"\w")
 _END_OF_INPUT = "unexpected end of input"
 _LINE_BREAK = re.compile(r"[\r\n]")
+#: Up to this many occurrences of an error's token are reparsed in order; more are binary searched.
+_LINEAR = 8
 
 
 @dataclass(frozen=True)
@@ -171,11 +173,13 @@ def find(text: str, token: str) -> int:
     return hits[0] if hits else 0
 
 
-def locate(stmt: Statement, message: str, reparse: Reparse) -> int:
+def locate(stmt: Statement, message: str, reparse: Reparse | None) -> int:
     """The offset in ``stmt.text`` of the token ``message`` names, or 0 (the statement start).
 
-    When the token occurs more than once, the first occurrence whose prefix reproduces the same
-    parse error is the bad one (an earlier, valid occurrence leaves the input merely unfinished).
+    For a parse error (``reparse`` given), when the token occurs more than once, the first occurrence
+    whose prefix reproduces the same error is the bad one (an earlier, valid occurrence leaves the
+    input merely unfinished). The search is bounded: see :func:`_reproducing`. A validation message
+    is no parse error, so the caller passes no ``reparse`` and the first occurrence is taken.
     ``unexpected end of input`` points just past the statement's last token.
     """
     if message.strip() == _END_OF_INPUT:
@@ -187,10 +191,37 @@ def locate(stmt: Statement, message: str, reparse: Reparse) -> int:
         hits = _occurrences(stmt.text, spelling)
         if not hits:
             continue
-        for at in hits:
-            if reparse(stmt.text[: at + len(spelling)]) == message:
-                return at
+        if reparse is not None:
+            found = _reproducing(stmt.text, [at + len(spelling) for at in hits], message, reparse)
+            if found is not None:
+                return hits[found]
         if message.startswith("duplicate") and len(hits) > 1:
             return hits[1]  # the first repeat is the duplicate
         return hits[0]
     return 0
+
+
+def _reproducing(text: str, ends: list[int], message: str, reparse: Reparse) -> int | None:
+    """The index of the first prefix ``text[:ends[i]]`` that Cedar fails on with ``message``.
+
+    Up to :data:`_LINEAR` prefixes are tried in order. With more, a binary search: Cedar reports only
+    its first error, so every prefix that reaches the bad token fails with the same message and every
+    shorter one does not, and at most about log2(n) prefixes are parsed. The loader holds its lock
+    while it places an error, so the number of parses must not grow with the occurrences.
+    """
+
+    def same(i: int) -> bool:
+        return reparse(text[: ends[i]]) == message
+
+    if len(ends) <= _LINEAR:
+        return next((i for i in range(len(ends)) if same(i)), None)
+    lo, hi = 0, len(ends) - 1
+    if not same(hi):
+        return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if same(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo

@@ -498,7 +498,7 @@ class _Load:
                 continue
             reported.add((index, message))
             name = p.meta.id if p.meta is not None else f"#{index}"
-            self.at(p.unit, p.stmt, locate(p.stmt, message, _reparse), f"rule {name}: {message}")
+            self.at(p.unit, p.stmt, locate(p.stmt, message, None), f"rule {name}: {message}")
         self.errors.sort(key=_error_order)
 
     # ---- outcomes
