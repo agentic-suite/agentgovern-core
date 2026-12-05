@@ -149,6 +149,21 @@ def test_evaluate_still_returns_a_deny_and_never_raises(configured: Any) -> None
     assert agentgovern.evaluate(make_action("Write")).outcome is Outcome.DENY
 
 
+def test_a_retried_call_records_the_allow_that_lets_the_tool_run(configured: Any) -> None:
+    """M3-CR-REF-7: the refusal says ``retryable=true``; the loop retries the same Action, as told. The
+    allow it then gets is recorded, not dropped as a duplicate of the first deny."""
+    decider = FixedDecider(None)  # the engine fails once: engine_unavailable
+    store = configured(decider)
+    action = make_action()
+    with pytest.raises(agentgovern.Refused) as caught:
+        agentgovern.enforce(action)
+    assert caught.value.refusal.retryable
+    decider.outcome = Outcome.ALLOW
+    assert agentgovern.enforce(action).outcome is Outcome.ALLOW
+    got = [(r["type"], r["payload"]["decision"]["outcome"]) for r in records(store)]
+    assert got == [("agentgovern.denied.v1", "deny"), ("agentgovern.decision.evaluated.v1", "allow")]
+
+
 # ---- 3.23: a custom loop replans around a refusal ------------------------------------------------
 
 
