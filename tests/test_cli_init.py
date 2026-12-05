@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,31 @@ def test_init_yes_writes_then_uninstall_restores(project: Path) -> None:
         ".agentgovern/secrets",
     }
     assert {k: v for k, v in after.items() if k not in kept} == before
+
+
+def test_uninstall_keeps_the_policy_init_files_and_names_the_policy_root(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """M3-CR-T49-8 (owner decision 2026-12-04): policy init's files are the owner's policy."""
+    tools_dir = Path(__file__).resolve().parent / "fixtures" / "decide" / "tools"
+    root = project / ".agentgovern" / "policy"
+    assert main(["init", "--yes", "--posture", "balanced"]) == 0
+    monkeypatch.setenv("AGENTGOVERN_HOME", str(project / ".agentgovern"))
+    monkeypatch.delenv("AGENTGOVERN_POLICY_PATH", raising=False)
+    monkeypatch.delitem(sys.modules, "shop_tools", raising=False)
+    monkeypatch.chdir(tools_dir)
+    try:
+        assert main(["policy", "init", "--from-tools", "shop_tools:TOOLS", "--policy", str(root)]) == 0
+    finally:
+        sys.modules.pop("shop_tools", None)
+    monkeypatch.chdir(project)
+    written = {name: (root / name).read_bytes() for name in ("tools.toml", "tools.cedar")}
+    capsys.readouterr()
+    assert main(["uninstall", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert out.count(f"keep {root}") == 1
+    assert f"  keep {root}: it holds policy files agentgovern init did not write\n" in out
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
 
 
 def test_init_posture_and_enforce(project: Path) -> None:

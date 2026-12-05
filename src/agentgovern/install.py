@@ -16,7 +16,9 @@ Uninstall end state: every touched file is restored byte for byte with its prior
 created is removed, the backups are removed, then the manifest (last of the install files), then every
 directory init created, deepest first, but only if empty. A non-empty directory (for example ``logs/``
 after the log file was written) is kept and reported in ``Result.kept``. A store directory that existed
-before ``init`` is never removed.
+before ``init`` is never removed. Files in the store's policy root that the plan did not write (``policy
+init --from-tools``, or the owner's own) are the owner's policy: uninstall keeps them and the plan names
+the policy root it leaves in place in one line (design/decide.md §14).
 
 Profiles (PRD 05 X-2 names them; no PRD defines their settings, so M0 keeps the differences minimal and
 they are config presets only, design §12.3). Order of precedence: profile < ``--posture`` < ``--set``.
@@ -130,6 +132,10 @@ class UninstallPlan:
     undo: tuple[PlannedUndo, ...]
     created_dirs: tuple[Path, ...]
     manifest: Path
+    #: The store's policy root when it holds files the install plan did not write (``policy init
+    #: --from-tools``, or the owner's own): they are the owner's policy, so uninstall leaves the root
+    #: and those files in place and says so (design/decide.md §14, owner decision 2026-12-04).
+    policy_kept: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -544,6 +550,8 @@ def render_plan(plan: Plan | UninstallPlan) -> str:
             lines.append(f"  {u.action} {u.path}")
         lines += [f"  remove directory {d} if empty" for d in plan.created_dirs]
         lines.append(f"  remove {plan.manifest} last")
+        if plan.policy_kept is not None:
+            lines.append(f"  keep {plan.policy_kept}: it holds policy files agentgovern init did not write")
         for u in plan.undo:
             lines += ["", u.diff.rstrip("\n") if u.diff else f"(no changes to {u.path})"]
     text = redact_text("\n".join(lines) + "\n")
@@ -714,7 +722,20 @@ def plan_uninstall(project_dir: Path) -> UninstallPlan:
         else:
             undo.append(PlannedUndo(path, "remove", None, None, current, _diff(path, current, None), None))
     dirs = tuple(_from_key(project_dir, d) for d in manifest["created_dirs"])
-    return UninstallPlan(project_dir, store, tuple(undo), dirs, store / "install" / "manifest.json")
+    kept = _policy_kept(store, {u.path for u in undo})
+    return UninstallPlan(project_dir, store, tuple(undo), dirs, store / "install" / "manifest.json", kept)
+
+
+def _policy_kept(store: Path, planned: set[Path]) -> Path | None:
+    """The store's policy root when it holds an entry the install plan did not write, else None."""
+    root = store / POLICY_DIR
+    if root.is_symlink() or not root.is_dir():
+        return None
+    try:
+        others = [p for p in root.iterdir() if p not in planned]
+    except OSError:
+        return root  # it cannot be listed, so it is not known to hold only the plan's files
+    return root if others else None
 
 
 def apply_uninstall(
