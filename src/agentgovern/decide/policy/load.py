@@ -9,8 +9,11 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   file, line, column, text and annotations, the manifest, the ``PolicyRef`` and the pins. The loader
   swaps it in one assignment.
 * **Reload (Q13).** Each call compares a stat fingerprint (name, size, mtime_ns, inode of the root
-  and every entry in it); only a change reads again. :meth:`~PolicyLoader.reload` forces a read
-  (``agentgovern reload``, SIGHUP).
+  and every entry in it); only a change reads again. A same-size rewrite in the same timestamp tick
+  keeps that fingerprint, so a policy file whose mtime was within :data:`RACY_NS` of the load is
+  "racy": its bytes are compared with the loaded digest on each call until its tick is past. Files
+  older than that cost a stat only. :meth:`~PolicyLoader.reload` forces a read (``agentgovern
+  reload``, SIGHUP).
 * **Malformed (DE-11).** A failed load gives :class:`Failed`; the engine sees ``Unavailable`` and
   denies every call ``policy_unavailable`` (``engine_unavailable`` when the fault is ours: the binding,
   the schema or a shipped file). A later good load replaces it. Every error carries file, line and
@@ -36,6 +39,7 @@ import os
 import re
 import stat
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
@@ -86,6 +90,13 @@ PRESET_LABEL = "agentgovern:presets/{}.cedar"
 SchemaComposer = Callable[[bytes | None], tuple[str, frozenset[str]]]
 Code = Literal["policy_unavailable", "policy_invalid", "engine_unavailable"]
 Fingerprint = tuple[tuple[str, int, int, int], ...]
+
+#: How long after a file's mtime a rewrite may still leave the same mtime: above the coarsest timestamp
+#: granularity a policy root may sit on (FAT 2 s; HFS+ and some network filesystems 1 s; ext4 stamps
+#: from a kernel clock that moves every few milliseconds).
+RACY_NS = 2_000_000_000
+#: The wall clock the racy check reads (file times are wall-clock times); a seam for tests.
+_wall_ns = time.time_ns
 
 _FOR_ACTION = re.compile(r' for Agentgovern::Action::"[^"]*"')
 _FOR_POLICY = re.compile(r"^for policy `[^`]*`, ")
@@ -308,7 +319,7 @@ class _Load:
             name = entry.name
             if name.startswith("."):
                 continue
-            if not (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
+            if not _policy_name(name):
                 extras.append(name if entry.is_file() else f"{name}/")
             elif _regular(entry):
                 found[name] = Path(entry.path)
@@ -662,6 +673,8 @@ class PolicyLoader:
         self._lock = threading.Lock()
         self._fingerprint: Fingerprint | None = None
         self._result: Loaded | None = None
+        #: Policy files loaded within RACY_NS of their mtime: name -> (loaded digest or None, mtime).
+        self._racy: dict[str, tuple[str | None, int]] = {}
         self._last_good = previous
         self._last_failed: str | None = None
         self._outbox: list[EventPayload] = []
@@ -676,17 +689,20 @@ class PolicyLoader:
         return self._result
 
     def current(self) -> Snapshot | Unavailable:
-        """The snapshot to decide with, read again only when the fingerprint changed."""
+        """The snapshot to decide with, read again only when the fingerprint changed or a racy file's
+        bytes differ from what was loaded."""
         with self._lock:
+            since = _wall_ns()
             found = fingerprint(self._root.path)
-            if self._result is None or found != self._fingerprint:
-                self._load(found)
+            if self._result is None or found != self._fingerprint or self._racy_changed(since):
+                self._load(found, since)
             return _for_engine(self._result)
 
     def reload(self) -> Snapshot | Unavailable:
         """Read the root again whatever the fingerprint says (``agentgovern reload``, SIGHUP)."""
         with self._lock:
-            self._load(fingerprint(self._root.path))
+            since = _wall_ns()
+            self._load(fingerprint(self._root.path), since)
             return _for_engine(self._result)
 
     def drain_events(self) -> list[EventPayload]:
@@ -707,15 +723,39 @@ class PolicyLoader:
             self._last_good = previous
             if self._result is not None:
                 self._result = self._fingerprint = self._last_failed = None
+                self._racy = {}
                 self._outbox = []
 
-    def _load(self, found: Fingerprint) -> None:
+    def _load(self, found: Fingerprint, since: int) -> None:
+        """Load, and keep the fingerprint taken before it (a change during the load shows next call).
+        ``since`` is the wall time taken before that fingerprint, so before any byte was read."""
         try:
             result = load(self._root, self._settings, compose=self._compose)
         except Exception as exc:  # the loader never raises into the engine (§8)
             result = _broken(self._root, self._settings, exc)
         previous, self._result, self._fingerprint = self._result, result, found
+        self._racy = _racy(found, result.files, since)
         self._note(previous, result)
+
+    def _racy_changed(self, now: int) -> bool:
+        """Whether a racy file's bytes differ from the bytes loaded (or cannot be compared).
+
+        ``now`` was read before this check reads any file. A file whose mtime is more than
+        :data:`RACY_NS` before ``now`` cannot have been rewritten since with the same mtime without
+        this read seeing it, so once it compares equal it is dropped: from then on stat alone decides.
+        """
+        for name, (digest, mtime) in list(self._racy.items()):
+            if digest is None:
+                return True
+            try:
+                data = (self._root.path / name).read_bytes()
+            except OSError:
+                return True
+            if bytes_digest(data) != digest:
+                return True
+            if mtime < now - RACY_NS:
+                del self._racy[name]
+        return False
 
     def _note(self, previous: Loaded | None, result: Loaded) -> None:
         if isinstance(result, Failed):
@@ -750,6 +790,21 @@ class PolicyLoader:
                 PolicyChanged(from_=self._last_good, to=now, reviewed=False, review="unsigned")
             )
         self._last_good = now
+
+
+def _racy(found: Fingerprint, files: Sequence[FileDigest], since: int) -> dict[str, tuple[str | None, int]]:
+    """The policy files of ``found`` whose mtime is within :data:`RACY_NS` of ``since``, with the
+    digest of the bytes loaded (None when the load did not read the file: it is then read again)."""
+    loaded = {f.path: f.sha256 for f in files}
+    return {
+        name: (loaded.get(name), mtime)
+        for name, _size, mtime, _inode in found[1:]
+        if mtime >= since - RACY_NS and _policy_name(name)
+    }
+
+
+def _policy_name(name: str) -> bool:
+    return not name.startswith(".") and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX))
 
 
 def _for_engine(result: Loaded | None) -> Snapshot | Unavailable:

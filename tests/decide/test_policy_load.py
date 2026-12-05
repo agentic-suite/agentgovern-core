@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import time
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -638,6 +639,85 @@ def test_a_new_file_triggers_a_reload(tmp_path: Path) -> None:
     first = loader.current()
     (root / "more.cedar").write_text("// a new, empty rule file\n", encoding="utf-8")
     assert loader.current().policy.hash != first.policy.hash
+
+
+PERMIT_DELETE = (
+    '@id("r") @reason_code("policy_match")\n'
+    'permit (principal, action == Agentgovern::Action::"fs.delete", resource);\n'
+)
+
+
+def _same_tick_rewrite(path: Path, old: bytes, new: bytes) -> None:
+    """Rewrite in place with the same size, and leave the timestamps as they were: what stat shows for
+    a rewrite in the same tick of a coarse filesystem clock (ext4 stamps mtime from a clock that moves
+    every few milliseconds)."""
+    before = path.stat()
+    data = path.read_bytes()
+    assert len(old) == len(new)
+    with path.open("r+b") as handle:
+        handle.write(data.replace(old, new))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ino,
+    )
+
+
+def _age(root: Path, seconds: int = 3600) -> None:
+    """Move every file's mtime back, as for a policy written long before the engine started."""
+    old = time.time_ns() - seconds * 1_000_000_000
+    for path in root.iterdir():
+        os.utime(path, ns=(old, old))
+
+
+def test_a_same_size_rewrite_in_the_tick_of_the_load_is_seen(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, PERMIT_DELETE)  # written just now, as the owner saves and the agent acts
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    engine = Engine(tmp_path / "store", settings=SETTINGS, source=loader)
+    assert engine.decide(make_action("fs", "delete"), make_ctx()).outcome is Outcome.ALLOW
+    _same_tick_rewrite(root / "rules.cedar", b"permit", b"forbid")
+    d = engine.decide(make_action("fs", "delete"), make_ctx())
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "r")
+
+
+def test_a_racy_file_is_compared_until_its_tick_is_past_then_only_stat_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Steady state stays a stat check: a file is read again only while a same-tick rewrite could
+    still hide behind its mtime, and once the window is past it is never read on a check."""
+    root = _rules_root(tmp_path, PERMIT_DELETE)
+    now = [time.time_ns()]
+    monkeypatch.setattr(load_mod, "_wall_ns", lambda: now[0])
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    first = loader.current()
+    reads: list[str] = []
+    real = Path.read_bytes
+
+    def counting(self: Path) -> bytes:
+        reads.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    assert loader.current() is first
+    assert sorted(set(reads)) == ["policy.toml", "rules.cedar"]  # within the window: compared
+    now[0] += load_mod.RACY_NS + 1_000_000_000
+    assert loader.current() is first  # one last comparison past the window
+    reads.clear()
+    assert loader.current() is first
+    assert reads == []
+
+
+def test_files_older_than_the_window_are_not_read_on_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(GOOD, tmp_path)
+    _age(root)
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    first = loader.current()
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail(f"{self.name} was read"))
+    assert loader.current() is first
 
 
 def test_reload_forces_a_read(tmp_path: Path) -> None:
