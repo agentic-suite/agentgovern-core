@@ -326,7 +326,7 @@ class _Load:
             name = entry.name
             if name.startswith("."):
                 continue
-            if not _policy_name(name):
+            if not policy_name(name):
                 extras.append(name if entry.is_file() else f"{name}/")
             elif _regular(entry):
                 found[name] = Path(entry.path)
@@ -851,11 +851,12 @@ def _racy(found: Fingerprint, files: Sequence[FileDigest], since: int) -> dict[s
     return {
         name: (loaded.get(name), mtime)
         for name, _size, mtime, _inode in found[1:]
-        if mtime >= since - RACY_NS and _policy_name(name)
+        if mtime >= since - RACY_NS and policy_name(name)
     }
 
 
-def _policy_name(name: str) -> bool:
+def policy_name(name: str) -> bool:
+    """Whether the loader reads an entry of this name in a policy root (``uninstall`` asks it too)."""
     return not name.startswith(".") and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX))
 
 
