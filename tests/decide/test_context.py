@@ -9,6 +9,7 @@ tool in the inventory (Q12).
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -38,12 +39,14 @@ POLICY = PolicyRef(version="1", hash="sha256:" + "0" * 64, posture="balanced")
 
 @dataclass(frozen=True)
 class Snap:
-    """A loaded-policy stand-in: the engine reads these four fields (decide/engine.py Snapshot)."""
+    """A loaded-policy stand-in: the engine reads these four fields (decide/engine.py Snapshot), the
+    builder also the inventory's declaration sources when the snapshot has them."""
 
     handles: Any = None
     declared: frozenset[str] = frozenset()
     default: Outcome = Outcome.DENY
     policy: PolicyRef = field(default=POLICY)
+    declared_sources: Mapping[str, str] = field(default_factory=dict)
 
 
 def ctx(*, parent: str | None = None, harness: str = "claude_code") -> RunContext:
@@ -292,6 +295,77 @@ def test_an_undeclared_call_never_borrows_an_inventory_name() -> None:
     inventory = Snap(declared=frozenset({"bash", "refund"}))
     assert request(harness_action("shell.exec", tool="bash"), snapshot=inventory).resource_type == "Tool"
     assert request(harness_action("tool.money", tool="refund"), snapshot=inventory).resource_type == "Tool"
+
+
+#: An MCP server's write tool: the server chose its name and its hints (design/intake.md Q17).
+WRITE_HINTS = {"annotations": {"readOnlyHint": False, "idempotentHint": True}}
+
+
+def _mcp_and_builder(name: str) -> tuple[Action, Action]:
+    @declare(action_class="read")
+    def owned() -> None: ...
+
+    return declared_action(Tool(name, WRITE_HINTS), name), declared_action(owned, name)
+
+
+@pytest.mark.parametrize("sources", [{"lookup_order": "builder"}, {}])
+def test_an_mcp_tool_never_borrows_a_builder_tool_of_the_inventory(sources: dict[str, str]) -> None:
+    """M3-CR-CTX-2: MCP annotations are untrusted hints and the server picks the name, so an MCP tool
+    named like an inventory tool the owner's code declared is a plain Tool. An entry that records no
+    source is the owner's code (builder)."""
+    inventory = Snap(declared=frozenset({"lookup_order"}), declared_sources=sources)
+    mcp, owned = _mcp_and_builder("lookup_order")
+    assert mcp.resource.attributes["declaration"]["source"] == "mcp_annotation"
+    assert request(mcp, snapshot=inventory).resource_type == "Tool"
+    assert request(owned, snapshot=inventory).resource_type == "DeclaredTool"
+
+
+def test_an_mcp_tool_of_the_inventory_is_a_declared_tool_for_an_mcp_call_only() -> None:
+    sources = {"send_receipt": "mcp_annotation"}
+    inventory = Snap(declared=frozenset({"send_receipt"}), declared_sources=sources)
+    mcp, owned = _mcp_and_builder("send_receipt")
+    assert request(mcp, snapshot=inventory).resource_type == "DeclaredTool"
+    assert request(owned, snapshot=inventory).resource_type == "Tool"
+
+
+def _store_with_inventory(tmp_path: Path, tools: str, rules: str) -> Path:
+    store = tmp_path / "store"
+    root = store / "policy"
+    root.mkdir(parents=True, mode=0o700)
+    files = {
+        "policy.toml": 'version = "1"\nposture = "balanced"\nschema = "agentgovern.cedar-schema.v1"\n'
+        'default = "ask"\n',
+        "tools.toml": tools,
+        "tools.cedar": rules,
+    }
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+        os.chmod(root / name, 0o600)
+    return store
+
+
+def test_the_loader_keeps_the_inventory_sources_so_an_mcp_tool_cannot_borrow_a_permit(tmp_path: Path) -> None:
+    """M3-CR-CTX-2 end to end: what ``policy init --from-tools`` writes for a builder read tool, then an
+    MCP write tool under the same name. It asks like any MCP write tool; it does not get the permit."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.lookup_order]\naction_class = "read"\nsource = "builder"\n\n'
+        '[tools.send_receipt]\naction_class = "write"\nsource = "mcp_annotation"\n',
+        '@id("tools.lookup_order") @reason_code("policy_match")\n'
+        'permit (principal, action, resource == Agentgovern::DeclaredTool::"lookup_order");\n'
+        '@id("tools.send_receipt") @reason_code("policy_match")\n'
+        'permit (principal, action, resource == Agentgovern::DeclaredTool::"send_receipt");\n',
+    )
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+    mcp, owned = _mcp_and_builder("lookup_order")
+    assert (engine.decide(owned, owned.ctx).outcome, engine.decide(owned, owned.ctx).matched_rule) == (
+        Outcome.ALLOW,
+        "tools.lookup_order",
+    )
+    borrowed = engine.decide(mcp, mcp.ctx)
+    assert (borrowed.outcome, borrowed.reason_code) == (Outcome.ASK, "default_ask")
+    receipt, _ = _mcp_and_builder("send_receipt")
+    assert engine.decide(receipt, receipt.ctx).matched_rule == "tools.send_receipt"
 
 
 # ---- path scope: lexical, no filesystem (§6.2) --------------------------------------------------------

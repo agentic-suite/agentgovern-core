@@ -4,7 +4,8 @@
 action's pair and every shell segment); the builder gives each one its request:
 
 * principal: ``RunContext.agent_id``; action: the pair; resource: the tool, as ``DeclaredTool`` only
-  when the call carries a declaration and the name is in the declared-tool inventory (§6.3, Q12);
+  when the name is in the declared-tool inventory and the call carries a declaration from the source
+  the inventory records for it (§6.3, Q12);
 * context: exactly the attributes of ``type Context`` in the base schema (:data:`CONTEXT_ATTRIBUTES`),
   each from one source, with a fixed value when the source is missing or holds something else.
 
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from agentgovern.action import load_vocabulary
 from agentgovern.decide.candidate import Request, SessionState
+from agentgovern.decide.policy.tools import DEFAULT_SOURCE
 from agentgovern.decision import Criticality
 from agentgovern.redact import placeholder_count
 
@@ -132,6 +134,17 @@ def _one_of(value: object, allowed: frozenset[str]) -> str:
     return value if isinstance(value, str) and value in allowed else UNKNOWN
 
 
+def _is_inventory_tool(tool: str, declaration: Mapping[str, Any] | None, snapshot: Snapshot) -> bool:
+    """The call is the tool the inventory lists (§6.3, Q12): in it by name, with a declaration from the
+    source the entry records (``builder`` when it records none). An MCP server picks its tools' names
+    and its annotations are hints, so its tool never takes the name of one the owner's code declared."""
+    if declaration is None or tool not in snapshot.declared:
+        return False
+    sources = getattr(snapshot, "declared_sources", None)  # the loader's snapshot has them
+    expected = sources.get(tool, DEFAULT_SOURCE) if isinstance(sources, Mapping) else DEFAULT_SOURCE
+    return bool(declaration.get("source") == expected)
+
+
 class ContextBuilder:
     """The request builder of one store. ``policy_root`` is the root outside the store, if any."""
 
@@ -182,7 +195,7 @@ class ContextBuilder:
             "harness": ctx.harness.name.value,
             "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
         }
-        declared_tool = declaration is not None and tool in snapshot.declared
+        declared_tool = _is_inventory_tool(tool, declaration, snapshot)
         return Request(
             principal=ctx.agent_id,
             pair=pair,

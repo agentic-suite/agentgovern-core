@@ -16,7 +16,7 @@ from agentgovern.decide import context, schema
 from agentgovern.decide.engine import Settings
 from agentgovern.decide.policy.load import Failed, Snapshot, load
 from agentgovern.decide.policy.root import PolicyRoot
-from agentgovern.decide.policy.tools import ToolsError, compose, declared_tools
+from agentgovern.decide.policy.tools import ToolsError, compose, declared_sources, declared_tools
 from tests.decide.test_context import STATE, harness_action
 
 pytestmark = pytest.mark.req("DE-11", "BX-3")
@@ -52,6 +52,24 @@ def _root(tmp_path: Path, tools: str | None = INVENTORY, extra: str = "") -> Pol
 def test_declared_names_skip_unknown_tools() -> None:
     assert declared_tools(INVENTORY.encode()) == frozenset({"refund", "lookup_order"})
     assert declared_tools(b"") == frozenset()
+
+
+def test_each_declared_tool_keeps_its_source_and_an_entry_without_one_is_the_owners_code() -> None:
+    """M3-CR-CTX-2: the request builder matches a call's declaration source against these."""
+    text = INVENTORY + '\n[tools.send_receipt]\naction_class = "write"\nsource = "mcp_annotation"\n'
+    text += '\n[tools.odd]\naction_class = "read"\nsource = 3\n'
+    assert declared_sources(text.encode()) == {
+        "refund": "builder",
+        "lookup_order": "builder",
+        "send_receipt": "mcp_annotation",
+        "odd": "",  # not text: no call's declaration has it
+    }
+
+
+def test_the_snapshot_holds_the_inventory_sources(tmp_path: Path) -> None:
+    snap = load(_root(tmp_path), Settings())
+    assert isinstance(snap, Snapshot), getattr(snap, "errors", snap)
+    assert dict(snap.declared_sources) == {"refund": "builder", "lookup_order": "builder"}
 
 
 def test_compose_uses_the_schema_module() -> None:
