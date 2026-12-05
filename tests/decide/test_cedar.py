@@ -15,9 +15,10 @@ from typing import Any
 
 import pytest
 
-from agentgovern.decide import cedar, failure, schema
+from agentgovern.decide import cedar, failure, gate, schema
 from agentgovern.decide.candidate import Request, RuleKind
 from agentgovern.decide.combine import combine
+from agentgovern.decide.shape import shape
 from agentgovern.decision import Criticality, Outcome
 
 pytestmark = pytest.mark.req("DE-10", "DE-2", "DE-7")
@@ -116,6 +117,32 @@ def test_rules_know_which_dimensions_they_read(handles: cedar.Handles) -> None:
     assert rules["allow.reads"].reads == {"action"}
     assert rules["ask.writes"].reads == {"action", "environment"}
     assert rules["deny.probation"].reads == {"session_state"}
+
+
+def test_a_rule_that_tests_the_action_in_its_condition_reads_the_action() -> None:
+    """M3-CR-ENG-5: ``action in [...]`` in a ``when`` reads the action as much as a scoped one does."""
+    text = (
+        '@id("ask.money") @reason_code("human_gate_required") permit (principal, action, resource)\n'
+        'when { action in [Agentgovern::Action::"payment.charge"] || context.action_class == "money" };\n'
+        '@id("deny.prod") @reason_code("policy_match") forbid (principal, action, resource)\n'
+        'when { context.environment == "prod" };'
+    )
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    assert loaded.owner.rules["ask.money"].reads == {"action", "action_class"}
+    assert loaded.owner.rules["deny.prod"].reads == {"environment"}
+
+
+def test_the_shipped_gate_rules_that_test_the_action_read_it() -> None:
+    owner = '@id("allow.all") @reason_code("policy_match") permit (principal, action, resource);'
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=owner, gate_text=gate.gate_text())
+    assert loaded.gate.rules["gate.money"].reads == {"action", "action_class"}
+    assert loaded.gate.rules["gate.irreversible"].reads == {"action", "action_class", "risk"}
+    money = cedar.evaluate(loaded, request("payment.charge", risk=3), default=Outcome.DENY)
+    decided = shape(combine(money), policy=None)
+    assert decided.matched_rule == "gate.money"
+    contribution = {f.dimension: f.contribution for f in decided.factors}
+    assert contribution["action"] == "matched"  # it was "input": the scope is (principal, action, resource)
+    assert contribution["environment"] == "input"
 
 
 def test_empty_sets_load() -> None:

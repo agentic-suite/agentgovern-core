@@ -256,7 +256,8 @@ def _index(positional: str) -> int | None:
 
 
 def _reads(policy: Mapping[str, Any]) -> frozenset[str]:
-    """The factor dimensions a rule reads: ``action`` when its scope names one, and each context attribute."""
+    """The factor dimensions a rule reads: ``action`` when its scope or a condition tests it, and each
+    context attribute."""
     found: set[str] = set()
     if policy.get("action", {}).get("op") != "All":
         found.add("action")
@@ -264,6 +265,8 @@ def _reads(policy: Mapping[str, Any]) -> frozenset[str]:
     while stack:
         node = stack.pop()
         if isinstance(node, Mapping):
+            if node.get("Var") == "action":  # ``action in [...]`` or ``action == ...`` in a when/unless
+                found.add("action")
             for op in (".", "has"):
                 access = node.get(op)
                 if isinstance(access, Mapping) and access.get("left") == {"Var": "context"}:
