@@ -325,6 +325,19 @@ def test_path_scope(target: str, want: str) -> None:
     assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == want
 
 
+@pytest.mark.parametrize("root", ["/", "//", "/.", "/srv/.."])
+@pytest.mark.parametrize("target", ["/etc/cron.d/x", "/root/.ssh/authorized_keys", "src/app.py"])
+def test_a_project_at_the_filesystem_root_is_never_the_project_scope(root: str, target: str) -> None:
+    """M3-CR-CTX-1: a hook frame with no cwd, or a process whose cwd is ``/``, has project ``/``. That
+    project would hold every path, so balanced would allow writes anywhere: it is ``outside`` instead."""
+    store = ("/srv/app/.agentgovern",)
+    assert context.path_scope(target, project=root, protected=store) == "outside"
+    assert context.path_scope("/srv/app/.agentgovern/x", project=root, protected=store) == "store"
+    run = ctx().model_copy(update={"project": root})
+    got = request(harness_action(target=target), run=run)
+    assert got.context["path_scope"] == "outside"
+
+
 def test_the_policy_root_is_protected_like_the_store() -> None:
     assert (
         context.path_scope("/etc/agentgovern/policy/x.cedar", project=PROJECT, protected=(STORE,))

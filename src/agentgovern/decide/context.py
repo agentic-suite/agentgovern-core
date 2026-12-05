@@ -95,8 +95,10 @@ def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
     ``store`` when it is inside the store or the policy root (``protected``), compared case- and
     Unicode-form-insensitively so a differently spelled path to the same directory on macOS is still
     caught; ``project`` when it is inside ``RunContext.project``, compared exactly so the scope is never
-    widened; ``outside`` otherwise. A target with no ``/`` (a command word, a host, a tool name) is
-    ``none``; one that holds a redaction placeholder or starts with ``~`` is ``unknown``.
+    widened; ``outside`` otherwise. A project that is the filesystem root (a hook frame with no cwd, a
+    process started in ``/``) would hold every path, so it holds none. A target with no ``/`` (a command
+    word, a host, a tool name) is ``none``; one that holds a redaction placeholder or starts with ``~``
+    is ``unknown``.
     """
     if placeholder_count(target) or target.startswith("~"):
         return UNKNOWN
@@ -109,7 +111,8 @@ def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
     folded = _fold(path)
     if any(_within(folded, _fold(_lexical(root))) for root in protected if root.startswith("/")):
         return "store"
-    if _within(path, _lexical(project)):
+    project_root = _lexical(project)
+    if project_root != "/" and _within(path, project_root):
         return "project"
     return "outside"
 
