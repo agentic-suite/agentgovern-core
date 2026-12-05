@@ -1,19 +1,195 @@
 """Cedar requests from an Action, its RunContext and session state (design/decide.md §5.3, §6.2; WBS 3.8).
 
-:func:`open_builder` is the seam the engine opens once per store, the first time a loaded policy needs
-a request. Until 3.8 lands there is no builder, so opening one fails and the engine denies
-``engine_unavailable``.
+:func:`open_builder` is the seam the engine opens once per store. The engine picks the known pairs (the
+action's pair and every shell segment); the builder gives each one its request:
+
+* principal: ``RunContext.agent_id``; action: the pair; resource: the tool, as ``DeclaredTool`` only
+  when the call carries a declaration and the name is in the declared-tool inventory (§6.3, Q12);
+* context: exactly the attributes of ``type Context`` in the base schema (:data:`CONTEXT_ATTRIBUTES`),
+  each from one source, with a fixed value when the source is missing or holds something else.
+
+The engine sees the action, never the prompt (DE-5): the request is built from the pair, the resource's
+tool, target, environment, data class and declaration, the run context's agent, project, harness and
+parent, the registry's session state and the config. Arguments, prompts, labels, transcripts and tool
+output are never read.
 """
 
 from __future__ import annotations
 
+import os
+import posixpath
+import unicodedata
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from agentgovern.action import load_vocabulary
+from agentgovern.decide.candidate import Request, SessionState
+from agentgovern.decision import Criticality
+from agentgovern.redact import placeholder_count
 
 if TYPE_CHECKING:
-    from agentgovern.decide.engine import RequestBuilder, Settings
+    from agentgovern.action import Action
+    from agentgovern.context import RunContext
+    from agentgovern.decide.engine import Settings, Snapshot
+
+__all__ = [
+    "ACTION_CLASSES",
+    "CONTEXT_ATTRIBUTES",
+    "DATA_CLASSES",
+    "ENVIRONMENTS",
+    "ContextBuilder",
+    "open_builder",
+    "path_scope",
+]
+
+UNKNOWN = "unknown"
+#: The attributes of ``type Context`` in ``agentgovern.cedar-schema.v1``, in schema order.
+CONTEXT_ATTRIBUTES = (
+    "tool_category",
+    "action_class",
+    "environment",
+    "data_class",
+    "agent_class",
+    "risk",
+    "human_gate",
+    "declared",
+    "target",
+    "path_scope",
+    "harness",
+    "session",
+)
+ACTION_CLASSES = frozenset({"read", "write", "external_send", "irreversible", "money", UNKNOWN})
+ENVIRONMENTS = frozenset({"dev", "test", "staging", "prod", UNKNOWN})
+DATA_CLASSES = frozenset({"public", "internal", "customer", "secret", UNKNOWN})
+#: Where a declaration may come from (design/intake.md §14); ``default`` means none was made.
+_DECLARATION_SOURCES = frozenset({"builder", "mcp_annotation"})
+_RISK = {c: i for i, c in enumerate(Criticality)}  # none 0, low 1, med 2, high 3, critical 4
+#: The policy root may live outside the store (§9.1); it is protected like the store (Q27).
+POLICY_PATH_ENV = "AGENTGOVERN_POLICY_PATH"
 
 
-def open_builder(store: Path, settings: Settings) -> RequestBuilder:
-    """The request builder for ``store``: the §6.2 context of each known pair."""
-    raise NotImplementedError("Cedar requests are built from WBS item 3.8")
+# ---- path scope ---------------------------------------------------------------------------------
+
+
+def _lexical(path: str) -> str:
+    """An absolute path with ``.`` and ``..`` resolved and leading slashes collapsed to one.
+
+    POSIX lets ``//x`` differ from ``/x``, but Linux and macOS treat them alike, so they compare alike.
+    """
+    return posixpath.normpath("/" + path.lstrip("/"))
+
+
+def _within(path: str, root: str) -> bool:
+    return root in (path, "/") or path.startswith(root + "/")
+
+
+def _fold(path: str) -> str:
+    """Case and Unicode form folded, as a case-insensitive, normalization-insensitive disk sees it."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
+    """Where a target path points, by text alone: no filesystem access, symlinks not followed (§6.2).
+
+    ``store`` when it is inside the store or the policy root (``protected``), compared case- and
+    Unicode-form-insensitively so a differently spelled path to the same directory on macOS is still
+    caught; ``project`` when it is inside ``RunContext.project``, compared exactly so the scope is never
+    widened; ``outside`` otherwise. A target with no ``/`` (a command word, a host, a tool name) is
+    ``none``; one that holds a redaction placeholder or starts with ``~`` is ``unknown``.
+    """
+    if placeholder_count(target) or target.startswith("~"):
+        return UNKNOWN
+    if target.startswith("/"):
+        path = _lexical(target)
+    elif "/" in target:
+        path = _lexical(f"{project}/{target}")
+    else:
+        return "none"
+    folded = _fold(path)
+    if any(_within(folded, _fold(_lexical(root))) for root in protected if root.startswith("/")):
+        return "store"
+    if _within(path, _lexical(project)):
+        return "project"
+    return "outside"
+
+
+# ---- the builder --------------------------------------------------------------------------------
+
+
+def _declaration(action: Action) -> Mapping[str, Any] | None:
+    """The declaration intake attached, when one was made (builder or MCP annotation)."""
+    found = action.resource.attributes.get("declaration")
+    if isinstance(found, Mapping) and found.get("source") in _DECLARATION_SOURCES:
+        return found
+    return None
+
+
+def _one_of(value: object, allowed: frozenset[str]) -> str:
+    return value if isinstance(value, str) and value in allowed else UNKNOWN
+
+
+class ContextBuilder:
+    """The request builder of one store. ``policy_root`` is the root outside the store, if any."""
+
+    def __init__(self, store: Path, settings: Settings, *, policy_root: str | None = None) -> None:
+        self._settings = settings
+        self._environment = _one_of(settings.environment, ENVIRONMENTS)
+        roots = [str(store.absolute())]  # <store>/policy/ is inside it
+        if policy_root:
+            roots.append(os.path.abspath(policy_root))
+        self._protected = tuple(roots)
+
+    def _environment_of(self, action: Action) -> str:
+        """Owner code's ``resource.environment``, else ``[policy] environment`` (Q9)."""
+        given = action.resource.environment
+        if given == UNKNOWN:
+            return self._environment
+        return _one_of(given, ENVIRONMENTS)  # a value that is not an environment is never widened
+
+    def request(
+        self, action: Action, ctx: RunContext, pair: str, state: SessionState, snapshot: Snapshot
+    ) -> Request:
+        domain, _, verb = pair.partition(".")
+        settings = self._settings
+        risk = load_vocabulary().risk(domain, verb, settings.risk, disabled_domains=settings.disabled_domains)
+        declaration = _declaration(action)
+        gate = (
+            "default"
+            if declaration is None or declaration.get("human_gate", "default") == "default"
+            else "required"
+        )
+        target = action.resource.target or UNKNOWN
+        tool = action.resource.tool
+        values: dict[str, Any] = {
+            "tool_category": domain,
+            "action_class": UNKNOWN
+            if declaration is None
+            else _one_of(declaration.get("action_class"), ACTION_CLASSES),
+            "environment": self._environment_of(action),
+            "data_class": _one_of(action.resource.data_class, DATA_CLASSES),
+            "agent_class": state.agent_class or UNKNOWN,  # the registry's, never the harness's (Q10)
+            "risk": _RISK[risk],
+            "human_gate": gate,
+            "declared": declaration is not None,
+            "target": target,
+            "path_scope": path_scope(target, project=ctx.project, protected=self._protected),
+            "harness": ctx.harness.name.value,
+            "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
+        }
+        declared_tool = declaration is not None and tool in snapshot.declared
+        return Request(
+            principal=ctx.agent_id,
+            pair=pair,
+            resource=tool,
+            resource_type="DeclaredTool" if declared_tool else "Tool",
+            context={name: values[name] for name in CONTEXT_ATTRIBUTES},
+        )
+
+
+def open_builder(store: Path, settings: Settings) -> ContextBuilder:
+    """The request builder for ``store``: the §6.2 context of each known pair.
+
+    The policy root named by ``AGENTGOVERN_POLICY_PATH`` is protected like the store (Q27).
+    """
+    return ContextBuilder(store, settings, policy_root=os.environ.get(POLICY_PATH_ENV) or None)

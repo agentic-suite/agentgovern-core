@@ -832,7 +832,7 @@ def generated_assets() -> dict[str, str]:
         "share/man/man1/agentgovern.1": manpage(),
         "docs/reference/exit-codes.md": exit_code_doc(),
         "docs/reference/reason-codes.md": reason_code_doc(),
-        "src/agentgovern/" + "/".join(schema.SCHEMA_PATH): schema.render_base(load_vocabulary()),
+        **schema.generated_files(load_vocabulary()),  # the Cedar schema and its copy under schemas/
     }
 
 

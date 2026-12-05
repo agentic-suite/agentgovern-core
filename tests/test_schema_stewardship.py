@@ -244,3 +244,115 @@ def test_ci_never_cancels_or_replaces_a_push_run() -> None:
     group = next(line for line in text.splitlines() if line.strip().startswith("group:"))
     assert "github.event_name == 'pull_request' && github.ref || github.sha" in group
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text
+
+
+# --- the Cedar schema copy (design/decide.md §10.3, Q30): additions stay vN, removals need vN+1 ----
+
+CEDAR = """\
+// agentgovern.policy.v1
+namespace Agentgovern {
+  entity Agent;  // id = agent_id
+  type Context = {
+    risk: Long,  // 0 to 4
+    target: String,
+  };
+  action "fs";
+  action "fs.read" in ["fs"] appliesTo { principal: [Agent], resource: [Agent], context: Context };
+}
+"""
+LIST_ACTION = (
+    '  action "fs.list" in ["fs"] appliesTo { principal: [Agent], resource: [Agent], context: Context };\n'
+)
+
+
+def _cedar(repo: Path, schema_id: str, text: str, n: int = 1) -> Path:
+    path = repo / "schemas" / f"{schema_id}.cedarschema"
+    path.write_text(text, encoding="utf-8")
+    _log(repo, schema_id, n)
+    return path
+
+
+@pytest.fixture
+def cedar_repo(repo: Path) -> Path:
+    """``repo`` whose base also ships ``agentgovern.policy.v1.cedarschema``."""
+    _cedar(repo, "agentgovern.policy.v1", CEDAR)
+    _ship(repo, "cedar")
+    return repo
+
+
+def _edit(repo: Path, old: str, new: str) -> None:
+    path = repo / "schemas" / "agentgovern.policy.v1.cedarschema"
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def test_a_new_cedar_schema_needs_a_changelog(repo: Path) -> None:
+    _cedar(repo, "agentgovern.policy.v1", CEDAR)
+    assert check.check(repo, "main") == []
+    (repo / "schemas" / "CHANGELOG.agentgovern.policy.v1.md").unlink()
+    assert any("missing changelog" in p for p in check.check(repo, "main"))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("    target: String,\n", "    target: String,\n    harness: String,\n"),
+        ('  action "fs.read"', LIST_ACTION + '  action "fs.read"'),
+        ("  entity Agent;  // id = agent_id\n", "  entity Agent;  // the agent id\n  entity Tool;\n"),
+        ("resource: [Agent]", "resource: [Agent, Tool]"),
+    ],
+)
+def test_an_addition_to_a_shipped_cedar_schema_stays_in_its_version(
+    cedar_repo: Path, old: str, new: str
+) -> None:
+    _edit(cedar_repo, old, new)
+    assert check.check(cedar_repo, "main") == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "lost"),
+    [
+        ("    target: String,\n", "", "type Context.target: String"),
+        ("    risk: Long,", "    risk: String,", "type Context.risk: Long"),
+        ("    risk: Long,", "    risk?: Long,", "type Context.risk: Long"),
+        ('  action "fs.read" in ["fs"]', '  action "fs.read"', "action fs.read in fs"),
+        ("resource: [Agent]", "resource: []", "action fs.read resource Agent"),
+        ("  entity Agent;  // id = agent_id\n", "", "entity Agent"),
+    ],
+)
+def test_a_removal_or_retype_in_a_shipped_cedar_schema_fails(
+    cedar_repo: Path, old: str, new: str, lost: str
+) -> None:
+    _edit(cedar_repo, old, new)
+    problems = check.check(cedar_repo, "main")
+    assert any(lost in p and "agentgovern.policy.v2" in p for p in problems), problems
+
+
+def test_removing_a_shipped_cedar_schema_fails(cedar_repo: Path) -> None:
+    (cedar_repo / "schemas" / "agentgovern.policy.v1.cedarschema").unlink()
+    (cedar_repo / "schemas" / "CHANGELOG.agentgovern.policy.v1.md").unlink()
+    assert any("shipped schema removed" in p for p in check.check(cedar_repo, "main"))
+
+
+def test_a_shipped_cedar_schema_that_cannot_be_read_fails(cedar_repo: Path) -> None:
+    path = cedar_repo / "schemas" / "agentgovern.policy.v1.cedarschema"
+    path.write_text("// agentgovern.policy.v1\nnothing here\n", encoding="utf-8")
+    assert any("agentgovern.policy.v1" in p and "lost" in p for p in check.check(cedar_repo, "main"))
+
+
+def test_a_cedar_schema_names_its_version_on_the_first_line(repo: Path) -> None:
+    _cedar(repo, "agentgovern.policy.v1", CEDAR.replace("// agentgovern.policy.v1", "// something else"))
+    assert any("first line" in p for p in check.check(repo, "main"))
+
+
+def test_a_new_cedar_version_needs_its_predecessor_and_a_change(cedar_repo: Path) -> None:
+    _cedar(cedar_repo, "agentgovern.policy.v3", CEDAR.replace(".v1", ".v3"), n=3)
+    assert any("version gap" in p for p in check.check(cedar_repo, "main"))
+    (cedar_repo / "schemas" / "agentgovern.policy.v3.cedarschema").unlink()
+    (cedar_repo / "schemas" / "CHANGELOG.agentgovern.policy.v3.md").unlink()
+    _cedar(cedar_repo, "agentgovern.policy.v2", CEDAR.replace(".v1", ".v2"), n=2)
+    assert any("same as agentgovern.policy.v1" in p for p in check.check(cedar_repo, "main"))
+    v2 = CEDAR.replace(".v1", ".v2").replace("    risk: Long,  // 0 to 4\n", "")
+    _cedar(cedar_repo, "agentgovern.policy.v2", v2, n=2)
+    assert check.check(cedar_repo, "main") == []
