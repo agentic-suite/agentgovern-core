@@ -145,7 +145,7 @@ The daemon puts frames in a bounded queue (1024 by default) read by one worker, 
 
 When the queue is full:
 
-- a `pre` frame in guard mode gets an immediate `ok: true` deny with `engine_unavailable`. The call is refused, but nothing is recorded and nothing is spooled for it;
+- a `pre` frame in guard mode gets an immediate `ok: true` deny with `engine_unavailable`. The call is refused. The daemon spools the frame with that deny as its `hook_answer`, so the drain records the denial later. A frame it could not spool is counted (`spool_failed`) and has no record;
 - every other frame gets `ok: false`, reason `engine_unavailable`, message `busy`. The hook then spools the frame (and writes a `hook-error`), and the drain replays it.
 
 The daemon counts frames it refused as busy. It never drops a frame silently: a frame is recorded, answered with a refusal the hook acts on, or still in the spool.
@@ -163,7 +163,7 @@ The daemon drains the spool at start and every 5 seconds, in `(observed_at, file
 
 - Each frame goes through the normal path with `recovered: true`. The record keeps the original `observed_at`. The envelope time is the time of the append, so the chain stays monotonic.
 - A frame file is deleted only after its append is durable. If an append fails, the drain stops at that frame and keeps it and every later one, so order is kept.
-- A spooled guard frame that carries `hook_answer` is recorded as a denial, with the reason the hook gave and `enforced_by: hook`, and is not decided again. Any other spooled frame is decided now and recorded with `enforced_by: unknown`, because nobody answered it.
+- A spooled guard frame that carries `hook_answer` is recorded as a denial, with the reason the hook gave and `enforced_by: hook`, and is not decided again. When the daemon had already recorded a decision for that call that is not a denial (an allow whose reply reached the hook after its deadline), the denial is added under its own step, `pre.hook`, so the ledger shows both; a second replay is still written once. Any other spooled frame is decided now and recorded with `enforced_by: unknown`, because nobody answered it.
 - A frame that cannot be parsed, or names an unknown adapter, is recorded as a `hook-error` and removed.
 - A file whose name is not a spool frame name is left in place and reported as skipped.
 - The drop counter becomes one `recording-gap` record with `cause: spool_overflow` and the dropped count, and then `dropped.json` is removed.
