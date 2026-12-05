@@ -7,6 +7,8 @@ contributors, combination, shaping, and the total wrapper.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -32,6 +34,7 @@ from agentgovern.decide.engine import (
     default_decider,
 )
 from agentgovern.decision import Criticality, Decision, Outcome, PolicyRef, Redaction
+from agentgovern.errors import ExitCode
 from tests.decide.preset_support import assert_preset
 
 pytestmark = pytest.mark.req("DE-1", "DE-2", "DE-7")
@@ -475,6 +478,55 @@ def test_default_decider_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(d, Engine)
     decision = d.decide(make_action("fs", "read"), make_ctx())
     assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "engine_unavailable")
+
+
+_DEEP_CHILD = """
+import sys
+from pathlib import Path
+from agentgovern.action import Action, ActionName, Producer
+from agentgovern.clock import FakeClock
+from agentgovern.context import RunContext
+from agentgovern.decide.engine import Engine, Settings
+from agentgovern.decide.policy.check import run_check
+from agentgovern.decide.policy.root import PolicyRoot
+
+root = Path(sys.argv[1])
+ctx = RunContext(run_id="01HF7YAT000000000000000000", session_id="s", agent_id="a",
+                 harness={"name": "claude_code", "version": "2"}, project="/work/p")
+action = Action.build(id="c1", principal={"agent_id": "a"}, action=ActionName(domain="fs", verb="read"),
+                      resource={"tool": "Read", "target": "x.py"}, arguments={}, ctx=ctx,
+                      producer=Producer(kind="hook", name="claude_code", version="2"))
+engine = Engine(root.parent / "store", settings=Settings(), clock=FakeClock(),
+                env={"AGENTGOVERN_POLICY_PATH": str(root)})
+d = engine.decide(action, ctx)
+print(d.outcome.value, d.reason_code)
+item = run_check(PolicyRoot(root, "env"), Settings(), cwd=root.parent).items[0]
+print(item.exit.value, item.file, item.line, item.column, item.message)
+"""
+
+
+def test_a_policy_file_nested_too_deep_fails_closed_instead_of_crashing(tmp_path: Path) -> None:
+    """M3-CR-ENG-2: without the nesting limit this child dies with SIGSEGV on its first decision."""
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text(
+        'version = "1"\nposture = "balanced"\ndefault = "deny"\n', encoding="utf-8"
+    )
+    deep = "(" * 1000 + "true" + ")" * 1000
+    (root / "rules.cedar").write_text(
+        '// nested\n@id("allow.files") @reason_code("policy_match")\n'
+        f"permit (principal, action, resource) when {{ {deep} }};\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _DEEP_CHILD, str(root)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, f"the process crashed: exit {done.returncode}\n{done.stderr[-2000:]}"
+    decision, report = done.stdout.splitlines()
+    assert decision == "deny policy_unavailable"
+    exit_code, file, line, column, message = report.split(" ", 4)
+    assert (int(exit_code), file, line, column) == (ExitCode.USAGE.value, "rules.cedar", "2", "1")
+    assert "brackets deep" in message
 
 
 def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:

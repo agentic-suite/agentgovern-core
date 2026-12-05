@@ -209,6 +209,120 @@ def test_parse_json_gives_the_normalized_form() -> None:
     assert one == two
 
 
+# ---- nesting limits: policy text is untrusted parser input (§24, M3-CR-ENG-2, M3-CR-POL-5) ----------
+
+
+def rule_when(condition: str) -> str:
+    head = '@id("allow.deep") @reason_code("policy_match")\n'
+    return head + f"permit (principal, action, resource) when {{ {condition} }};\n"
+
+
+#: Shapes that overflow Cedar's native parser stack on an 8 MiB main thread (SIGSEGV) without the limits.
+CRASHING = {
+    "parentheses": "(" * 1000 + "true" + ")" * 1000,
+    "sets": "[" * 1000 + "1" + "]" * 1000 + " == [1]",
+    "records": "{a: " * 1000 + "1" + "}" * 1000 + " == {}",
+    "negated groups": "!(" * 1000 + "true" + ")" * 1000,
+    "an operator chain": " && ".join(["true"] * 20000),
+    "nested ifs": "if true then " * 5000 + "true" + " else false" * 5000,
+}
+
+_CHILD = """
+import sys
+from pathlib import Path
+from agentgovern.decide import cedar, schema
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+try:
+    cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+except cedar.CedarLoadError as exc:
+    print(exc.problems[0].kind, exc.problems[0].message)
+else:
+    print("loaded")
+"""
+
+
+@pytest.mark.parametrize("shape", sorted(CRASHING))
+def test_a_deeply_nested_rule_is_refused_before_cedar_parses_it(shape: str, tmp_path: Path) -> None:
+    """Without the limits this child process dies with SIGSEGV inside ``policies_to_json_str``."""
+    path = tmp_path / "rules.cedar"
+    path.write_text(rule_when(CRASHING[shape]), encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD, str(path)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, (
+        f"the parse crashed the process: exit {done.returncode}\n{done.stderr[-2000:]}"
+    )
+    kind, _, message = done.stdout.strip().partition(" ")
+    assert kind == "parse"
+    assert "deep" in message
+
+
+def nest(n: int) -> str:
+    """``n`` parentheses inside the rule's ``when { }``, which is one bracket more."""
+    return "(" * n + "true" + ")" * n
+
+
+@pytest.mark.parametrize(
+    ("condition", "refused"),
+    [
+        (nest(cedar.MAX_NESTING - 1), False),
+        (nest(cedar.MAX_NESTING), True),
+        ("[" * cedar.MAX_NESTING + "1" + "]" * cedar.MAX_NESTING + " == [1]", True),
+        (" || ".join(f'context.target == "h{i}.example.com"' for i in range(70)), False),
+        (" && ".join(["true"] * cedar.MAX_DEPTH), False),
+        (" && ".join(["true"] * (cedar.MAX_DEPTH + 1)), True),
+        ("if true then " * (cedar.MAX_DEPTH + 1) + "true" + " else false" * (cedar.MAX_DEPTH + 1), True),
+        ("context" + ".target" * (cedar.MAX_DEPTH + 1) + ' == ""', True),
+        ("context.target in [" + ", ".join(f'"t{i}" && true' for i in range(2000)) + "]", False),  # siblings
+        ('context.target == "' + "(" * 2000 + '"', False),  # brackets in a string are data
+        ('context.target == "\\\\" && ' + nest(cedar.MAX_NESTING), True),  # an escape ends no string early
+    ],
+)
+def test_the_nesting_limits(condition: str, refused: bool) -> None:
+    text = rule_when(condition)
+    if not refused:
+        cedar.check_nesting(text)
+        return
+    with pytest.raises(cedar.CedarLoadError) as err:
+        cedar.parse_json(text)
+    assert err.value.problems[0].kind == "parse"
+    assert "deep" in err.value.problems[0].message
+    with pytest.raises(cedar.CedarLoadError):
+        cedar.validate(text, cedar.load_schema(schema.base_text()))
+
+
+def test_a_rule_at_the_bracket_limit_still_loads() -> None:
+    text = rule_when(nest(cedar.MAX_NESTING - 1))
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    assert set(loaded.owner.rules) == {"allow.deep"}
+
+
+@pytest.mark.parametrize(
+    "hiding",
+    [
+        "// " + "(" * 40 + "\r",  # Cedar ends a comment at a carriage return too
+        '"unterminated ',  # a lone quote opens no string, so what follows is measured
+    ],
+)
+def test_text_cedar_reads_as_code_is_always_measured(hiding: str) -> None:
+    with pytest.raises(cedar.CedarLoadError, match="deep"):
+        cedar.check_nesting(rule_when(hiding + nest(cedar.MAX_NESTING)))
+
+
+def test_brackets_in_comments_do_not_count() -> None:
+    text = "// " + "(" * 1000 + "\n" + rule_when("true")
+    assert cedar.parse_json(text)["staticPolicies"]
+
+
+def test_balanced_statements_do_not_add_up() -> None:
+    cedar.check_nesting(rule_when(nest(cedar.MAX_NESTING - 1)) * 50)
+
+
+def test_the_shipped_policy_is_well_inside_the_limits() -> None:
+    for path in sorted((PACKAGE / "data" / "policy").rglob("*.cedar")):
+        cedar.check_nesting(path.read_text(encoding="utf-8"))
+
+
 # ---- evaluation and result mapping (§5.4) ---------------------------------------------------------
 
 
