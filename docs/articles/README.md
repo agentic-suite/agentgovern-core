@@ -24,8 +24,9 @@ Ideas for articles about building agentgovern: hooks, angles, and the evidence e
 
 ## Learnings (added as the build happens)
 
-Each entry records the date, what we expected, what actually happened, the evidence (commit, results file or test), and what changes because of it.
+Each entry records the date, what we expected, what actually happened, the evidence (commit, results file or test), and what changes because of it. The entries live in [learnings.md](learnings.md).
 
-| Date | Learning | Evidence | Changes |
-|---|---|---|---|
-| | *(first entries come with the build)* | | |
+| Date | Source | Entries |
+|---|---|---|
+| 2026-12-04 | 0.1.0-M2 code review (#252) | L1–L5 |
+| 2026-12-04 | First real Claude Code capture (#244) | L6–L11 |

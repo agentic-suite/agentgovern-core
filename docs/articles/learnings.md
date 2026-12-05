@@ -1,0 +1,163 @@
+# agentgovern — Learnings
+
+What the build taught us, written down as it happens. Articles draw on these entries. The rules in [README.md](README.md) apply:
+
+- Entries are added as the build happens, never back-filled.
+- Each entry gives what we expected, what happened, the evidence, and what changes.
+- A number appears only if it comes from a committed file. Evidence that is not committed yet is marked **not committed**.
+- Each entry says what it does not prove, where that matters.
+
+## 2026-12-04 — 0.1.0-M2 code review (#252)
+
+Six independent reviews of the intake code. 82 findings, 13 of them high. 62 fixed, each with a test that failed first. 9 decided by the owner, 3 deferred to 0.1.0-M3 or 0.1.0-M6, 6 closed as no bug or merged into another finding, 2 moved to #244. Full list: [codereview-log.md](../wbs/v0.1.0/codereview-log.md#010-m2).
+
+### L1. A command table is a deny list in disguise
+
+- **Expected:** a table of commands and flags would classify shell commands by risk.
+- **What happened:** 5 of the 13 high findings were in the shell classifier. Each one let a critical command pass as a lower risk:
+  - an expansion hid a force flag: `git push $(echo --force)` came out as a plain push;
+  - `env -S"git push --force"` was read as reading the environment;
+  - `bash evil.sh -c ls` was read as listing files;
+  - `curl --request=DELETE` was read as a GET;
+  - `git push --delet origin x` (an abbreviated long flag) was a plain push.
+
+  Medium findings added more: flags that run code (`git -c core.fsmonitor=…`, `rsync -e`, `rg --pre`), and wrappers the table did not know (`watch git push -f`). The fail-closed parser also refused the most common commit form, `git commit -m "$(cat <<'EOF' …)"`, so ordinary commits were denied.
+- **Evidence:** M2-CR-NORM-1 to NORM-19; commits `7aae0d95`, `6e84df04`.
+- **What changes:** an expansion in the arguments of a command that could rank higher gives `unknown.unknown`, which decide denies. Unambiguous long-flag prefixes match. Wrappers can refuse flags. Heredoc bodies are read. The cost, kept by owner decision (NORM-12): `curl "$URL"` is refused too.
+- **Does not prove:** that the table is now complete. Every flag that runs code, deletes or forces is a gap until it is listed.
+
+### L2. The record must say what the hook told the harness
+
+- **Expected:** on the guard path, a blocked call is always recorded as blocked.
+- **What happened:**
+  - **Busy daemon:** when the daemon was busy, the hook denied the call, but nothing was recorded or spooled. A blocked call left no evidence (PIPE-1).
+  - **Late frame:** a guard frame that arrived after the hook had already denied could still be decided and recorded as `allow`. The ledger said allow for a call that never ran (PIPE-2).
+  - **Bad spool file:** one unreadable spool file killed the worker, and every hook after it timed out (PIPE-3).
+  - **Limits before redaction:** size limits ran before redaction, so a secret cut in half could escape the redactor (PIPE-11).
+  - **Redaction exemption:** a nested `authorization` object in tool arguments was exempt from redaction (PIPE-6).
+- **Evidence:** M2-CR-PIPE-1, 2, 3, 6, 11; commits `86f25de8`, `93a3219b`, `7650bf07`.
+- **What changes:** when the daemon is late or busy, the hook's own answer is what gets recorded. Redaction runs before limits, and the exemption applies only at the top level of a record.
+
+### L3. Test what a flag does, not what it sets
+
+- **Expected:** `init --enforce` installs the guard hook.
+- **What happened:**
+  - **Guard never installed:** `init --enforce` set `capture.enforce` in the config but still wrote record-mode hooks (CC-3).
+  - **Half-done init:** in a project with only `CLAUDE.md`, `init` crashed after it had already written the config and manifest (CC-7).
+  - **Stuck uninstall:** uninstall refused to run once the settings file was broken (CC-1).
+  - **User hook removed:** re-running `init` dropped a user hook that shared a hook group with ours (CC-2).
+- **Evidence:** M2-CR-CC-1, 2, 3, 7; commit `2f89e2b9`.
+- **What changes:** install tests check the hooks actually written, and run against untidy projects. Uninstall uses a fixed list of paths.
+
+### L4. A green conformance run proved less than it claimed
+
+- **Expected:** the conformance runner proves each adapter against its corpus.
+- **What happened:**
+  - **Pinned version:** the expected files pinned the producer version. The LangGraph corpus passed only because a test patched the version (CONF-1).
+  - **Gap check too loose:** a case that was not `unknown` counted as proving a known gap (CONF-2).
+  - **Reused store:** a second run saw the first run's frames (CONF-4).
+  - **Results never re-checked:** the committed results were never compared with a fresh run (CONF-11).
+- **Evidence:** M2-CR-CONF-1, 2, 4, 11; commits `7bd175dc`, `972ed7fb`.
+- **What changes:** the runner ignores the producer version, uses a fresh store each run, and a test compares the committed results with a fresh run.
+
+### L5. "Never re-run" needs crash tests at every point
+
+- **Expected:** a LangGraph tool never runs twice (Q19).
+- **What happened:**
+  - **Tool ran twice:** a tool that called `interrupt()` itself, was resumed, and crashed before `tool.result` ran a second time. This was reproduced with the real recorder (LG-1).
+  - **Blocked event loop:** the async path did ledger and SQLite I/O on the event-loop thread (LG-2).
+- **Evidence:** M2-CR-LG-1, LG-2; commit `b7805322`.
+- **What changes:** one marker per attempt. A crash mid-attempt gives `outcome_unknown`, never a re-run.
+
+## 2026-12-04 — first real Claude Code capture (#244)
+
+The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a throwaway project. Until now the Claude Code corpus had been written by hand from the hooks reference (`reference-2026-12-03`). Evidence for these entries is **not committed** yet. Commit refs are added when the cleaned capture lands.
+
+### L6. The hooks docs are not the payload contract
+
+- **Expected:** a corpus shaped from the hooks reference matches what Claude Code sends.
+- **What happened:**
+  - **New fields everywhere:** almost every real payload carries fields the reference corpus lacks: `prompt_id`, `scratchpad_dir` and `effort`. Calls made inside a subagent carry `agent_id` and `agent_type`. Stop and SubagentStop carry `background_tasks` and `session_crons`, and SessionStart carries context-size and cache-cost fields.
+  - **Missing `permission_mode`:** several lifecycle events do not send it.
+  - **Read result:** it comes back as `tool_response.file.{content, filePath, numLines, startLine, totalLines}`, not `tool_response.content`. Our reference corpus had it wrong.
+  - **Subagent events:** SubagentStop fired more often than SubagentStart. The cause is not known.
+  - **Parsing:** every captured payload was read as a tool call or a lifecycle event, and none came back unreadable.
+- **Evidence:** drift report from `scripts/check_harness_drift.py` comparing `reference-2026-12-03` with `2.1.337` (not committed).
+- **What changes:** the captured corpus becomes the baseline the weekly drift job compares against. A corpus written from docs is a starting point, not proof.
+- **Does not prove:**
+  - it covers one session, on one machine (macOS), one version, in auto permission mode;
+  - the expected files for the capture were generated by the adapter itself, so the replay shows the adapter reads these shapes, not that its output is right.
+
+### L7. Secret scanners do not catch personal data
+
+- **Expected:** scrub, then `gitleaks` and the canary scan, keeps personal data out of the corpus.
+- **What happened:** both scans passed, and the cleaned files still held personal data:
+  - **Question text:** the questions Claude asked in the session, including the home-directory path, survived as **key names** in the AskUserQuestion `answers` object. The scrubber cleans values, not keys. The answer labels were kept too.
+  - **Temp path:** the new `scratchpad_dir` field carried the real temp path in almost every file. The scrubber did not know the field.
+- **Evidence:** scrub run 2026-12-04; found by checking which raw strings survived verbatim in the cleaned files (not committed). Tests: `test_keys_that_are_not_field_names_are_content`, `test_temp_paths_lose_their_machine_parts_and_stay_consistent`, `test_scan_fails_on_a_real_home_or_temp_path`.
+- **What changes:**
+  - a key that is not a field name is content: the key becomes `<content-N>` and its value a placeholder. Everything under AskUserQuestion's text fields is content.
+  - temp paths keep their shape, but every segment holding a digit (user id, session numbers) is faked.
+  - the scrub now fails if any real home or temp path is left in its output.
+  - before a capture is committed, `trufflehog` (without verification, so nothing is sent out) and `gitleaks` run on it.
+  - design/intake.md §19 describes the new scrub rules.
+- **After the fixes:** the capture was scrubbed again from the raw files. No home path, temp path, user name or email is left, and `gitleaks` and `trufflehog` find nothing. Real text that stays by design: the Bash commands (the adapter needs them to rank risk), the model name and the search queries. One Bash call listed folders in the owner's home by name; its two payloads were left out of the corpus. The same text in the assistant's message is replaced by a placeholder.
+- **Also found:** the first draft of the scrubber test copied the real temp path from the capture as its example. Test data needs made-up values too.
+
+### L8. A scripted session is a request, not a guarantee
+
+- **Expected:** the session script exercises Glob, Grep, WebFetch, TodoWrite and a permission denial.
+- **What happened:**
+  - **Different tools:** the model used Bash `find`/`grep` and `curl` instead.
+  - **No permission prompt:** in auto permission mode it asked the owner a question instead of showing one, so no PermissionDenied event was sent.
+  - **Rules from the owner's environment:** it also followed rules from the owner's own `AGENTS.md`, such as asking before starting a subagent.
+- **Evidence:** the captured events list no Glob, Grep, WebFetch, TodoWrite or PermissionDenied (not committed).
+- **What changes:**
+  - the session script (`capture_harness.py script`) now names each tool outright, starts Claude Code with `--permission-mode default`, and ends with a resume step;
+  - coverage is checked against the corpus minimums (design/intake.md §19) after every capture. The tools this capture missed need a second capture.
+- **Second capture, same day:** one headless prompt (`claude -p` with the capture hooks, `--permission-mode default` and a short `--allowedTools` list) took about a minute instead of a scripted interactive session.
+  - **Covered:** Glob and Grep.
+  - **Permission prompt:** a Bash command left out of the allowed tools sent a PermissionRequest event even though no prompt was shown.
+  - **Missing tools:** this Claude Code has no WebFetch or TodoWrite tool. Fetching goes through a subagent, which the owner's rules say to ask about first, and the todo list went through TaskCreate.
+  - **Still not seen:** a PermissionDenied event.
+  - Both captures were merged into one corpus.
+- **Does not prove:** that WebFetch and TodoWrite payloads match the reference corpus. They were not captured.
+
+### L9. Scrubbed events can look like one event to the replay
+
+- **Expected:** the replay passes on a real capture, as it does on the reference corpus.
+- **What happened:**
+  - **Merged events:** the replay reported that a Stop, UserPromptSubmit or SessionEnd payload replayed twice did not give one record, from the second such event onward. It first looked like an adapter bug. It was not:
+    - the scrub turns every prompt and message into one placeholder, so different events had the same record;
+    - the runner replayed every case in one session at one frozen time, so the de-duplication key for events without a span (session, step, content digest, one-second bucket) merged them as one event delivered twice.
+
+    The reference corpus had one case of each event, so it never reached this.
+  - **Runner assumption:** the runner also expected every corpus folder to hold a case for each unsupported event, which a capture of the events we use cannot have.
+  - **Reported too early:** we told the owner the merged events "look like a real adapter bug" before reading the runner. Printing the records of the failing cases showed they were identical, which pointed at the scrub and the runner, not the adapter.
+- **Evidence:** conformance replay 2026-12-04, check 3 and check 4 (not committed). Tests: `test_two_cases_with_the_same_record_are_two_frames`, `test_a_captured_corpus_needs_no_gap_cases`.
+- **What changes:**
+  - the runner moves its clock one time bucket between cases, as real events are;
+  - a captured corpus does not need gap cases, because the reference corpus proves them;
+  - design/intake.md §18 states both rules;
+  - a failure is reported as "cause not found yet" until the cause is found.
+- **Does not prove:** that two real events with equal content in the same second are kept apart. By design (Q15) they are merged.
+
+### L10. Resume keeps the session id
+
+- **Expected:** resume or fork opens a new run; the parent link is set only if the harness reports it (design/intake.md §10, Q12).
+- **What happened:** after `claude --continue`, SessionStart arrived with `source: resume` and the **same** `session_id` as the original session. No parent field was sent.
+- **Evidence:** the capture (not committed).
+- **What changes:** for resume, the shared session id is the link. Fork (`--fork-session`) is still untested.
+
+### L11. A scan that did not run looks like a scan that passed
+
+- **Expected:** a loop over the changed files runs `gitleaks` on each one and prints its exit code.
+- **What happened:**
+  - **List not split:** zsh does not split an unquoted variable into words. `gitleaks` got every file name as one path that does not exist, and printed one result for it.
+  - **Wrong exit code:** on the second try, the exit code printed was `tail`'s, from the end of a pipe, not `gitleaks`'. The output said "no leaks found", but the exit codes proved nothing.
+  - Both were caught before the result was reported. The scans were run again over an explicit list of paths, reading each tool's own exit code and `trufflehog`'s summary of what it scanned.
+- **Evidence:** the commands of the 2026-12-04 session (not committed).
+- **What changes:**
+  - a scan result names each path scanned and that tool's own exit code;
+  - `trufflehog`'s count of what it scanned is read, not assumed;
+  - a scan that scanned nothing is a failure, not a pass.
