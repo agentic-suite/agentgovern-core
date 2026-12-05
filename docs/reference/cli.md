@@ -90,7 +90,7 @@ Installs agentgovern for the project in the current directory: it writes `.agent
 | Flag | What |
 |---|---|
 | `--profile` | `solo` (default), `team`, `compliance` or `ci` |
-| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile |
+| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile. Since M3 it also writes the policy scaffold, `policy.toml` and `posture.cedar`, into `.agentgovern/policy/` through the same plan (see [the policy guide](../guides/policy.md#presets-and-init---posture)). A file there with different bytes is `init_conflict` (exit 2). A profile alone writes no policy files |
 | `--set KEY=VALUE` | sets a config key, repeatable; overrides the profile and `--posture`. The value is read as a TOML scalar, else kept as a string. |
 | `--enforce` | sets `capture.enforce = true` |
 | `--dry-run` | prints the plan, writes nothing; wins over everything else |
@@ -132,6 +132,52 @@ Restores every file `init` changed and removes what it created. Flags: `--dry-ru
 | no terminal, no `--yes` | 4 (`confirmation_required`) |
 | no install record under `.agentgovern/install/` | 2 (`uninstall_nothing_to_restore`) |
 | install record or a saved copy fails its checks | 2 (`init_conflict`) |
+
+## Policy commands built in M3
+
+| Command | Group | Flags beyond the common ones |
+|---|---|---|
+| `check` | Decide | `--strict`, `--policy PATH`, `--json` |
+| `posture diff` | Decide | `--posture`, `--policy PATH`, `--json` |
+| `policy init` | Decide | `--from-tools`, `--posture`, `--policy PATH`, `--check`, `--dry-run` |
+| `reload` | Approve | `--dry-run` |
+
+All four take `--home PATH`. `--policy PATH` names the policy root; without it the root is `AGENTGOVERN_POLICY_PATH`, then `<store>/policy`. How policy works is in [the policy guide](../guides/policy.md).
+
+### `agentgovern check`
+
+Loads the policy root exactly as the engine does and prints one line per item, `<file>:<line>:<column>: <level> <code>: <message>`, then a summary line. `--strict` also counts the entries the loader ignores as findings. `--json` prints one `agentgovern.check.v1` document.
+
+| Exit | When |
+|---|---|
+| 0 | clean; notes do not count |
+| 2 `USAGE` | the policy would not load for a reason in the owner's files (`policy_invalid`), or a golden decision loosened |
+| 4 `FAIL_CLOSED` | the load failed for agentgovern's own reasons only (`engine_unavailable`) |
+| 14 `LINT_FINDINGS` | findings (`policy_findings`) |
+
+### `agentgovern posture diff`
+
+Compares the owner's rules with a preset by `@id` (default: the manifest `posture`, else `[policy] posture`) and prints one line per rule, `kept`, `overridden`, `missing` or `added`, then the counts. `--json` prints one `agentgovern.posture-diff.v1` document. Exit 0 when it runs. A policy that does not load is `policy_invalid` (2), or `engine_unavailable` (4); an unknown `--posture` is `config_invalid` (2).
+
+### `agentgovern policy init --from-tools <module:object>`
+
+Imports the module (this runs its code), reads each tool's declaration, and writes `tools.toml` and one rule per declared tool in `tools.cedar`; a root with no `policy.toml` also gets the posture scaffold, with `shadow = true`. It prints the change first. `--check` writes nothing and exits 14 while anything is pending; `--dry-run` writes nothing. Full reference: [policy-init.md](policy-init.md).
+
+| Exit | When |
+|---|---|
+| 0 | written, or nothing to change |
+| 2 `USAGE` | `tools_unresolved`, `policy_invalid`, `init_conflict` or `config_invalid`; nothing is written |
+| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`), or the root cannot be read or created |
+| 14 `LINT_FINDINGS` | a tool lost its declaration and is held; with `--check`, anything pending |
+
+### `agentgovern reload`
+
+Asks the running daemon to read its policy again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does, the events written and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
+
+| Exit | When |
+|---|---|
+| 0 | the policy loads, or the daemon decides with no policy files |
+| 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); no daemon answers (`daemon_unreachable`); the daemon could not reload or write the events |
 
 ## Commands not built yet
 

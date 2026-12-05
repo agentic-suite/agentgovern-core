@@ -12,8 +12,8 @@ Documentation for **agentgovern**: one product that guards, approves, stops and 
 | [adr/](adr/README.md) | Architecture Decision Records for the load-bearing choices | Planned |
 | [design/](design/README.md) | Design docs, one per area of the flow | Planned |
 | [wbs/](wbs/v0.1.0/wbs-v0.1.0-index.md) | Work breakdown for 0.1.0: 18 milestones (M0–M17), every requirement traced to its work items | **Draft** |
-| [reference/](reference/adapter-contract.md) | Reference: [adapter contract](reference/adapter-contract.md), [socket protocol](reference/socket-protocol.md), [tool declarations](reference/tool-declaration.md), [compatibility table](reference/compatibility.md) (generated), plus the CLI, config, events, reason codes, ledger, keys and verify references | Built per milestone |
-| [guides/](guides/langgraph.md) | Guides: [use as a library](guides/library.md), [govern a LangGraph agent](guides/langgraph.md), [LangGraph run records](guides/live-records.md), [development](guides/development.md) | Built per milestone |
+| [reference/](reference/adapter-contract.md) | Reference: [adapter contract](reference/adapter-contract.md), [socket protocol](reference/socket-protocol.md), [tool declarations](reference/tool-declaration.md), [Cedar schema](reference/cedar-schema.md), [refusals](reference/refusals.md), [policy init](reference/policy-init.md), [compatibility table](reference/compatibility.md) (generated), plus the CLI, config, events, reason codes, ledger, keys and verify references | Built per milestone |
+| [guides/](guides/langgraph.md) | Guides: [use as a library](guides/library.md), [govern a LangGraph agent](guides/langgraph.md), [LangGraph run records](guides/live-records.md), [write and check policy](guides/policy.md), [development](guides/development.md) | Built per milestone |
 | [articles/](articles/README.md) | Article seedlings and a learnings log filled in as the build happens | Seedlings |
 
 These folders are created when the build first needs them, not before:
