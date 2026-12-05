@@ -68,7 +68,7 @@ Parallel calls and calls inside subgraphs each pass through the guard.
 4. Ask the decider and record the decision before anything runs. A decider that raises is a deny with `engine_unavailable`.
 5. **Allow, redact:** record `tool.started`, run the tool, record `tool.result`, and return the result. Output scrubbing for `redact` is 0.1.1.
 6. **Deny, rate limit, stop:** return an error `ToolMessage` and do not run the tool.
-7. **Ask:** pause the graph with `interrupt()`. The payload is `{"agentgovern": {"request_id", "action_digest", "card"}}`. On resume the resume value is never read: it is only a pointer. The answer is read from the approval stage by `request_id` and must match `action_digest`. Until the approval stage exists in M6, nothing is found and the call is denied with `human_approval_required`.
+7. **Ask:** pause the graph with `interrupt()`. The payload is `{"agentgovern": {"request_id", "action_digest", "card"}}`. On resume the resume value is never read: it is only a pointer. The answer is read from the approval stage by `request_id` and must match `action_digest`. Until the approval stage exists in M6, nothing is found and the call is denied with `human_approval_required`. An ask that `[policy] on_error = "ask"` made from a failure keeps the failure's code instead, for example `policy_unavailable`.
 
 Any error in agentgovern's own code is a deny with `intake_adapter_failed`. A failure to open or write the record is a deny with `audit_sink_error`. The tool is never called after an error. The guard opens the store's ledger in your process and writes to it directly.
 
