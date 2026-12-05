@@ -194,7 +194,7 @@ The reload runs on the daemon's worker, between two frames, and its events are w
 | `refused` | only when the ledger did not take the events: the reason (`audit_sink_error`, `store_full`, ...). The events stay queued and go with the next record |
 | `config` | the daemon only: `same` when the config's `[policy]` and `[vocabulary]` have the digest of the settings in force, `changed` when they differ (a restart applies them), `unreadable` when the config cannot be read |
 
-A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the events cannot be written the reply still says what was read, with `refused` set.
+A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the last policy version cannot be read from the ledger the reply is `audit_sink_error`, and every decision is refused `audit_sink_error` until that read succeeds (it is tried again before each decision). When the events cannot be written the reply still says what was read, with `refused` set.
 
 `policy-load-failed` and the reply list the first 50 load errors, each message cut to 1000 characters, then one entry per code (`file`, `line` and `column` null) that counts the errors left out: `"750 more policy_invalid errors are not listed (800 errors in all); agentgovern check lists every one"`. `agentgovern check` lists every error.
 

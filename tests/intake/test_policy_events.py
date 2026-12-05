@@ -30,6 +30,7 @@ from agentgovern.decide.policy.load import PolicyLoader
 from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
+from agentgovern.intake import pipeline as pipeline_mod
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
 from agentgovern.intake.registry import AdapterRegistry
@@ -361,6 +362,41 @@ def test_a_decider_with_no_policy_files_has_nothing_to_reload(tmp_path: Path) ->
         with_policy(r, no_policy().policy_source)  # an engine given a fixed source
         fixed = r.pipeline.handle("reload", {})
     assert plain.payload == none.payload == fixed.payload == {"reloaded": False}
+
+
+@pytest.mark.parametrize("fails", [2, 1000])
+def test_a_failed_read_of_the_last_policy_version_refuses_decisions_until_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int
+) -> None:
+    """M3-CR-T49-4: the engine still decides, so an unseeded loader must not let a decision be recorded
+    with no policy event before it, and a late seed must not drop the events that decision used."""
+    store = policy_store(tmp_path)
+    real = pipeline_mod.last_policy_version
+    calls = {"n": 0}
+
+    def flaky(ledger: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] <= fails:
+            raise OSError(5, "Input/output error")  # a failed read of an old ledger segment
+        return real(ledger)
+
+    monkeypatch.setattr(pipeline_mod, "last_policy_version", flaky)
+    with policy_rig(store) as r:
+        replies = [pre(r, n) for n in (1, 2, 3)]
+        reload = r.pipeline.handle("reload", {})
+        records = r.records()
+    answers = [json.loads(x.payload["answer"] or "{}").get("deny") for x in replies]
+    if fails == 2:  # at construction and before the first decision: only that decision is refused
+        assert [x.recorded for x in replies] == [False, True, True]
+        assert answers == ["audit_sink_error", None, None]
+        assert sequence(records) == ["policy-loaded", "decision:allow", "decision:allow"]
+        assert reload.ok
+    else:
+        assert [x.recorded for x in replies] == [False, False, False]
+        assert answers == ["audit_sink_error"] * 3
+        assert sequence(records) == []
+        assert (reload.ok, reload.reason) == (False, "audit_sink_error")
+    check_used(records)
 
 
 def test_a_policy_that_cannot_be_opened_is_engine_unavailable_and_is_tried_again(tmp_path: Path) -> None:

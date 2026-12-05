@@ -732,7 +732,9 @@ class PolicyLoader:
         Before any load it is the last good version the next good load is compared with. A loader that
         loaded before the ledger was read starts over: what it queued is dropped and the next
         :meth:`current` loads again, so the ledger gets ``policy-loaded`` (and ``policy-changed`` when
-        it differs from ``previous``) for the policy the next recorded decision uses.
+        it differs from ``previous``) for the policy the next recorded decision uses. So the holder
+        seeds before a decision is made, never between a decision and its record: a decision already
+        made may have used what is dropped.
         """
         with self._lock:
             self._last_good = previous

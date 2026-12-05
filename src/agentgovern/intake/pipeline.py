@@ -21,11 +21,14 @@ Every guard-path error is a deny. A frame the adapter cannot classify, or that r
 the store's policy loader queues: ``policy-loaded``, ``policy-load-failed`` and ``policy-changed``. They
 are system records (``ctx`` null), written oldest first before the decision record that used the policy,
 never sampled out. Events the ledger could not take stay queued for the next record, so none is lost
-or written twice. At start the loader is seeded with the last good version this ledger holds, so a
-policy changed while nothing ran is a ``policy-changed`` on the first decision. A decision made in
-another process (a library frame) first lets the loader catch up with the files, so the ledger explains
-the policy it names. The ``reload`` phase (``agentgovern reload``, SIGHUP) reads the policy again
-whatever its fingerprint says and writes the events at once.
+or written twice; one it refuses for good (too large, not valid) is replaced by a ``recording-gap``
+instead, so it cannot block every later decision. At start the loader is seeded with the last good
+version this ledger holds, so a policy changed while nothing ran is a ``policy-changed`` on the first
+decision. While that read fails every decision is refused ``audit_sink_error``; it is tried again
+before the next decision, never between a decision and its record. A decision made in another process
+(a library frame) first lets the loader catch up with the files, so the ledger explains the policy it
+names. The ``reload`` phase (``agentgovern reload``, SIGHUP) reads the policy again whatever its
+fingerprint says and writes the events at once.
 """
 
 from __future__ import annotations
@@ -952,6 +955,12 @@ class Pipeline:
 
         ``None`` while the decider reads no policy files (an injected decider or source). When opening
         fails it is tried again at the next use; the decision itself then fails closed in the engine.
+
+        When the loader opens but the last policy version cannot be read from the ledger, the engine
+        still decides with it, so ``_unseeded`` is set and every decision is refused
+        (``audit_sink_error``) until a later call seeds it. Only construction, the steps before a
+        decision and a reload call this; the write after a decision never does, because a seed drops
+        what the loader queued and the decision may have used it (decide §9.5).
         """
         if self._loader is not None or self._policy is None:
             return self._loader
@@ -959,17 +968,22 @@ class Pipeline:
 
         try:
             source = self._policy()
-            if not isinstance(source, PolicyLoader):
-                return None
-            source.seed(last_policy_version(self._ledger))
-        except Exception:  # config or ledger read failed: nothing is seeded yet
+        except Exception:  # the config could not be read: the engine fails closed too
             self._policy_failed = True
             return None
-        self._policy_failed = False
+        if not isinstance(source, PolicyLoader):
+            return None
+        try:
+            source.seed(last_policy_version(self._ledger))
+        except Exception:  # the ledger could not be read: no decision can be placed after its policy
+            self._policy_failed = self._unseeded = True
+            return None
+        self._policy_failed = self._unseeded = False
         self._loader = source
         return source
 
     _policy_failed = False
+    _unseeded = False
 
     def _policy_events(self) -> Reply | None:
         """Write the policy events queued so far, oldest first, before a decision record (§20).
@@ -993,7 +1007,14 @@ class Pipeline:
         events are then written one at a time, and one the ledger refuses for good is replaced by a
         ``recording-gap`` that names it. Any other failure raises and leaves the queue as it was.
         """
-        loader = self._policy_loader()
+        if self._unseeded:
+            raise AgentgovernError(
+                "audit_sink_error",
+                what="The last policy version in the ledger could not be read",
+                now="The policy events cannot be placed, so nothing was written",
+                next_step="Run agentgovern verify; the next decision reads the ledger again",
+            )
+        loader = self._loader  # never opened or seeded here (see _policy_loader)
         if loader is not None:
             self._policy_queue.extend(loader.drain_events())
         if not self._policy_queue:
@@ -1058,6 +1079,12 @@ class Pipeline:
 
         loader = self._policy_loader()
         if loader is None:
+            if self._unseeded:
+                return Reply(
+                    False,
+                    reason="audit_sink_error",
+                    message="The last policy version could not be read from the ledger.",
+                )
             if self._policy_failed:
                 return Reply(False, reason="engine_unavailable", message="The policy could not be opened.")
             return Reply(True, {"reloaded": False})
