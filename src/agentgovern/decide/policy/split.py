@@ -1,9 +1,10 @@
 """Statement splitter: the file, line and column of every Cedar statement (design/decide.md §9.4, 3.6).
 
 ``cedarpy`` reports no source position, so this small lexer finds them. It knows Cedar strings (with
-backslash escapes) and ``//`` comments (Cedar has no block comments), and ends a statement at a ``;``
-outside both. Cedar remains the only parser that decides validity; the splitter only finds where each
-statement starts, and :func:`locate` finds the token an error message names inside one statement.
+backslash escapes) and ``//`` comments (Cedar has no block comments; a comment ends at a line feed or
+a carriage return, as in Cedar), and ends a statement at a ``;`` outside both. Cedar remains the only
+parser that decides validity; the splitter only finds where each statement starts, and :func:`locate`
+finds the token an error message names inside one statement.
 
 Lines and columns are 1-based and count characters, not bytes. A trailing statement with no ``;`` is
 kept (``terminated=False``) so that Cedar can report it; whitespace and comments alone are no statement.
@@ -22,6 +23,7 @@ _BACKTICK = re.compile(r"`([^`]+)`")
 _POLICY_ID = re.compile(r"policy\d+")
 _WORD = re.compile(r"\w")
 _END_OF_INPUT = "unexpected end of input"
+_LINE_BREAK = re.compile(r"[\r\n]")
 
 
 @dataclass(frozen=True)
@@ -59,9 +61,13 @@ def _skip_string(text: str, i: int) -> int:
 
 
 def _skip_comment(text: str, i: int) -> int:
-    """``text[i:i+2]`` is ``//``; the offset of the newline that ends the comment, or the end."""
-    newline = text.find("\n", i)
-    return len(text) if newline < 0 else newline
+    """``text[i:i+2]`` is ``//``; the offset of the line break that ends the comment, or the end.
+
+    Cedar's lexer ends a comment at the first line feed or carriage return, so a lone carriage return
+    ends it here too: what follows it is code to Cedar, and must be code to the splitter.
+    """
+    end = _LINE_BREAK.search(text, i)
+    return len(text) if end is None else end.start()
 
 
 def _code_spans(text: str) -> Iterator[tuple[int, int]]:

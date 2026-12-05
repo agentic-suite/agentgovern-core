@@ -58,6 +58,18 @@ def test_a_trailing_statement_without_semicolon_is_kept_unterminated() -> None:
     assert (stmts[1].line, stmts[1].column) == (2, 1)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+def test_a_comment_ends_at_a_carriage_return_as_in_cedar(ending: str) -> None:
+    """Cedar ends a ``//`` comment at ``\\r`` as well as ``\\n``; so does the splitter, or a rule after
+    a lone ``\\r`` would be hidden in a comment the splitter never ends."""
+    text = f"permit (principal, action, resource); // c{ending}forbid (principal, action, resource);\n"
+    assert [s.text for s in split(text)] == [
+        "permit (principal, action, resource);",
+        "forbid (principal, action, resource);",
+    ]
+    assert len(split(text)) == _cedar_count(text)
+
+
 @pytest.mark.parametrize("text", ["", "   \n\t\n", "// only a comment\n// and another", "\n// x;\n"])
 def test_whitespace_and_comments_alone_are_no_statement(text: str) -> None:
     assert split(text) == []

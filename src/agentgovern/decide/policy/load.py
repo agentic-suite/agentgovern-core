@@ -400,9 +400,18 @@ class _Load:
         templates: Mapping[str, Any] = doc.get("templates", {})
         if len(statics) + len(templates) != len(unit.statements):
             self.error(
-                "engine_unavailable",
+                unit.code,
                 f"Cedar read {len(statics) + len(templates)} rules where agentgovern found "
-                f"{len(unit.statements)} statements, so their places are unknown",
+                f"{len(unit.statements)} statements, so the file is not loaded; rewrite it with plain "
+                "line endings",
+                unit.label,
+            )
+            return []
+        if not _same_rules(unit.statements, doc):
+            self.error(
+                unit.code,
+                "Cedar reads the rules of this file differently from how agentgovern splits them, so "
+                "the file is not loaded; rewrite it with plain line endings",
                 unit.label,
             )
             return []
@@ -519,6 +528,15 @@ class _Load:
 
 def _index(positional: str) -> int:
     return int(positional.removeprefix("policy"))
+
+
+def _same_rules(statements: Sequence[Statement], doc: Mapping[str, Any]) -> bool:
+    """The split statements, joined as validation and the handles join them, are the rules Cedar read
+    in the whole file. The engine evaluates the joined text, so any disagreement fails closed."""
+    try:
+        return cedar.parse_json("\n".join(s.text for s in statements)) == doc
+    except cedar.CedarLoadError:
+        return False
 
 
 def _error_order(e: LoadError) -> tuple[int, str, int, int]:

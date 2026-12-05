@@ -7,6 +7,7 @@ bytes, and gives the engine either a snapshot or ``Unavailable`` (never an excep
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 from importlib import resources
@@ -31,6 +32,7 @@ from agentgovern.decide.policy.load import (
 )
 from agentgovern.decide.policy.manifest import PRESET_DEFAULTS
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
+from agentgovern.decide.policy.split import Statement, split
 from agentgovern.decision import Outcome
 from agentgovern.record.events.definitions_decide import (
     FileDigest,
@@ -320,6 +322,87 @@ def test_error_messages_are_redacted(tmp_path: Path) -> None:
     failed = _failed(load(_env_root(root), SETTINGS))
     assert failed.errors[0].line == 1
     assert canary.marker not in failed.errors[0].message
+
+
+# ---- the rules evaluated are the rules Cedar reads in the file (§9.4) -----------------------------
+
+#: A permit, then a forbid of everything after a comment that a lone CR ends (Cedar ends ``//`` at CR).
+#: The string in the permit holds a newline and a ``;``, so a splitter that ends comments only at LF
+#: still finds two statements, but not the forbid.
+HIDDEN_FORBID = (
+    '@id("a") @reason_code("policy_match") permit (principal, action, resource) '
+    'when { context.target != "" // \r|| "\n;\n\\"" == "" };\n'
+    '// \r@id("f") @reason_code("policy_match") forbid (principal, action, resource);\n'
+)
+HIDDEN_GATE = (
+    '// note\r@human_gate("required")\n'
+    '@id("w") @reason_code("policy_match") permit (principal, action, resource);\n'
+)
+
+
+def _rules_root(tmp_path: Path, rules: str) -> Path:
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text('version = "1"\ndefault = "deny"\n', encoding="utf-8")
+    (root / "rules.cedar").write_bytes(rules.encode())
+    return root
+
+
+def _decide_with(root: Path, tmp_path: Path, domain: str, verb: str) -> Any:
+    engine = Engine(tmp_path / "store", settings=SETTINGS, source=PolicyLoader(_env_root(root), SETTINGS))
+    return engine.decide(make_action(domain, verb), make_ctx())
+
+
+def test_a_rule_after_a_comment_ended_by_a_carriage_return_is_evaluated(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, HIDDEN_FORBID)
+    snap = _ok(load(_env_root(root), SETTINGS))
+    assert sorted(snap.handles.owner.rules) == sorted(snap.rules) == ["a", "f"]
+    d = _decide_with(root, tmp_path, "fs", "delete")
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "f")
+
+
+def test_an_annotation_after_a_comment_ended_by_a_carriage_return_is_evaluated(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, HIDDEN_GATE)
+    snap = _ok(load(_env_root(root), SETTINGS))
+    assert snap.rules["w"].meta.human_gate
+    assert snap.handles.owner.rules["w"].human_gate
+    d = _decide_with(root, tmp_path, "fs", "read")
+    assert (d.outcome, d.matched_rule) == (Outcome.ASK, "w")
+
+
+def _swap_second(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
+    """Make the splitter disagree with Cedar: drop the second statement, or give it other text."""
+
+    def wrong(source: str) -> list[Statement]:
+        stmts = split(source)
+        if source.startswith("// The human-gate set"):  # the shipped gate is split as usual
+            return stmts
+        if text is None:
+            return stmts[:1]
+        return [stmts[0], dataclasses.replace(stmts[1], text=text)]
+
+    monkeypatch.setattr(load_mod, "split", wrong)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, '@id("b") @reason_code("policy_match") permit (principal, action, resource);'],
+    ids=["count", "content"],
+)
+def test_a_file_the_splitter_reads_differently_from_cedar_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None
+) -> None:
+    """Fail closed: the handles are built from the split statements, so they must be the rules Cedar
+    reads in the whole file. A disagreement is the owner's file to rewrite, not a retry."""
+    root = _rules_root(
+        tmp_path,
+        '@id("a") @reason_code("policy_match") permit (principal, action, resource);\n'
+        '@id("f") @reason_code("policy_match") forbid (principal, action, resource);\n',
+    )
+    _swap_second(monkeypatch, text)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    assert failed.code == "policy_unavailable"
+    assert [(e.code, e.file) for e in failed.errors] == [("policy_invalid", "rules.cedar")]
 
 
 # ---- engine faults are engine_unavailable (§8.4) --------------------------------------------------
