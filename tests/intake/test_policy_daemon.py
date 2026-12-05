@@ -1,0 +1,344 @@
+"""The daemon writes the policy events and reloads on ``agentgovern reload`` and SIGHUP (decide.md §9.5, Q13).
+
+The daemon's pipeline is the writer: what its policy loader queues reaches the ledger before the decision
+that used the policy. ``agentgovern reload`` sends the ``reload`` phase over the daemon socket; SIGHUP queues
+the same reload on the daemon's worker. Both read the policy even when its stat fingerprint did not move.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import agentgovern
+from agentgovern import cli, sdk
+from agentgovern.config import Config
+from agentgovern.decide import engine as engine_mod
+from agentgovern.decide.engine import default_decider
+from agentgovern.decide.policy.load import PolicyLoader
+from agentgovern.errors import ExitCode
+from agentgovern.intake.langgraph.recorder import LedgerRecorder
+from agentgovern.intake.registry import AdapterRegistry
+from agentgovern.layout import ensure_store
+from agentgovern.record.events.registry import default_registry
+from agentgovern.record.verify import verify_dir
+from agentgovern.service import daemon
+from agentgovern.service import socket as svc
+from tests.intake.hook_support import Daemon, FakeHook, payload, tool_raw, wait_for
+from tests.intake.test_policy_events import (
+    ALLOW_READS,
+    BREAK,
+    CHANGED,
+    LOADED,
+    check_events,
+    check_used,
+    decisions,
+    edit,
+    edit_unseen,
+    engine_for,
+    policy_records,
+    policy_store,
+    sequence,
+)
+from tests.test_sdk import make_action
+
+pytestmark = pytest.mark.req("DE-11", "DE-12", "IN-8")
+
+
+@pytest.fixture
+def fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No engine cached in this process: each daemon below opens its store's engine as a new process would."""
+    monkeypatch.setattr(engine_mod, "_ENGINES", {})
+
+
+@pytest.fixture
+def clean() -> Iterator[None]:
+    sdk.configure()
+    yield
+    sdk.configure()
+
+
+def started(tmp_path: Path) -> tuple[Path, Daemon]:
+    store = policy_store(tmp_path)
+    return store, Daemon(store)
+
+
+def pre(d: Daemon, n: int) -> dict[str, Any]:
+    reply = d.send("pre", payload(tool_raw(n)))
+    assert reply["ok"] is True, reply
+    return reply
+
+
+def loader_of(store: Path) -> PolicyLoader:
+    source = default_decider(store).policy_source()
+    assert isinstance(source, PolicyLoader)
+    return source
+
+
+# ---- events over the socket ---------------------------------------------------------------------
+
+
+def test_daemon_an_edit_between_two_decisions_writes_one_change(
+    rt: Path, tmp_path: Path, fresh: None
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit(store, ALLOW_READS)
+        pre(d, 2)
+    records = d.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert (changed["payload"]["reviewed"], changed["payload"]["review"]) == (False, "unsigned")
+    check_events(records)
+    check_used(records)
+
+
+def test_daemon_a_malformed_edit_writes_one_failure_and_denies(rt: Path, tmp_path: Path, fresh: None) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit(store, BREAK)
+        answers = [json.loads(pre(d, n)["payload"]["answer"]) for n in (2, 3)]
+    assert [a["deny"] for a in answers] == ["policy_unavailable", "policy_unavailable"]
+    records = d.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    check_events(records)
+
+
+def test_daemon_a_restart_with_a_changed_policy_writes_the_change_on_the_first_decision(
+    rt: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    monkeypatch.setattr(engine_mod, "_ENGINES", {})
+    with Daemon(store) as d:
+        pre(d, 1)
+    edit(store, ALLOW_READS)  # changed while no daemon ran
+    monkeypatch.setattr(engine_mod, "_ENGINES", {})  # a new process: a new engine and loader
+    with Daemon(store) as d:
+        pre(d, 2)
+    records = d.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    loaded = [r for r in records if r["type"] == LOADED]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert changed["payload"]["from"]["hash"] == loaded[0]["payload"]["policy"]["hash"]
+    assert changed["payload"]["to"]["hash"] == loaded[1]["payload"]["policy"]["hash"]
+    report = verify_dir(store / "ledger", is_registered=default_registry().is_registered)
+    assert report.exit_code == ExitCode.OK, report.to_json()
+
+
+def test_daemon_a_clean_stop_writes_what_is_still_queued(rt: Path, tmp_path: Path, fresh: None) -> None:
+    store, d = started(tmp_path)
+    with d:
+        loader_of(store).current()  # a load with no decision after it
+    assert sequence(d.records()) == ["policy-loaded"]
+
+
+# ---- reload: the socket phase -------------------------------------------------------------------
+
+
+def test_the_reload_phase_reads_the_policy_when_the_fingerprint_did_not_move(
+    rt: Path, tmp_path: Path, fresh: None
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit_unseen(store, ALLOW_READS)
+        pre(d, 2)  # the fingerprint did not move: the old policy still decides
+        reply = d.send("reload", {})
+        pre(d, 3)
+    assert reply["ok"] is True, reply
+    body = reply["payload"]
+    assert (body["reloaded"], body["loaded"], body["events"]) == (True, True, [LOADED, CHANGED])
+    assert body["root"] == str(store / "policy")
+    records = d.records()
+    assert body["policy"]["hash"] == policy_records(records)[-1]["payload"]["to"]["hash"]
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_a_service_with_no_reload_handler_refuses_the_phase() -> None:
+    raw = json.dumps({"v": 1, "id": "r", "phase": "reload", "payload": {}}).encode()
+    reply = svc.handle_request(raw)
+    assert reply["error"]["reason"] == "socket_protocol_error"
+    assert "not implemented" in reply["error"]["message"]
+
+
+# ---- reload: SIGHUP -----------------------------------------------------------------------------
+
+
+def test_sighup_reads_the_policy_when_the_fingerprint_did_not_move(
+    rt: Path, tmp_path: Path, fresh: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    ensure_store(store)
+    sock = rt / "agentgovern" / "daemon.sock"
+    problems: list[BaseException] = []
+
+    def send(n: int) -> None:
+        svc.request(sock, {"v": 1, "id": str(n), "phase": "pre", "payload": payload(tool_raw(n))})
+
+    def later() -> None:
+        try:
+            wait_for(lambda: _ping(sock))
+            send(1)
+            loader = loader_of(store)
+            held = loader.result
+            assert held is not None
+            edit_unseen(store, ALLOW_READS)
+            send(2)  # the old policy: nothing told the daemon
+            os.kill(os.getpid(), signal.SIGHUP)
+            wait_for(lambda: loader.result is not None and loader.result.policy.hash != held.policy.hash)
+            send(3)
+        except BaseException as exc:  # reported below, after the daemon stopped
+            problems.append(exc)
+        finally:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    # a stand-in handler, so a daemon that did not install its own cannot end the test process
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        threading.Thread(target=later, daemon=True).start()
+        assert daemon.serve(store, Config(), adapters=AdapterRegistry({"fake_hook": FakeHook()})) == 0
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN  # the daemon put the old handler back
+    finally:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    assert problems == []
+    records = Daemon(store).records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def _ping(sock: Path) -> bool:
+    try:
+        return bool(svc.request(sock, {"v": 1, "id": "p", "phase": "ping", "payload": {}})["ok"])
+    except OSError:
+        return False
+
+
+# ---- agentgovern reload -------------------------------------------------------------------------
+
+
+def test_agentgovern_reload_reaches_the_daemon(
+    rt: Path, tmp_path: Path, fresh: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit_unseen(store, ALLOW_READS)
+        code = cli.main(["reload"])
+        again = cli.main(["reload"])
+        pre(d, 2)
+    out = capsys.readouterr().out
+    assert (code, again) == (ExitCode.OK, ExitCode.OK)
+    to = policy_records(d.records())[-1]["payload"]["to"]
+    assert f"policy {to['version']} ({to['hash']})" in out
+    assert "written: policy-loaded, policy-changed" in out
+    assert "written: nothing; the policy did not change" in out
+    assert [x["payload"]["decision"]["outcome"] for x in decisions(d.records())] == ["allow", "deny"]
+
+
+def test_agentgovern_reload_of_a_malformed_policy_names_the_place_and_fails_closed(
+    rt: Path, tmp_path: Path, fresh: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit_unseen(store, BREAK)
+        code = cli.main(["reload"])
+    captured = capsys.readouterr()
+    assert code == ExitCode.FAIL_CLOSED
+    assert f"{store / 'policy' / 'rules.cedar'}:9:" in captured.out
+    assert "error policy_invalid" in captured.out
+    assert "written: policy-load-failed" in captured.out
+    assert "policy_unavailable" in captured.err
+    assert sequence(d.records())[-1] == "policy-load-failed"
+
+
+def test_agentgovern_reload_dry_run_sends_nothing(
+    rt: Path, tmp_path: Path, fresh: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        pre(d, 1)
+        edit_unseen(store, ALLOW_READS)
+        code = cli.main(["reload", "--dry-run"])
+    assert code == ExitCode.OK
+    assert "nothing was sent" in capsys.readouterr().out
+    assert sequence(d.records()) == ["policy-loaded", "decision:allow"]
+
+
+def test_agentgovern_reload_with_no_daemon_fails_closed(rt: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["reload"]) == ExitCode.FAIL_CLOSED
+    err = capsys.readouterr().err
+    assert "No daemon answered" in err
+    assert "Nothing was reloaded" in err
+
+
+# ---- library mode with the daemon holding the store ---------------------------------------------
+
+
+def test_library_frames_sent_to_the_daemon_are_preceded_by_the_daemons_events(
+    rt: Path, tmp_path: Path, fresh: None, clean: None
+) -> None:
+    store, d = started(tmp_path)
+    with d:
+        sdk.configure(store=store)
+        assert agentgovern.evaluate(make_action()).reason_code == "policy_match"  # the daemon decides
+        edit(store, ALLOW_READS)
+        elsewhere = engine_for(store)  # the guard's engine in its own process
+        action = make_action(call_id="c2")
+        recorder = LedgerRecorder.for_store(store)
+        recorder.decision(
+            action.ctx, action, elsewhere.decide(action, action.ctx), request_id=None, stage="pre"
+        )
+        recorder.close()
+        assert d.send("reload", {})["payload"]["events"] == []  # the daemon already read the change
+    records = d.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)

@@ -308,6 +308,12 @@ def _cmd_policy_init(args: argparse.Namespace) -> int:
     return generate.cmd_init(args)
 
 
+def _cmd_reload(args: argparse.Namespace) -> int:
+    from agentgovern.service import daemon  # noqa: PLC0415
+
+    return daemon.cmd_reload(args)
+
+
 _POLICY_ROOT_HELP = "policy root (default: AGENTGOVERN_POLICY_PATH, then <store>/policy)"
 _POSTURES = "strict, balanced, permissive"
 
@@ -441,7 +447,7 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("grant list", "Approve", "List grants.", read=True)
     add("grant revoke", "Approve", "Revoke a grant.", writes=True)
     add("approvers init", "Approve", "Write an approver roster.", writes=True)
-    add("reload", "Approve", "Reload config in running services.", writes=True)
+    add("reload", "Approve", "Reload config in running services.", writes=True, handler=_cmd_reload)
     add("train", "Approve", "Practise approvals on sample requests.", read=True)
     add("conformance approvals", "Approve", "Run the approval conformance suite.", read=True)
     # Credentials

@@ -2,21 +2,34 @@
 
 ``serve`` is the one writer of the store's ledger. At start it recovers pending transactions, opens a
 coverage window and records the capture settings; it then serves hook frames until stopped (SIGTERM or
-SIGINT), drains the hook spool every 5 s, and on a clean stop closes the window.
+SIGINT), drains the hook spool every 5 s, and on a clean stop writes the policy events still queued and
+closes the window.
+
+**Policy reload (design/decide.md §9.5, Q13).** The daemon decides with its store's engine and writes
+the events of that engine's policy loader. ``agentgovern reload`` (:func:`cmd_reload`) sends the
+``reload`` phase over the daemon socket; SIGHUP queues the same reload. Either reads the policy again on
+the worker, whatever its stat fingerprint says, and writes the events at once; the reply says which
+policy is in force, or where it fails to load.
 """
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import functools
+import secrets
+import signal
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from agentgovern.clock import Clock, SystemClock, TimeGuard
 from agentgovern.config import Config
 from agentgovern.decide.engine import Decider, default_decider
 from agentgovern.doctor import HIGH_WATER_FILE
-from agentgovern.intake.pipeline import FALLBACK_TYPES, Pipeline
+from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
+from agentgovern.intake.pipeline import FALLBACK_TYPES, RELOAD_PHASE, Pipeline, PolicyOpener
 from agentgovern.intake.registry import AdapterRegistry, load_adapters
 from agentgovern.intake.server import IntakeService
 from agentgovern.intake.sessions import SessionTracker
@@ -25,10 +38,21 @@ from agentgovern.record.ledger.state import StateRecorder
 from agentgovern.record.ledger.transaction import Participant, recover_transactions
 from agentgovern.record.ledger.writer import open_ledger
 from agentgovern.registry import AgentRegistry
-from agentgovern.service.socket import Server, handle_request, install_stop_signals, run_service, socket_path
+from agentgovern.service.socket import (
+    PROTOCOL_VERSION,
+    Server,
+    ServiceError,
+    handle_request,
+    install_stop_signals,
+    request,
+    run_service,
+    socket_path,
+)
 
 #: The capture settings the daemon records at start (``config-changed`` once per real change, RE-13).
 _RECORDED = ("enforce", "privacy", "sample_per_10000")
+#: How long ``agentgovern reload`` waits for the daemon: a policy read is well under a second.
+_RELOAD_TIMEOUT = 15.0
 
 
 def main(stop: threading.Event | None = None) -> int:
@@ -98,19 +122,23 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
     server = None
     accept = None
     restore = install_stop_signals(event)
+    reloads: list[IntakeService] = []  # the service SIGHUP reaches, once it exists
+    restore_hup = install_reload_signal(lambda: _reload_on_worker(reloads))
     try:
         for participant in participants:  # before the first append, lock held (M1 carry-over)
             recover_transactions(ledger, participant)
         intake = open_intake(store, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
+        chosen, policy = _decider(store, decider)
         pipeline = Pipeline(
             ledger=ledger,
             intake=intake,
             adapters=_adapters(adapters, adapters_for, config, local_key(ledger)[0]),
-            decider=decider if decider is not None else default_decider(store),
+            decider=chosen,
             tracker=SessionTracker(AgentRegistry(store, wall), wall),
             capture=config.capture,
             guard=guard,
             home=home,
+            policy=policy,
         )
         service = IntakeService(
             pipeline,
@@ -121,9 +149,11 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             hook_deadline_ms=config.capture.hook_deadline_ms,
             **({} if queue_size is None else {"queue_size": queue_size}),
         )
+        reloads.append(service)
+        phases = {**service.phases(), RELOAD_PHASE: service.submit}  # the reload runs on the worker
         server = Server(
             socket_path("daemon", None if env is None else dict(env)),
-            functools.partial(handle_request, phases=service.phases()),
+            functools.partial(handle_request, phases=phases),
         )
         server.start()
         recorder.open_window(config_digest=config_digest)
@@ -142,8 +172,10 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
 
         threading.Thread(target=_stop_worker, daemon=True).start()
         service.run(worker_stop)
+        pipeline.flush_policy_events()  # a load with no decision after it (decide §20)
         recorder.close_window(config_digest=config_digest)  # a clean stop only
     finally:
+        restore_hup()
         restore()
         event.set()
         if accept is not None:
@@ -155,3 +187,129 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             intake.close()
         ledger.close()
     return 0
+
+
+def _decider(store: Path, given: Decider | None) -> tuple[Decider, PolicyOpener | None]:
+    """The decider to serve, and the policy source whose events the daemon writes: the store's engine and
+    its loader, unless a decider was injected (it reads no policy files)."""
+    if given is not None:
+        return given, None
+    engine = default_decider(store)
+    return engine, engine.policy_source
+
+
+# ---- forced policy reload (design/decide.md §9.5, Q13) ------------------------------------------
+
+
+def install_reload_signal(reload: Callable[[], None]) -> Callable[[], None]:
+    """Run ``reload`` at SIGHUP (main thread only); return a function that puts the old handler back.
+
+    The handler only starts a thread: the reload waits for the daemon's worker, and the worker may be the
+    very thread the signal interrupted.
+    """
+    hup = getattr(signal, "SIGHUP", None)
+    if hup is None or threading.current_thread() is not threading.main_thread():
+        return lambda: None
+
+    def _hup(_signum: int, _frame: object) -> None:
+        threading.Thread(target=reload, name="agentgovern-reload", daemon=True).start()
+
+    old = signal.signal(hup, _hup)
+
+    def _restore() -> None:
+        signal.signal(hup, signal.SIG_DFL if old is None else old)
+
+    return _restore
+
+
+def _reload_on_worker(services: Sequence[IntakeService]) -> None:
+    """SIGHUP: the reload ``agentgovern reload`` asks for, queued on the worker; no one reads the reply."""
+    if not services:
+        return  # the signal came before the service existed: the first decision reads the policy anyway
+    # a signal thread has no caller: on an error, the next reload or decision reads the files
+    with contextlib.suppress(Exception):
+        services[0].submit({"v": PROTOCOL_VERSION, "id": "sighup", "phase": RELOAD_PHASE, "payload": {}})
+
+
+def cmd_reload(args: argparse.Namespace) -> int:
+    """``agentgovern reload``: the running daemon reads its policy again now (decide §9.5, Q13).
+
+    The files are read whatever their stat fingerprint says, and the policy events are written at once.
+    A policy that does not load is printed the way ``agentgovern check`` prints it, and fails closed.
+    """
+    try:
+        path = socket_path("daemon")
+    except ServiceError as exc:
+        raise AgentgovernError(
+            "daemon_unreachable",
+            what=f"The daemon socket cannot be used ({exc})",
+            now="Nothing was reloaded",
+            next_step="Run agentgovern doctor to see what is wrong with the runtime directory",
+        ) from exc
+    if args.dry_run:
+        print(f"would ask the daemon on {path} to read its policy again; nothing was sent")
+        return ExitCode.OK
+    frame = {"v": PROTOCOL_VERSION, "id": secrets.token_hex(10), "phase": RELOAD_PHASE, "payload": {}}
+    try:
+        reply = request(path, frame, _RELOAD_TIMEOUT)
+    except (OSError, ServiceError, ValueError) as exc:
+        raise AgentgovernError(
+            "daemon_unreachable",
+            what=f"No daemon answered on {path}",
+            now="Nothing was reloaded",
+            next_step="Start the daemon; a library process reads a changed policy at its next decision",
+        ) from exc
+    body = reply.get("payload")
+    if reply.get("ok") is not True or not isinstance(body, dict):
+        raise _refused(reply)
+    return _show_reload(body)
+
+
+def _registered(code: object, fallback: str) -> str:
+    """``code`` when it is a registered reason with its own exit code, else ``fallback``."""
+    known = REASON_CODES.get(code) if isinstance(code, str) else None
+    return code if isinstance(code, str) and known is not None and known.exit is not None else fallback
+
+
+def _refused(reply: Mapping[str, Any]) -> AgentgovernError:
+    error = reply.get("error")
+    error = error if isinstance(error, Mapping) else {}
+    message = error.get("message")
+    said = message if isinstance(message, str) else "no reason given"
+    return AgentgovernError(
+        _registered(error.get("reason"), "engine_unavailable"),
+        what=f"The daemon did not reload its policy: {said}",
+        now="Nothing more was done",
+        next_step="Run agentgovern doctor, then agentgovern reload again",
+    )
+
+
+def _show_reload(body: Mapping[str, Any]) -> int:
+    """Print what the daemon reports, one fact per line; a policy that does not load fails closed."""
+    if body.get("reloaded") is not True:
+        print("the daemon decides with no policy files; nothing was reloaded")
+        return ExitCode.OK
+    root = str(body.get("root") or "the policy root")
+    loaded = body.get("loaded") is True
+    for error in body.get("errors") or []:
+        if not isinstance(error, Mapping):
+            continue
+        file, line = error.get("file"), error.get("line")
+        where = root if file is None else f"{root}/{file}"
+        if line is not None:
+            where += f":{line}:{error.get('column') or 1}"
+        print(f"{where}: error {error.get('code')}: {error.get('message')}")
+    names = [str(t).removeprefix("agentgovern.").removesuffix(".v1") for t in body.get("events") or []]
+    quiet = "the policy did not change" if loaded else "this failure is already recorded"
+    print("written: " + (", ".join(names) if names else f"nothing; {quiet}"))
+    if loaded:
+        policy = body.get("policy") or {}
+        print(f"{root}: policy {policy.get('version')} ({policy.get('hash')}) is in force")
+        return ExitCode.OK
+    code = _registered(body.get("code"), "policy_unavailable")
+    raise AgentgovernError(
+        code,
+        what=f"The daemon read the policy in {root} again and it does not load",
+        now=f"Every call is denied {code} until a good load",
+        next_step="Fix the places named above; agentgovern check shows the same errors",
+    )

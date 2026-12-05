@@ -29,10 +29,10 @@ A frame is a 4-byte big-endian length and then a UTF-8 JSON object, written in c
 |---|---|
 | `v` | protocol version, the integer `1` |
 | `id` | a string chosen by the client; echoed in the reply. The hook client uses 20 random hex characters |
-| `phase` | `pre`, `post`, `event`, `ask` or `ping` |
+| `phase` | `pre`, `post`, `event`, `ask`, `ping` or `reload` |
 | `payload` | the phase's fields (below) |
 
-`ping` has no payload and is answered `{"ok": true, "payload": {"pong": true}}`. `ask` is a valid phase with no handler, so it is answered `socket_protocol_error`, "phase not implemented in this release".
+`ping` has no payload and is answered `{"ok": true, "payload": {"pong": true}}`. `ask` is a valid phase with no handler, so it is answered `socket_protocol_error`, "phase not implemented in this release". `reload` is the daemon's control phase, sent by `agentgovern reload` (see [Policy reload](#policy-reload)); a service other than the daemon answers it `socket_protocol_error` the same way.
 
 ### Phases
 
@@ -83,6 +83,7 @@ When the hook fails, it reports the failure with `phase: "event"` and a `hook_er
 | `pre`, guard mode | `{"answer": "<stdout text>", "exit": 0, "decision_ref": {"seq": N}}`. `answer` is empty for an allow, and for a deny it is the harness-native JSON (`hookSpecificOutput.permissionDecision: "deny"` with the refusal text). `seq` is `null` when the record was sampled out |
 | `pre`, record mode | `{"ack": true, "seq": N}` (the call is decided and recorded; nothing is answered) |
 | `post`, `event` | `{"ack": true, "seq": N}` |
+| `reload` | see [Policy reload](#policy-reload) |
 
 The append to the ledger happens before the reply, so an `ack` means the record is durable. In guard mode an error while recording a `pre` frame is not an `ok: false`: it is an `ok: true` reply carrying a deny answer (`audit_sink_error`, `intake_adapter_failed` or similar), because a guard hook must never be left with an allow.
 
@@ -169,4 +170,28 @@ The daemon drains the spool at start and every 5 seconds, in `(observed_at, file
 
 ## Daemon start and stop
 
-`serve` is the one writer of the ledger. At start it recovers pending transactions, opens a coverage window, records the capture settings, binds the socket and drains the spool. It stops on SIGTERM or SIGINT: it stops taking connections, finishes the queue, and closes the coverage window (on a clean stop only).
+`serve` is the one writer of the ledger. At start it recovers pending transactions, opens a coverage window, records the capture settings, binds the socket and drains the spool. It stops on SIGTERM or SIGINT: it stops taking connections, finishes the queue, writes the policy events still queued, and closes the coverage window (on a clean stop only).
+
+## Policy reload
+
+The daemon decides with its store's policy ([design/decide.md](../design/decide.md) §9.5). It reads the policy files again when their stat fingerprint changes, and writes `policy-loaded`, `policy-changed` (always `reviewed: false`) and `policy-load-failed` to the ledger before the decision that used the policy. At start it finds the last policy version in the ledger, so a policy changed while the daemon was stopped gives `policy-changed` on the first decision.
+
+A forced reload reads the files whatever the fingerprint says. Two things ask for one:
+
+- `agentgovern reload` sends `{"v": 1, "id": "<hex>", "phase": "reload", "payload": {}}`. The payload is empty.
+- SIGHUP to the daemon queues the same frame. Nobody reads its reply.
+
+The reload runs on the daemon's worker, between two frames, and its events are written before the reply. The reply payload:
+
+| Field | Meaning |
+|---|---|
+| `reloaded` | `true`; `false` only when the daemon was started with a decider that reads no policy files |
+| `loaded` | `true` when the policy loads, `false` when it does not (every call is then denied `policy_unavailable`) |
+| `root` | the policy root that was read |
+| `events` | the types of the policy events written, in order; empty when nothing changed |
+| `policy` | `{version, hash}` of the policy in force, or of the files that failed |
+| `code`, `errors` | when `loaded` is `false`: the deny reason, and the load errors (`file`, `line`, `column`, `code`, `message`) |
+
+A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the events cannot be written the reply is `audit_sink_error`.
+
+`agentgovern reload` prints the load errors as `agentgovern check` does, the events written and the version in force. It exits 0 when the policy loads, 4 (`policy_unavailable`) when it does not, and 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload channel: it reads a changed policy at its next decision.

@@ -936,6 +936,7 @@ class Pipeline:
         out: dict[str, Any] = {
             "reloaded": True,
             "loaded": not isinstance(result, Failed),
+            "root": str(loader.root.path),
             "events": written,
             "policy": None if result is None else result.policy.model_dump(mode="json"),
         }
