@@ -482,8 +482,8 @@ class FrameworkAdapter(Protocol):
 
 1. the manifest is valid;
 2. every corpus case replays to its expected Action, record or answer, byte for byte in canonical form;
-3. every `event:<Name>` gap in `known_gaps` has a corpus case that is reported as an explicit gap and never silently ignored. Gaps of any other kind (`approve:not-built`, `session_end:errored`) have no input to replay, so this check does not enforce them;
-4. replaying a frame twice gives one record;
+3. every `event:<Name>` gap in `known_gaps` has a corpus case that is reported as an explicit gap and never silently ignored. Gaps of any other kind (`approve:not-built`, `session_end:errored`) have no input to replay, so this check does not enforce them. A captured corpus (`meta.json` `source: captured`) holds what one session sent, so it does not need a case for every gap; the reference corpus proves them (#244);
+4. replaying a frame twice gives one record. The runner's clock moves one time bucket between cases, so two cases whose records are equal (scrubbed text is one placeholder) are not merged as one frame (#244);
 5. the fault matrix fails closed: malformed JSON, missing fields, wrong types, oversize input, unknown event, an `intake_adapter_failed` injection. Each gives deny plus one `hook-error`, never an allow;
 6. G31: no record-only event yields `enforced_by: hook`.
 
@@ -503,11 +503,12 @@ tests/fixtures/harness/<harness>/<harness-version>/
 - **Capture:** `scripts/capture_harness.py` installs a capture hook in a throwaway project and runs a scripted session.
 - **Scrub:**
   - paths → `/home/user/project/…`;
+  - temp paths (`/tmp`, `/private/tmp`, `/var/folders`) → `/tmp/…` with every segment that holds a digit faked;
   - ids → fixed fakes that keep their shape;
-  - content → fixed placeholders;
-  - then gitleaks and the canary scan. Without `gitleaks` installed, `scrub` fails closed; `--no-gitleaks` runs the canary scan only and prints a warning (M2-CR-CONF-13).
+  - content → fixed placeholders. A key that is not a field name is content too (AskUserQuestion keys its answers by the question text): the key becomes `<content-N>` and its value a placeholder;
+  - then gitleaks, the canary scan and a personal-path scan (any real home or temp path left fails the scrub). Without `gitleaks` installed, `scrub` fails closed; `--no-gitleaks` runs the canary scan only and prints a warning (M2-CR-CONF-13).
 
-  Nothing unscrubbed is committed.
+  Nothing unscrubbed is committed. Before a capture is committed, the owner also runs `trufflehog filesystem --no-verification` and `gitleaks` on it (#244).
 - **Minimums (Q24):** Claude Code 40 cases, covering every §6.1 event and every built-in tool name. LangGraph 20 cases (allow, deny, ask, resume, parallel, subgraph, crash points).
 - **Drift:** a scheduled job compares live payload shapes (keys and types only) with the corpus, and opens a GitHub issue on any difference. With no captured corpus committed it emits a `::warning::` that drift was not checked, and it does not open another issue for a report identical to the last closed one (M2-CR-CONF-14).
 

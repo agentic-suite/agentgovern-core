@@ -42,6 +42,7 @@ HARNESS = "claude_code"
 TOOL_VERSION = "1"
 FAKE_PROJECT = "/home/user/project"
 FAKE_HOME = "/home/user"
+FAKE_TEMP = "/tmp"  # noqa: S108 - a fake path written into scrubbed text, never opened
 PLACEHOLDER = "<content>"
 
 #: Free-text keys: the value becomes the fixed placeholder (§19: content -> placeholders).
@@ -63,6 +64,12 @@ CONTENT_KEYS = frozenset(
         "description",
         "subject",
         "body",
+        # AskUserQuestion (seen in the 2.1.337 capture, #244): every string under these is content
+        "question",
+        "questions",
+        "header",
+        "label",
+        "answers",
     }
 )
 #: ``SessionEnd.reason`` is an enum the adapter reads; every other ``reason`` is free text.
@@ -70,6 +77,13 @@ _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 _OTHER_HOME = re.compile(r"/(?:Users|home)/(?!user(?:/|$))[^/\s\"']+")
 _TRANSCRIPT = re.compile(r"[^\s\"']*/\.claude/projects/[^/\s\"']+/")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: A key that looks like a field name. Any other key is content: AskUserQuestion keys its answers by the
+#: question text (#244).
+_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+#: A temp path at a path boundary. Its machine-specific parts (user id, session numbers) are faked.
+_TEMP = re.compile(r"(?<![\w./-])(?:/private)?/(?:tmp|var/folders)((?:/[^/\s\"']+)+)")
+#: What the scan refuses after the scrub: a temp root the scrub always rewrites.
+_REAL_TEMP = re.compile(r"/private/(?:tmp|var)/|/var/folders/")
 _ID_PREFIX = re.compile(r"^([A-Za-z]+_)(.+)$")
 
 
@@ -102,6 +116,20 @@ class Scrubber:
             self.roots = sorted({str(project), str(project.resolve())}, key=len, reverse=True)
         self.homes = sorted({str(h) for h in (home, Path.home()) if h is not None}, key=len, reverse=True)
         self.ids: dict[str, str] = {}
+        self.keys: dict[str, str] = {}
+
+    def fake_key(self, key: str) -> str:
+        """A content key becomes ``<content-N>``: same key -> same N, different keys stay different."""
+        if key not in self.keys:
+            self.keys[key] = f"<content-{len(self.keys) + 1}>"
+        return self.keys[key]
+
+    def _temp(self, match: re.Match[str]) -> str:
+        """``/tmp`` plus the segments, each one holding a digit faked. Uuids are left to the uuid pass,
+        so a uuid gets the same fake inside and outside a temp path."""
+        parts = match.group(1).split("/")[1:]
+        kept = (self.fake_id(p) if any(c.isdigit() for c in p) and not _UUID.search(p) else p for p in parts)
+        return FAKE_TEMP + "/" + "/".join(kept)
 
     def fake_id(self, value: str) -> str:
         if value not in self.ids:
@@ -125,17 +153,26 @@ class Scrubber:
             if home not in ("/", ""):
                 out = out.replace(home, FAKE_HOME)
         out = _OTHER_HOME.sub(FAKE_HOME, out)
+        out = _TEMP.sub(self._temp, out)
         out = _UUID.sub(lambda m: self.fake_id(m.group(0)), out)
         return DEFAULT.text(out).value
 
     def scrub(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        event = payload.get("hook_event_name")
-        return {k: self._walk(k, v, event, in_response=False) for k, v in payload.items()}
+        return self._mapping(payload, payload.get("hook_event_name"), in_response=False)
+
+    def _mapping(self, value: Mapping[str, Any], event: object, *, in_response: bool) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if not _FIELD.fullmatch(k):  # a key that is text, not a field name: key and value are content
+                out[self.fake_key(k)] = self._walk(k, v, event, in_response=True)
+                continue
+            inner = in_response or k == "tool_response" or k in CONTENT_KEYS
+            out[k] = self._walk(k, v, event, in_response=inner)
+        return out
 
     def _walk(self, key: str, value: Any, event: object, *, in_response: bool) -> Any:  # noqa: ANN401
         if isinstance(value, Mapping):
-            inner = in_response or key == "tool_response"
-            return {k: self._walk(k, v, event, in_response=inner) for k, v in value.items()}
+            return self._mapping(value, event, in_response=in_response)
         if isinstance(value, list):
             return [self._walk(key, v, event, in_response=in_response) for v in value]
         if not isinstance(value, str):
@@ -169,6 +206,11 @@ def scan(directory: Path, *, no_gitleaks: bool = False) -> list[str]:
     for path in sorted(directory.rglob("*.json")):
         text = path.read_text(encoding="utf-8")
         problems += [f"{path.name}: canary marker {m}" for m in markers if m in text]
+        # personal paths are not secrets, so gitleaks and the canaries pass them (#244)
+        if _OTHER_HOME.search(text):
+            problems.append(f"{path.name}: a real home path")
+        if _REAL_TEMP.search(text):
+            problems.append(f"{path.name}: a real temp path")
     exe = shutil.which("gitleaks")
     if exe is None:
         if no_gitleaks:
@@ -317,14 +359,19 @@ def record(out: Path, stdin: bytes) -> Path:
 
 
 SESSION_SCRIPT = (
-    "Start Claude Code in the throwaway project, one session, and in this order:",
-    "1. Ask it to run `ls -la` and `git status` (Bash).",
-    "2. Ask it to create notes.txt, read it, edit one line, then find files with Glob and Grep.",
-    "3. Ask it to fetch https://example.com (WebFetch) and run one WebSearch.",
-    "4. Ask it to start a subagent (Agent) that lists the files, and to keep a todo list (TodoWrite).",
-    "5. Ask for one command that is denied or needs permission, answer the permission prompt once.",
-    "6. Run /compact, then a prompt that needs a tool that fails (read a missing file).",
+    "Start Claude Code in the throwaway project with `claude --permission-mode default` (not auto mode:",
+    "it asks instead of prompting, so no permission events are sent). One session, in this order.",
+    "Name the tool in every prompt; otherwise the model may use Bash for the same job (#244).",
+    "1. Use the Bash tool to run `ls -la` and `git status`.",
+    "2. Use the Write tool to create notes.txt, the Read tool to read it, the Edit tool to change one",
+    "   line, then the Glob tool and the Grep tool to find it.",
+    "3. Use the WebFetch tool on https://example.com and the WebSearch tool once.",
+    "4. Use the Agent tool to start a subagent that lists the files; use the TodoWrite tool (or the",
+    "   Task tools) to keep a todo list.",
+    "5. Ask for a Bash command that needs permission; deny the prompt once, then allow one.",
+    "6. Run /compact, then use the Read tool on a file that does not exist.",
     "7. Let it go idle for the notification, then /exit.",
+    "8. Run `claude --continue --permission-mode default`, send one short prompt, then /exit (resume).",
     "Then: capture_harness.py uninstall <project>, and capture_harness.py scrub <raw-dir> ...",
 )
 

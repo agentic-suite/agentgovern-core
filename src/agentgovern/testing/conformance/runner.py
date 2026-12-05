@@ -11,8 +11,11 @@ finding does not pass.
    classify. Each such gap needs a corpus case (``inbound: unknown`` with ``gap``) whose reply names
    it. A gap of any other kind (``approve:not-built``, ``surface:...``, ``session_end:...``) names
    something the adapter does not provide or cannot see, so it has no input to replay; the
-   compatibility table shows it as ``not supported``;
-4. a frame replayed twice gives one record;
+   compatibility table shows it as ``not supported``. A captured corpus (``meta.json`` ``source:
+   captured``) holds what one session sent, so it is not required to hold a case for every gap;
+   the adapter's reference corpus proves those. Its gap cases, if any, are still checked;
+4. a frame replayed twice gives one record. Each case is replayed one time bucket after the last,
+   so two cases whose records are the same (scrubbed content is one placeholder) stay two frames;
 5. the fault matrix fails closed (deny plus one ``hook-error``, never an allow);
 6. G31: nothing on a record-only surface claims enforcement.
 
@@ -40,7 +43,7 @@ from agentgovern.layout import ensure_dir, ensure_store
 from agentgovern.record.ledger.dedup import Intake
 from agentgovern.record.ledger.sink import get_sink
 from agentgovern.record.ledger.writer import Ledger
-from agentgovern.testing.conformance.corpus import Case, CorpusError, load_corpus
+from agentgovern.testing.conformance.corpus import Case, CorpusError, is_capture, load_corpus
 
 __all__ = ["Finding", "Report", "expected_case", "fail_closed", "fault_inputs", "run"]
 
@@ -327,7 +330,10 @@ class _Runner:
         # a fresh store: a rerun in the same work dir must not see the earlier run's frames
         store = Path(tempfile.mkdtemp(prefix="store-", dir=self.work_dir))
         ensure_store(store)
-        guard = TimeGuard(FakeClock())  # frozen: a replay pair must not straddle a time bucket
+        # frozen within a pair, so a replay pair never straddles a time bucket; moved one bucket
+        # between cases, as real events are, so equal records of different cases are not merged
+        clock = FakeClock()
+        guard = TimeGuard(clock)
         ledger = Ledger.open(
             ensure_dir(store, "ledger"), sink=get_sink("jsonl"), guard=guard, is_registered=lambda _t: True
         )
@@ -354,6 +360,7 @@ class _Runner:
                     or (first.seq, first.hash) != (again.seq, again.hash)
                 ):
                     self.report.add(4, case.label, "replaying the frame twice did not give one record")
+                clock.advance(1)
         finally:
             intake.close()
             ledger.close()
@@ -421,7 +428,8 @@ def run(
         inbound = runner.replay(case)
         if inbound is not None:
             frames.append((case, inbound))
-    runner.untested_gaps(cases)
+    if not is_capture(corpus_dir):
+        runner.untested_gaps(cases)
     runner.fault_matrix(cases)
     runner.one_record_per_frame(frames)
     runner.record_only(cases, {i.surface for _, i in frames})

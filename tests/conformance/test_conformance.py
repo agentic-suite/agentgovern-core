@@ -307,6 +307,16 @@ def test_a_gap_that_is_not_an_event_needs_no_corpus_case(tmp_path: Path) -> None
     assert report.passed, report.render()
 
 
+def test_a_captured_corpus_needs_no_gap_cases(corpus: Path, tmp_path: Path) -> None:
+    """A capture holds what one session sent (#244); gap cases are proved by the reference corpus."""
+    shutil.rmtree(corpus / "PostToolBatch")
+    (corpus / "meta.json").write_text('{"source": "captured"}')
+    report = run(GoodAdapter(), corpus, tmp_path)
+    assert report.passed, report.render()
+    (corpus / "meta.json").write_text('{"source": "synthetic-from-hooks-reference"}')
+    assert any(f.check == 3 for f in run(GoodAdapter(), corpus, tmp_path / "w").findings)
+
+
 def test_unknown_case_without_gap_is_allowed(corpus: Path, tmp_path: Path) -> None:
     case = corpus / "Nope"
     case.mkdir()
@@ -326,6 +336,16 @@ def test_a_replay_that_appends_twice_fails(monkeypatch: pytest.MonkeyPatch, tmp_
 
     monkeypatch.setattr(Intake, "append", append)
     assert 4 in checks(run(GoodAdapter(), CORPUS, tmp_path))
+
+
+def test_two_cases_with_the_same_record_are_two_frames(corpus: Path, tmp_path: Path) -> None:
+    """Scrubbing gives different events of one capture the same record (#244). Each case is replayed
+    at its own time, so a second case is not taken for the first one delivered again."""
+    for part in ("input", "expected"):
+        src = corpus / "SessionEnd" / f"completed.{part}.json"
+        shutil.copy(src, src.with_name(f"completed-again.{part}.json"))
+    report = run(GoodAdapter(), corpus, tmp_path)
+    assert report.passed, report.render()
 
 
 # ---- check 6 ------------------------------------------------------------------------------------

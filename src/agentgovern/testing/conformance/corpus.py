@@ -36,6 +36,16 @@ class Case:
         return f"{self.event}/{self.name}"
 
 
+def is_capture(root: Path) -> bool:
+    """``root`` was captured from a running harness (``meta.json`` ``source: captured``), not written
+    from its docs. A capture holds what one session sent, so it cannot hold every gap case."""
+    try:
+        meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("source") == "captured"
+
+
 def load_corpus(root: Path) -> list[Case]:
     """Every case under ``root``, in a stable order. An empty or malformed corpus raises."""
     cases: list[Case] = []

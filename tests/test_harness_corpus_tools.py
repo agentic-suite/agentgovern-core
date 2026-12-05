@@ -95,6 +95,58 @@ def test_content_becomes_a_placeholder_but_enums_and_numbers_stay(tmp_path: Path
     assert post["duration_ms"] == 12
 
 
+def test_keys_that_are_not_field_names_are_content(tmp_path: Path) -> None:
+    """AskUserQuestion keys its answers by the question text (#244 capture). Such a key and its value
+    become placeholders; the same key gets the same placeholder in the input and the response."""
+    s = _scrubber(tmp_path)
+    question = f"Step 4 lists the files in {tmp_path}/proj. Which model?"
+    out = s.scrub(
+        common(
+            "PostToolUse",
+            tool_name="AskUserQuestion",
+            tool_input={
+                "questions": [
+                    {
+                        "question": question,
+                        "header": "Subagent",
+                        "multiSelect": False,
+                        "options": [{"label": "Yes, use Haiku", "description": "why"}],
+                    }
+                ],
+                "answers": {question: "Yes, use Haiku"},
+            },
+            tool_response={"answers": {question: "Yes, use Haiku"}},
+        )
+    )
+    text = json.dumps(out)
+    for leaked in ("Step 4", "Which model", "Haiku", "Subagent", str(tmp_path)):
+        assert leaked not in text
+    (key,) = out["tool_input"]["answers"]
+    assert out["tool_input"]["answers"] == {key: "<content>"}
+    assert out["tool_response"]["answers"] == {key: "<content>"}
+    first = out["tool_input"]["questions"][0]
+    assert first["multiSelect"] is False
+    assert first["options"] == [{"label": "<content>", "description": "<content>"}]
+    two = s.scrub(common("Stop", other={"first key?": "a", "second key?": "b"}))
+    assert len(two["other"]) == 2
+    assert set(two["other"].values()) == {"<content>"}
+
+
+def test_temp_paths_lose_their_machine_parts_and_stay_consistent(tmp_path: Path) -> None:
+    s = _scrubber(tmp_path)
+    scratch = "/private/tmp/claude-777/s/123456789012/scratchpad"
+    out = s.scrub(
+        pre_tool("Bash", {"command": f"ls {scratch}/a.txt /var/folders/xy/k9q2/T/f"}, scratchpad_dir=scratch)
+    )
+    fake = out["scratchpad_dir"]
+    parts = fake.split("/")
+    assert (parts[1], parts[3], parts[5]) == ("tmp", "s", "scratchpad")  # segments with digits are faked
+    text = json.dumps(out)
+    for leaked in ("777", "123456789012", "k9q2", "/private", "/var/folders"):
+        assert leaked not in text
+    assert f"ls {fake}/a.txt /tmp/xy/" in out["tool_input"]["command"]
+
+
 def test_secrets_in_kept_strings_are_redacted(tmp_path: Path) -> None:
     s = _scrubber(tmp_path)
     secret = next(c for c in CANARIES if c.cls == "github-token")
@@ -203,6 +255,25 @@ def test_scan_runs_gitleaks_when_present_and_reports_its_failure(
     assert cap.scan(tmp_path) == ["gitleaks exit 1: leak found"]
     Done.returncode = 0
     assert cap.scan(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ('{"q": "files in /Users/someone/proj"}', "a.json: a real home path"),
+        ('{"files in /home/someone/proj?": 1}', "a.json: a real home path"),
+        ('{"d": "/private/tmp/claude-777/s/1"}', "a.json: a real temp path"),
+        ('{"d": "/var/folders/xy/k9/T/f"}', "a.json: a real temp path"),
+        ('{"cwd": "/home/user/project", "d": "/tmp/x/1"}', None),
+    ],
+)
+def test_scan_fails_on_a_real_home_or_temp_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, problem: str | None
+) -> None:
+    """Personal paths are not secrets, so gitleaks and the canaries pass them (#244 capture)."""
+    monkeypatch.setattr(cap.shutil, "which", lambda _n: None)
+    (tmp_path / "a.json").write_text(body)
+    assert cap.scan(tmp_path, no_gitleaks=True) == ([problem] if problem else [])
 
 
 # ---- install, uninstall, record ----------------------------------------------------------------------
