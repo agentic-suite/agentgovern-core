@@ -9,6 +9,7 @@ from __future__ import annotations
 import getpass
 import importlib.util
 import platform
+import shutil
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -248,8 +249,18 @@ def test_the_results_file_says_what_it_does_not_prove(tiny: tuple[int, Path, str
     assert "under concurrent load" in text
     assert "hook process start-up" in text
     assert "end-to-end harness latency" in text
-    assert "tests/fixtures/bench/policy" in text  # which policy was measured
     assert "sha256:" in text
+
+
+def test_the_default_run_measures_the_shipped_balanced_preset(tiny: tuple[int, Path, str]) -> None:
+    """design/decide.md §18.2: G4 is measured on the balanced preset, and the file says so truly."""
+    (line,) = [s for s in Results.model_validate_json(tiny[2]).does_not_prove if "policy measured" in s]
+    assert line.startswith(
+        "latency with any other policy: the policy measured is the shipped balanced preset and gate set "
+    )
+    assert "default ask" in line
+    assert "not written yet" not in line
+    assert "tests/fixtures/bench" not in line
 
 
 def test_the_results_file_holds_no_personal_data(tiny: tuple[int, Path, str]) -> None:
@@ -279,16 +290,29 @@ def test_g4_failing_exits_1_and_still_writes_the_file(
     assert Results.model_validate_json(out.read_text(encoding="utf-8")).n == 40
 
 
-def test_a_policy_that_does_not_load_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    broken = ROOT / "tests" / "fixtures" / "decide" / "policy" / "malformed" / "parse_error"
-    monkeypatch.setattr(bench, "FIXTURE_POLICY", broken)
+@pytest.mark.parametrize(
+    ("policy", "error"),
+    [
+        (ROOT / "tests" / "fixtures" / "decide" / "policy" / "malformed" / "parse_error", "did not load"),
+        (ROOT / "tests" / "fixtures" / "golden_sample" / "policy", "is not the shipped balanced preset"),
+    ],
+)
+def test_a_policy_other_than_the_preset_stops_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    policy: Path,
+    error: str,
+) -> None:
+    """The results file says the balanced preset was measured, so nothing else may be."""
+    prepare = bench.prepare_store
+
+    def with_policy(store: Path, ctx: object) -> None:
+        prepare(store, ctx)
+        shutil.copytree(policy, store / "policy")
+
+    monkeypatch.setattr(bench, "prepare_store", with_policy)
     out = tmp_path / "decide.json"
     assert bench.main([*TINY, "--out", str(out)]) == 2
+    assert error in capsys.readouterr().err
     assert not out.exists()
-
-
-def test_the_balanced_preset_can_be_measured(tmp_path: Path) -> None:
-    out = tmp_path / "decide.json"
-    assert bench.main([*TINY, "--policy", "balanced", "--out", str(out)]) == 0
-    text = "\n".join(Results.model_validate_json(out.read_text(encoding="utf-8")).does_not_prove)
-    assert "shipped balanced preset" in text
