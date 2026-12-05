@@ -285,6 +285,33 @@ def test_a_slow_policy_read_is_not_counted_in_the_decision_budget(
     assert found == ["policy_match", "policy_match"]
 
 
+def test_the_pipeline_reads_the_policy_before_it_asks_the_decider(tmp_path: Path) -> None:
+    """M3-CR-T49-7: the read happens outside the decision (decide §8.3): when the decider is asked, the
+    loader already holds the policy that decision uses, also right after an edit."""
+    store = policy_store(tmp_path)
+    engine = engine_for(store)
+    opened = engine.policy_source()
+    assert isinstance(opened, PolicyLoader)
+    source: PolicyLoader = opened
+    held: list[str | None] = []
+
+    class Spy:
+        def decide(self, action: Action, ctx: Any) -> Any:
+            now = source.result
+            held.append(None if now is None else now.policy.hash)
+            return engine.decide(action, ctx)
+
+    with rig(store, decider=Spy()) as r:
+        with_policy(r, engine.policy_source)
+        pre(r, 1)
+        edit(store, ALLOW_READS)
+        pre(r, 2)
+        records = r.records()
+    used = [d["payload"]["decision"]["policy"]["hash"] for d in decisions(records)]
+    assert len(set(used)) == 2
+    assert held == used
+
+
 def test_the_last_version_is_found_behind_many_records(tmp_path: Path) -> None:
     store = policy_store(tmp_path)
     with policy_rig(store) as r:

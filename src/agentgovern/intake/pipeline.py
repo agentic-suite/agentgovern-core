@@ -1118,8 +1118,9 @@ class Pipeline:
         return written
 
     def _fresh_policy(self) -> None:
-        """Check the policy files before deciding, so a changed policy is read here and not inside the
-        decision's time budget (decide §8.3): the engine's own check then finds nothing new."""
+        """Before deciding: open and seed the loader if that has not happened yet (so a seed never comes
+        between a decision and its record), then check the policy files, so a changed policy is read here
+        and not inside the decision (decide §8.3): the engine's own check then finds nothing new."""
         loader = self._policy_loader()
         if loader is not None:
             loader.current()  # never raises (decide §8)
