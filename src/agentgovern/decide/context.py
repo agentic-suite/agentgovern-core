@@ -96,7 +96,8 @@ def _fold(path: str) -> str:
 def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
     """Where a target path points, by text alone: no filesystem access, symlinks not followed (§6.2).
 
-    ``store`` when it is inside the store or the policy root (``protected``), compared case- and
+    ``store`` when it is inside the store or the policy root (``protected``), or holds one of them (a
+    move, delete or chmod of a parent changes the store too), compared case- and
     Unicode-form-insensitively so a differently spelled path to the same directory on macOS is still
     caught; ``project`` when it is inside ``RunContext.project``, compared exactly so the scope is never
     widened; ``outside`` otherwise. A project that is the filesystem root (a hook frame with no cwd, a
@@ -113,7 +114,8 @@ def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
     else:
         return "none"
     folded = _fold(path)
-    if any(_within(folded, _fold(_lexical(root))) for root in protected if root.startswith("/")):
+    roots = [_fold(_lexical(root)) for root in protected if root.startswith("/")]
+    if any(_within(folded, root) or _within(root, folded) for root in roots):
         return "store"
     project_root = _lexical(project)
     if project_root != "/" and _within(path, project_root):

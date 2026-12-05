@@ -392,7 +392,7 @@ def test_the_loader_keeps_the_inventory_sources_so_an_mcp_tool_cannot_borrow_a_p
     ("target", "want"),
     [
         (f"{PROJECT}/src/app.py", "project"),
-        (PROJECT, "project"),
+        (PROJECT, "store"),  # the store is inside it: moving or deleting it moves the store (CTX-4)
         ("src/app.py", "project"),  # relative to RunContext.project
         ("./run.sh", "project"),
         (f"{STORE}/policy/rules.cedar", "store"),
@@ -427,6 +427,51 @@ def test_a_project_at_the_filesystem_root_is_never_the_project_scope(root: str, 
     run = ctx().model_copy(update={"project": root})
     got = request(harness_action(target=target), run=run)
     assert got.context["path_scope"] == "outside"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        PROJECT,
+        f"{PROJECT}/",
+        "/work",
+        "/",
+        f"{STORE}/..",
+        f"{PROJECT}/src/../.agentgovern/../",
+        "/WORK/Proj",  # case-insensitive, like the store itself
+        "../proj",  # relative to the project
+    ],
+)
+def test_a_directory_that_holds_the_store_is_the_store_scope(target: str) -> None:
+    """M3-CR-CTX-4: a move, delete or chmod of a parent of the store moves, deletes or opens the store."""
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "store"
+    roots = (STORE, "/etc/agentgovern/policy")
+    assert context.path_scope("/etc/agentgovern", project=PROJECT, protected=roots) == "store"
+
+
+def _preset_engine(tmp_path: Path, posture: str) -> tuple[Engine, Path]:
+    """The shipped gate and a posture preset (no policy files, Q3), for a project that holds its store."""
+    project = tmp_path / "proj"
+    store = project / ".agentgovern"
+    store.mkdir(parents=True, mode=0o700)
+    engine = Engine(store, settings=Settings(posture=posture), session=StaticSessions(STATE), env={})
+    return engine, project
+
+
+def _fs(pair: str, target: str, project: Path) -> Action:
+    run = ctx().model_copy(update={"project": str(project)})
+    return harness_action(pair, target=target).model_copy(update={"ctx": run})
+
+
+@pytest.mark.parametrize("pair", ["fs.move", "fs.delete", "fs.chmod", "fs.write"])
+def test_moving_the_project_that_holds_the_store_is_denied(tmp_path: Path, pair: str) -> None:
+    """M3-CR-CTX-4 end to end: balanced allowed ``fs.move <project>``, which took the policy root, the
+    registry and the ledger away from the engine. gate.self_protect now denies it."""
+    engine, project = _preset_engine(tmp_path, "balanced")
+    for target in (str(project), f"{project}/.agentgovern/.."):
+        action = _fs(pair, target, project)
+        decision = engine.decide(action, action.ctx)
+        assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
 
 
 def test_the_policy_root_is_protected_like_the_store() -> None:
