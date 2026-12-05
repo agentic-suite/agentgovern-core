@@ -139,7 +139,7 @@ def test_allow_records_decision_started_and_result_and_runs_once() -> None:
     assert rec.results == [{"id": "c1", "ok": True, "is_interrupt": False, "error": None}]
 
 
-@pytest.mark.parametrize("outcome", [Outcome.DENY, Outcome.RATE_LIMIT, Outcome.STOP, Outcome.REDACT])
+@pytest.mark.parametrize("outcome", [Outcome.DENY, Outcome.RATE_LIMIT, Outcome.STOP])
 def test_refusals_return_an_error_message_and_never_run_the_tool(outcome: Outcome) -> None:
     counter = Counter()
     tools = make_tools(counter)
@@ -205,7 +205,7 @@ def test_a_recorder_failure_denies_with_audit_sink_error(method: str) -> None:
     assert "audit_sink_error" in out.content
 
 
-def test_a_decider_failure_denies_with_intake_adapter_failed() -> None:
+def test_a_decider_failure_denies_with_engine_unavailable() -> None:
     class Broken:
         def decide(self, action: Any, ctx: RunContext) -> Any:
             raise RuntimeError("engine down")
@@ -214,7 +214,7 @@ def test_a_decider_failure_denies_with_intake_adapter_failed() -> None:
     guard = lg.LangGraphGuard(decider=Broken(), recorder=MemoryRecorder(), versions=OK_VERSIONS)
     out = run_call(guard, make_tools(counter), tool_call("lookup", "c1", order_id="o"))
     assert counter.calls == 0
-    assert "intake_adapter_failed" in out.content
+    assert "engine_unavailable" in out.content  # as in the pipeline (decide Q32)
 
 
 def test_a_malformed_call_denies_and_never_executes() -> None:

@@ -5,12 +5,14 @@ into an Action. :class:`LangGraphGuard` is the guard that runs inside ``ToolNode
 
 1. build the Action and RunContext (design §15);
 2. read what the record says about this call: already ran, or started and unfinished, is never run again;
-3. ask the one decider, and record the decision before anything runs;
-4. ``allow`` records ``tool.started``, runs the tool, records ``tool.result``;
+3. ask the one decider, and record the decision before anything runs. A decider that raises is
+   ``engine_unavailable``, as in the pipeline (design/decide.md §16, Q32);
+4. ``allow`` and ``redact`` record ``tool.started``, run the tool, record ``tool.result`` (Q32);
 5. ``ask`` pauses the graph with ``interrupt()``. The resume value is only a pointer: the answer is read
    from the approval stage by ``request_id`` and bound to the action digest (I6, I7);
-6. everything else, and any error in this code, returns an error ``ToolMessage``. The tool is never
-   called after an error (R-1). ``GraphBubbleUp`` (interrupts) is re-raised untouched.
+6. everything else, and any error in this code, returns an error ``ToolMessage`` carrying the one rendered
+   refusal, with the Refusal as its ``artifact`` (decide §15.3). The tool is never called after an error
+   (R-1). ``GraphBubbleUp`` (interrupts) is re-raised untouched.
 
 This module imports neither ``langgraph`` nor ``langchain_core`` at import time, so the adapter registers
 and its version status is readable when the ``[langgraph]`` extra is not installed.
@@ -37,6 +39,7 @@ from agentgovern.builders import action_from_tool_call, context_from_config
 from agentgovern.canonical import digest
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decide.engine import Decider, default_decider
+from agentgovern.decide.refusal import refusal_code, refusal_for, render_text
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import reason
 from agentgovern.intake.contract import AdapterManifest
@@ -377,7 +380,11 @@ class LangGraphGuard:
             raise _Deny("already_executed")
         if state is ExecState.STARTED:
             raise _Deny("outcome_unknown")
-        decision = self._decider.decide(action, ctx).model_copy(
+        try:
+            decided = self._decider.decide(action, ctx)
+        except Exception as exc:  # any decider failure is a deny, as in the pipeline (Q32)
+            raise _Deny("engine_unavailable") from exc
+        decision = decided.model_copy(
             update={"enforced_by": EnforcedBy.HOOK, "record_phase": RecordPhase.PRE}
         )
         request_id = None
@@ -391,8 +398,8 @@ class LangGraphGuard:
             assert request_id is not None  # noqa: S101 - set just above for ask
             st.stage = "resolved"
             self._ask(rec, ctx, action, decision, request_id)
-        elif decision.outcome is not Outcome.ALLOW:
-            raise _Deny(decision.reason_code, record=False)
+        elif decision.outcome not in (Outcome.ALLOW, Outcome.REDACT):  # redact runs, like allow (Q32)
+            raise _Deny(decision.reason_code, record=False, decision=decision)
         marker = action if attempt == 0 else action.model_copy(update={"id": _attempt_id(action.id, attempt)})
         self._io(rec.started, ctx, marker, request_id)
         return _Go(ctx, action, marker)
@@ -413,8 +420,8 @@ class LangGraphGuard:
         interrupt({"agentgovern": {"request_id": request_id, "action_digest": bound, "card": card}})
         # Only here after a resume. The resume value is never read: it is a pointer, not an answer.
         found = self._io(rec.resolution, request_id)
-        if found is None:
-            raise _Deny("human_approval_required")
+        if found is None:  # no approval: human_approval_required, or the on_error failure code (Q18)
+            raise _Deny(refusal_code(decision))
         if found.action_digest != bound:
             raise _Deny("deny_action_identity_mismatch")
         if found.outcome != "allow":
@@ -430,23 +437,30 @@ class LangGraphGuard:
         self._io(rec.decision, ctx, action, allowed, request_id=request_id, stage="resolved")
 
     def _refuse(self, request: Any, st: _State, deny: _Deny) -> Any:  # noqa: ANN401
-        """An error ToolMessage naming the reason code. It never carries argument text (BX-4)."""
+        """An error ToolMessage: the one rendered refusal, with the Refusal as its ``artifact``.
+
+        The content is what the model reads; it never carries argument text or a rule id (BX-4, Q21).
+        The artifact is the Refusal's JSON form, which a checkpointer keeps as it is and which is not
+        sent to the model (``ToolMessage.artifact``).
+        """
+        decided = deny.decision or _refusal(deny.code)
         if deny.record and st.ctx is not None and st.action is not None:
             try:  # best effort: evidence of the denial, never a reason to run the tool
-                refusal = deny.decision or _refusal(deny.code)
                 stage: Stage = (
                     "reentry"
                     if deny.code in {"already_executed", "outcome_unknown", "tool_call_id_reused"}
                     else st.stage
                 )
-                self._rec().decision(st.ctx, st.action, refusal, request_id=None, stage=stage)
+                self._rec().decision(st.ctx, st.action, decided, request_id=None, stage=stage)
             except Exception:  # noqa: S110
                 pass
         from langchain_core.messages import ToolMessage  # noqa: PLC0415 - optional dependency
 
         call = request.tool_call
+        shown = refusal_for(decided)
         return ToolMessage(
-            content=f"Refused by agentgovern ({deny.code}). {_summary(deny.code)}",
+            content=render_text(shown),
+            artifact=shown.model_dump(mode="json"),
             name=str(call.get("name", "")),
             tool_call_id=str(call.get("id", "")),
             status="error",
