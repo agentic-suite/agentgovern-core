@@ -1,0 +1,165 @@
+# The determinism harness (design/decide.md §7, §25 "3.4"; DE-4; WBS 3.4, #258).
+#
+# tests/decide/test_determinism.py makes `count` fixtures from `seed` with a SHA-256 seeded generator
+# (pairs x environments x data classes x declarations x agent states x segment lists x targets), and
+# decides each one in two fresh processes, with different PYTHONHASHSEED values, through the real policy
+# loader, the real request builder and the real Cedar binding. The canonical bytes of every Decision
+# must match between the processes, and their digest must equal the [recorded] digest whenever the
+# pins equal the [recorded] pins. A changed pin means decisions may change (DE-4): run the test once with
+# AGENTGOVERN_RECORD_DETERMINISM=1 to record the new pins and digest, and say why in the commit.
+#
+# The policy is this file's, not a shipped preset or the shipped gate set, so later work on those does
+# not move the digest. Its rules read every context attribute, overlap so that the tie-break decides,
+# and one of them fails at evaluation for some pairs (policy_evaluation_error is deterministic too).
+
+seed = "agentgovern.decide.determinism.v1"
+count = 10000
+
+[policy]
+# Used in place of the shipped data/policy/gate.cedar (phase B), so the digest does not follow it.
+gate = '''
+@id("gate.money") @reason_code("human_gate_required") @criticality("high")
+permit (principal, action in [Agentgovern::Action::"payment"], resource);
+
+@id("gate.money_declared") @reason_code("human_gate_required") @criticality("high")
+permit (principal, action, resource) when { context.action_class == "money" };
+
+@id("gate.irreversible") @reason_code("irreversible_action") @criticality("critical")
+permit (principal, action, resource) when { context.action_class == "irreversible" || context.risk >= 4 };
+
+@id("gate.declared") @reason_code("human_gate_required") @criticality("high")
+permit (principal, action, resource) when { context.human_gate == "required" };
+
+@id("gate.self_protect") @reason_code("policy_match") @criticality("critical")
+forbid (
+  principal,
+  action in [Agentgovern::Action::"fs.write", Agentgovern::Action::"fs.delete", Agentgovern::Action::"fs.move"],
+  resource
+)
+when { context.path_scope == "store" };
+'''
+
+# Each policy root is these files plus its own policy.toml.
+[policy.files]
+"tools.toml" = '''
+[tools.refund]
+action_class = "money"
+
+[tools.lookup]
+action_class = "read"
+
+[tools.wipe]
+action_class = "irreversible"
+'''
+"rules.cedar" = '''
+@id("allow.reads") @reason_code("policy_match") @criticality("low")
+permit (
+  principal,
+  action in [Agentgovern::Action::"fs", Agentgovern::Action::"search", Agentgovern::Action::"git"],
+  resource
+)
+when { context.action_class == "read" || context.risk <= 1 };
+
+@id("allow.project_writes") @reason_code("policy_match")
+permit (
+  principal,
+  action in [Agentgovern::Action::"fs.write", Agentgovern::Action::"fs.append", Agentgovern::Action::"fs.copy"],
+  resource
+)
+when { context.path_scope == "project" && context.environment != "prod" };
+
+@id("ask.secret_data") @reason_code("human_gate_required") @human_gate("required") @criticality("high")
+permit (principal, action, resource) when { context.data_class == "secret" };
+
+@id("ask.subagents") @reason_code("human_gate_required") @human_gate("required") @criticality("med")
+permit (principal, action, resource) when { context.session.is_subagent && context.risk >= 2 };
+
+@id("allow.declared") @reason_code("policy_match")
+permit (principal, action, resource)
+when { context.declared && context.human_gate == "default" && context.action_class != "unknown" };
+
+@id("allow.ops") @reason_code("policy_match")
+permit (principal, action in [Agentgovern::Action::"cloud", Agentgovern::Action::"db"], resource)
+when { context.agent_class == "ops" && context.session.agent_status == "classified" };
+
+@id("allow.refund_tool") @reason_code("policy_match")
+permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");
+
+@id("deny.probation_writes") @reason_code("agent_probation") @criticality("high")
+forbid (principal, action, resource)
+when { context.session.agent_status == "probation" && context.action_class == "write" };
+
+@id("deny.retired") @reason_code("agent_probation") @criticality("high")
+forbid (principal, action, resource) when { context.session.agent_status == "retired" };
+
+@id("deny.prod_destructive") @reason_code("irreversible_action") @criticality("critical")
+forbid (
+  principal,
+  action in [Agentgovern::Action::"db.drop", Agentgovern::Action::"git.force_push", Agentgovern::Action::"shell.exec_destructive"],
+  resource
+)
+when { context.environment == "prod" || context.environment == "unknown" };
+
+@id("deny.outside_writes") @reason_code("policy_match") @criticality("high")
+forbid (principal, action in [Agentgovern::Action::"fs.write", Agentgovern::Action::"fs.delete"], resource)
+when { context.path_scope == "outside" || context.path_scope == "unknown" };
+
+@id("deny.raw_shell") @reason_code("policy_match") @criticality("med")
+forbid (principal, action == Agentgovern::Action::"shell.exec", resource) when { context.harness == "raw" };
+
+@id("deny.internal_hosts") @reason_code("policy_match") @criticality("low")
+forbid (principal, action == Agentgovern::Action::"http.get", resource) when { context.target like "*.internal" };
+
+// risk 1 matches; risk 2 or more overflows, so the rule fails at evaluation (policy_evaluation_error)
+@id("deny.cloud_overflow") @reason_code("policy_match")
+forbid (principal, action in [Agentgovern::Action::"cloud"], resource)
+when { context.risk * 4611686018427387904 > 0 };
+'''
+
+[[policy.root]]
+name = "default-deny"
+"policy.toml" = '''
+version = "determinism-1"
+posture = "strict"
+default = "deny"
+'''
+
+[[policy.root]]
+name = "default-ask"
+"policy.toml" = '''
+version = "determinism-1"
+posture = "balanced"
+default = "ask"
+'''
+
+# The [policy] and [vocabulary] settings of each engine. Every engine runs on every root.
+[[engine]]
+environment = "unknown"
+on_error = "deny"
+
+[[engine]]
+environment = "prod"
+on_error = "ask"
+
+[[engine]]
+environment = "dev"
+on_error = "deny"
+disabled_domains = ["notify"]
+risk = { "fs.write" = "critical", "shell.exec" = "critical" }
+
+[[engine]]
+environment = "staging"
+on_error = "ask"
+risk = { "http.get" = "high" }
+
+# Written by AGENTGOVERN_RECORD_DETERMINISM=1; everything below this line is replaced.
+[recorded]
+agentgovern = "0.1.0.dev0"
+cedarpy = "4.12.2"
+cedar = "4.12.0"
+vocabulary = "sha256:a49ec1075f32fd140a4ee2ac8a2a66747c5da46d3e5c6b71c0e44522fca3c5fd"
+config = "sha256:ebc4f39db13b96f1153ec26e9cb4783944ce1ec0e23a1f97bd0db96d3866b4f2"
+policy = "sha256:de7d30c7d41c3a1a938ac3f348e57231a7c0dc84ad10b7dde35e9229c8c15ded"
+seed = "agentgovern.decide.determinism.v1"
+count = 10000
+digest = "sha256:f7e81b8c10b2ff84b9747420e0d2d94148a7f1520635bde85b99c247728b45a6"
