@@ -16,7 +16,8 @@ make it stricter, because ``deny`` beats ``ask``.
 * ``gate.irreversible`` (irreversible_action): ``tool.irreversible``, a declared ``irreversible``
   class, and every pair whose effective risk is ``critical``.
 * ``gate.declared`` (human_gate_required): a declaration with ``human_gate = "required"``.
-* ``gate.self_protect`` (policy_match, the forbid): file-tool writes into the store or the policy root.
+* ``gate.self_protect`` (policy_match, the forbid): file-tool writes, appends, copies, moves, deletes
+  and permission changes in the store or the policy root (every fs verb but read, list and stat).
 
 Every money action asks, whatever the amount: no threshold is a policy input in 0.1.0 (Q6). Shell
 writes into the store are not caught by ``gate.self_protect``: the shell target is the command word

@@ -301,8 +301,9 @@ def gate_asks(case: Case) -> frozenset[str]:
 
 
 def gate_denies(case: Case) -> frozenset[str]:
-    """``gate.self_protect`` (Q27): file-tool writes into the store or the policy root."""
-    writes = {"fs.write", "fs.append", "fs.move", "fs.delete", "fs.chmod"}
+    """``gate.self_protect`` (Q27): file-tool writes into the store or the policy root. A copy into the
+    store is a write there, so every fs verb but read, list and stat is one."""
+    writes = {"fs.write", "fs.append", "fs.copy", "fs.move", "fs.delete", "fs.chmod"}
     return (
         frozenset({"gate.self_protect"})
         if case.pair in writes and case.path_scope == "store"

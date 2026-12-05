@@ -113,9 +113,9 @@ when {
 permit (principal, action, resource)
 when { context.human_gate == "required" };
 
-// File tools may not change the agentgovern store or the policy root: writes, appends, moves,
-// deletes and permission changes there are denied. Shell commands that write there are not caught
-// (their target is the command word). Q27.
+// File tools may not change the agentgovern store or the policy root: writes, appends, copies,
+// moves, deletes and permission changes there are denied (every fs verb but read, list and stat).
+// Shell commands that write there are not caught (their target is the command word). Q27.
 @id("gate.self_protect")
 @reason_code("policy_match")
 @criticality("critical")
@@ -124,6 +124,7 @@ forbid (
   action in [
     Agentgovern::Action::"fs.write",
     Agentgovern::Action::"fs.append",
+    Agentgovern::Action::"fs.copy",
     Agentgovern::Action::"fs.move",
     Agentgovern::Action::"fs.delete",
     Agentgovern::Action::"fs.chmod"
