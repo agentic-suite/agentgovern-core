@@ -1,7 +1,8 @@
 """Decision contract and combination (3.1; DE-1, DE-2, DE-3; design/decide.md §4).
 
 Every outcome is shaped with the field it needs; every pair of outcomes combines in the DE-2 order
-whichever comes first; ties break on criticality, then rule id by bytes. The 0.1.0 Cedar path makes
+whichever comes first; ties break on criticality, then any candidate before the manifest default,
+then rule id by bytes. The 0.1.0 Cedar path makes
 only allow, deny and ask (Q19), so rate_limit, redact and stop come from test contributors here.
 """
 
@@ -185,6 +186,30 @@ def test_same_outcome_and_criticality_lowest_rule_id_by_bytes_wins() -> None:
     lower = Candidate(Outcome.ASK, "human_gate_required", "gate.a", Criticality.HIGH, RuleKind.GATE)
     assert combine([lower, upper]) is upper  # "Z" (0x5a) sorts before "a" (0x61) by bytes
     assert combine([upper, lower]) is upper
+
+
+def _ask(rule: str, kind: RuleKind, criticality: Criticality = Criticality.HIGH) -> Candidate:
+    code = "default_ask" if kind is RuleKind.DEFAULT else "human_gate_required"
+    return Candidate(Outcome.ASK, code, rule, criticality, kind, pair="email.send")
+
+
+def test_a_rule_that_matched_explains_better_than_the_engine_default_of_the_same_strength() -> None:
+    """LEAD-1: ``engine.`` sorts before ``gate.`` by bytes, so an equal default used to name itself."""
+    default = _ask("engine.default_ask", RuleKind.DEFAULT)
+    gate = _ask("gate.external_send", RuleKind.GATE)
+    owner = _ask("zz.ask", RuleKind.OWNER)
+    unknown = Candidate(
+        Outcome.ASK, "unknown_action", "engine.unknown_action", Criticality.HIGH, RuleKind.UNKNOWN
+    )
+    assert combine([default, gate]) is gate
+    assert combine([gate, default]) is gate
+    assert combine([default, owner]) is owner
+    assert combine([default, unknown]) is unknown  # "nothing matched" explains least of all
+    # Strength still comes first: the default wins with a higher criticality or a stronger outcome.
+    stronger = _ask("engine.default_ask", RuleKind.DEFAULT, Criticality.CRITICAL)
+    assert combine([stronger, gate]) is stronger
+    denied = Candidate(Outcome.DENY, "default_deny", "engine.default_deny", Criticality.LOW, RuleKind.DEFAULT)
+    assert combine([denied, gate]) is denied
 
 
 def test_a_full_tie_breaks_on_the_pair_so_segment_order_never_matters() -> None:

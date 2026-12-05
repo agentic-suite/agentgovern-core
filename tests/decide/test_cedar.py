@@ -145,6 +145,20 @@ def test_the_shipped_gate_rules_that_test_the_action_read_it() -> None:
     assert contribution["environment"] == "input"
 
 
+@pytest.mark.parametrize(
+    ("pair", "risk", "rule"),
+    [("email.send", 3, "gate.external_send"), ("payment.charge", 4, "gate.irreversible")],
+)
+def test_the_gate_rule_that_asked_is_named_over_an_equal_default_ask(pair: str, risk: int, rule: str) -> None:
+    """LEAD-1: with ``default = "ask"`` and no owner rule, the default asks as strongly as the gate."""
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text="", gate_text=gate.gate_text())
+    cands = cedar.evaluate(loaded, request(pair, risk=risk), default=Outcome.ASK)
+    assert ("ask", "engine.default_ask", "default_ask") in outcomes(cands)
+    decided = shape(combine(cands), policy=None)
+    assert (decided.outcome, decided.matched_rule) == (Outcome.ASK, rule)
+    assert decided.explanation == f"Asked by {rule} for {pair}."
+
+
 def test_empty_sets_load() -> None:
     loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text="", gate_text="// none\n")
     assert loaded.owner.rules == {}
