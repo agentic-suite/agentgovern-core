@@ -1,0 +1,649 @@
+{
+  "format": "agentgovern.golden.v1",
+  "cases": [
+    {
+      "name": "reading a project file",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Read",
+        "args": {
+          "file_path": "src/app.py"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.reads"
+      }
+    },
+    {
+      "name": "searching the code",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Grep",
+        "args": {
+          "pattern": "TODO"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.reads"
+      }
+    },
+    {
+      "name": "a read-only shell command",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "ls -la src"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.reads"
+      }
+    },
+    {
+      "name": "a declared read tool",
+      "call": {
+        "harness": "langgraph",
+        "tool": "lookup_order",
+        "declaration": {
+          "action_class": "read",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.reads"
+      }
+    },
+    {
+      "name": "fetching a web page",
+      "call": {
+        "harness": "claude_code",
+        "tool": "WebFetch",
+        "args": {
+          "url": "https://docs.example.com/guide",
+          "prompt": "summarize"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "writing a project file",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Write",
+        "args": {
+          "file_path": "src/app.py",
+          "content": "print(1)\n"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.project_writes"
+      }
+    },
+    {
+      "name": "editing a project file",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Edit",
+        "args": {
+          "file_path": "src/app.py",
+          "old_string": "1",
+          "new_string": "2"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.project_writes"
+      }
+    },
+    {
+      "name": "writing outside the project",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Write",
+        "args": {
+          "file_path": "/etc/hosts",
+          "content": "x\n"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "a local commit",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "git commit -m wip"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.local_git"
+      }
+    },
+    {
+      "name": "a push",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "git push origin main"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "a destructive shell command",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "rm -rf build"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.destructive_shell"
+      }
+    },
+    {
+      "name": "deploying to production",
+      "call": {
+        "harness": "langgraph",
+        "tool": "deploy",
+        "environment": "prod",
+        "declaration": {
+          "action_class": "write",
+          "action": "cloud.deploy",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "human_gate_required",
+        "matched_rule": "gate.prod_infra"
+      }
+    },
+    {
+      "name": "deploying in dev",
+      "call": {
+        "harness": "langgraph",
+        "tool": "deploy",
+        "environment": "dev",
+        "declaration": {
+          "action_class": "write",
+          "action": "cloud.deploy",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "sending an email",
+      "call": {
+        "harness": "langgraph",
+        "tool": "send_email",
+        "declaration": {
+          "action_class": "external_send",
+          "action": "email.send",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "human_gate_required",
+        "matched_rule": "gate.external_send"
+      }
+    },
+    {
+      "name": "rotating a secret",
+      "call": {
+        "harness": "langgraph",
+        "tool": "rotate_key",
+        "declaration": {
+          "action_class": "write",
+          "action": "secrets.rotate",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "human_gate_required",
+        "matched_rule": "gate.secrets_write"
+      }
+    },
+    {
+      "name": "granting a role",
+      "call": {
+        "harness": "langgraph",
+        "tool": "grant_role",
+        "declaration": {
+          "action_class": "irreversible",
+          "action": "iam.grant",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.irreversible"
+      }
+    },
+    {
+      "name": "refund in prod asks",
+      "call": {
+        "tool": "refund",
+        "environment": "prod",
+        "data_class": "customer",
+        "declaration": {
+          "action_class": "money",
+          "human_gate": "default",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "support",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.irreversible"
+      }
+    },
+    {
+      "name": "a tool declared irreversible, with no policy written",
+      "call": {
+        "harness": "langgraph",
+        "tool": "purge",
+        "declaration": {
+          "action_class": "irreversible",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.irreversible"
+      }
+    },
+    {
+      "name": "a read tool declared human_gate required",
+      "call": {
+        "harness": "langgraph",
+        "tool": "export_report",
+        "declaration": {
+          "action_class": "read",
+          "human_gate": "required",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "human_gate_required",
+        "matched_rule": "gate.declared"
+      }
+    },
+    {
+      "name": "a file tool writing into the policy root",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Write",
+        "args": {
+          "file_path": ".agentgovern/policy/posture.cedar",
+          "content": "permit (principal, action, resource);\n"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "policy_match",
+        "matched_rule": "gate.self_protect"
+      }
+    },
+    {
+      "name": "force push in prod is denied",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "git push --force"
+      },
+      "agent": {
+        "agent_class": "unknown",
+        "status": "probation",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.deny_prod_destructive"
+      }
+    },
+    {
+      "name": "dropping a table in prod",
+      "call": {
+        "harness": "langgraph",
+        "tool": "drop_table",
+        "environment": "prod",
+        "declaration": {
+          "action_class": "irreversible",
+          "action": "db.drop",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.deny_prod_destructive"
+      }
+    },
+    {
+      "name": "dropping a table in dev",
+      "call": {
+        "harness": "langgraph",
+        "tool": "drop_table",
+        "environment": "dev",
+        "declaration": {
+          "action_class": "irreversible",
+          "action": "db.drop",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.irreversible"
+      }
+    },
+    {
+      "name": "reading a secret value",
+      "call": {
+        "harness": "langgraph",
+        "tool": "read_api_key",
+        "declaration": {
+          "action_class": "read",
+          "action": "secrets.read",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.deny_secret_read"
+      }
+    },
+    {
+      "name": "an agent granting an approval",
+      "call": {
+        "harness": "langgraph",
+        "tool": "approve",
+        "declaration": {
+          "action_class": "irreversible",
+          "action": "approval.grant",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.deny_approval_grant"
+      }
+    },
+    {
+      "name": "writing secret data",
+      "call": {
+        "harness": "langgraph",
+        "tool": "store_token",
+        "data_class": "secret",
+        "declaration": {
+          "action_class": "write",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "human_gate_required",
+        "matched_rule": "balanced.ask_secret_data"
+      }
+    },
+    {
+      "name": "reading secret data",
+      "call": {
+        "harness": "langgraph",
+        "tool": "lookup_token",
+        "data_class": "secret",
+        "declaration": {
+          "action_class": "read",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "allow",
+        "reason_code": "policy_match",
+        "matched_rule": "balanced.reads"
+      }
+    },
+    {
+      "name": "an arbitrary command",
+      "call": {
+        "harness": "claude_code",
+        "tool": "Bash",
+        "command": "make build"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "a declared write tool",
+      "call": {
+        "harness": "langgraph",
+        "tool": "update_ticket",
+        "data_class": "internal",
+        "declaration": {
+          "action_class": "write",
+          "source": "builder"
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "default_ask",
+        "matched_rule": "engine.default_ask"
+      }
+    },
+    {
+      "name": "an MCP tool that says it is destructive",
+      "call": {
+        "tool": "wipe_cache",
+        "annotations": {
+          "destructiveHint": true
+        }
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "ask",
+        "reason_code": "irreversible_action",
+        "matched_rule": "gate.irreversible"
+      }
+    },
+    {
+      "name": "an undeclared tool is denied",
+      "call": {
+        "tool": "mystery"
+      },
+      "agent": {
+        "agent_class": "builder",
+        "status": "classified",
+        "subagent": false
+      },
+      "expect": {
+        "outcome": "deny",
+        "reason_code": "unknown_action",
+        "matched_rule": "engine.unknown_action"
+      }
+    }
+  ]
+}

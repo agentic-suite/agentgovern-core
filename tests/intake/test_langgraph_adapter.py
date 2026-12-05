@@ -167,8 +167,8 @@ def test_the_default_decider_of_an_empty_store_decides_with_the_preset(
     guard = lg.LangGraphGuard(recorder=rec, versions=OK_VERSIONS)
     assert isinstance(guard._decider, Engine)
     assert type(guard._decider) is type(default_decider())
-    out = run_call(guard, make_tools(counter), tool_call("lookup", "c1", order_id="o"))
-    assert counter.calls == 0  # the empty preset allows nothing
+    out = run_call(guard, make_tools(counter), tool_call("refund", "c1", order_id="o"))
+    assert counter.calls == 0  # a refund is gated: under the preset it asks, so it does not run
     assert "policy_unavailable" not in out.content
     assert_preset(rec.decisions[0][1])
 
