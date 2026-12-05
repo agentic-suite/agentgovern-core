@@ -269,6 +269,14 @@ def generated_results_files() -> dict[str, str]:
     return {f"schemas/{Results.SCHEMA_ID}.json": sorted_json(schema, indent=2) + "\n"}
 
 
+def generated_golden_files() -> dict[str, str]:
+    """The ``agentgovern.golden.v1`` golden decision file schema (design/decide.md §17.1, Q23)."""
+    from agentgovern.testing.golden import FORMAT, GoldenFile  # noqa: PLC0415 - loaded only to generate
+
+    schema = {"$schema": _DIALECT, "$id": FORMAT, **GoldenFile.model_json_schema()}
+    return {f"schemas/{FORMAT}.json": sorted_json(schema, indent=2) + "\n"}
+
+
 def generated_files() -> dict[str, str]:
     """Every generated file ``make generate`` writes through this module."""
     return {
@@ -276,6 +284,7 @@ def generated_files() -> dict[str, str]:
         **generated_event_files(),
         **generated_verify_files(),
         **generated_results_files(),
+        **generated_golden_files(),
     }
 
 
