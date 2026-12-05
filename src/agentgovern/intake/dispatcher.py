@@ -39,6 +39,12 @@ _LITERAL_ESCAPE = {**_HIDE, **_HIDE_LITERAL}
 _PLACEHOLDER = "$__subst__"
 _DYNAMIC = frozenset("$`*?[")
 _NO_TARGET = re.compile(r"^(\d+|-|/dev/(null|stdout|stderr|tty))$")
+#: An unquoted, unescaped character after which the next one begins a word, so a ``#`` there starts a
+#: comment. ``<`` and ``>`` are left out: bash, dash and zsh read ``>#x`` as a comment and then stop on the
+#: missing file name, but ksh writes to ``#x`` and runs what follows, so the ksh reading is kept.
+_WORD_BREAK = frozenset(" \t\n;&|()")
+#: Text in a comment that a shell not reading it as a comment would act on (quotes, nesting, escapes).
+_ACTIVE_IN_COMMENT = frozenset("'\"`$\\(){}<")
 _MAX_SEGMENTS = 256
 _MAX_SUBST_DEPTH = 3
 _MAX_SHELL_DEPTH = 1
@@ -226,19 +232,37 @@ def _line_feeds_shell(line: str) -> bool:
     return any(skeleton(posixpath.basename(w.translate(_SHOW))) in shells for w in words)
 
 
-def _close_paren(text: str, start: int) -> int:
-    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes, escapes and heredoc bodies."""
-    depth, i, quote = 0, start, ""
+def _close_paren(text: str, start: int) -> int:  # noqa: PLR0912 - one branch per shell construct
+    """Index of the ``)`` that closes the ``(`` at ``start``, honouring quotes, escapes, heredoc bodies,
+    comments and ``${ }``.
+
+    Shells differ inside ``$( )``: bash 3.2 reads only some comments there, and zsh and dash keep a ``)``
+    inside ``${ }`` while bash 3.2 and ksh end the substitution at it. So a comment whose text could move
+    the end (a quote, a parenthesis, ``$``, a backslash), and a parenthesis inside ``${ }``, are refused,
+    not guessed.
+    """
+    depth, i, quote, brace = 0, start, "", 0
+    word_start = False
     pending: list[_Heredoc] = []
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
+            word_start = word_start and text.startswith("\n", i + 1)  # a line continuation keeps it
             i += 2
             continue
         if quote:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
+        elif text.startswith("${", i):
+            brace += 1
+            i += 2
+            word_start = False
+            continue
+        elif brace:  # inside ${ }: no heredoc, no comment, and the parentheses are part of the word
+            if c in "()" or (c == "#" and word_start and _comment_could_act(text, i)):
+                raise _Refuse("${ } inside $( ) that shells read differently")
+            brace -= c == "}"
         elif c == "<" and (hd := _heredoc_at(text, i)) is not None:
             pending.append(hd[0])
             i = hd[1]
@@ -248,6 +272,12 @@ def _close_paren(text: str, start: int) -> int:
             for h in pending:
                 i = _heredoc_body(text, i, h)[1]
             pending.clear()
+            word_start = True
+            continue
+        elif c == "#" and word_start:
+            if _comment_could_act(text, i):
+                raise _Refuse("a comment inside $( ) that shells read differently")
+            i = _comment_end(text, i)
             continue
         elif c == "(":
             depth += 1
@@ -255,8 +285,14 @@ def _close_paren(text: str, start: int) -> int:
             depth -= 1
             if depth == 0:
                 return i
+        word_start = not quote and c in _WORD_BREAK
         i += 1
     raise _Refuse("unterminated command substitution")
+
+
+def _comment_could_act(text: str, start: int) -> bool:
+    """The comment at ``start`` holds text a shell that does not read it as a comment would act on."""
+    return any(ch in _ACTIVE_IN_COMMENT for ch in text[start : _comment_end(text, start)])
 
 
 def _backtick_end(text: str, start: int) -> int:
@@ -272,9 +308,12 @@ def _backtick_end(text: str, start: int) -> int:
 
 
 def _comment_end(text: str, start: int) -> int:
-    """Index of the line break that ends the comment starting at ``start`` (or the end of the text)."""
-    ends = [j for j in (text.find("\n", start), text.find("\r", start)) if j >= 0]
-    return min(ends) if ends else len(text)
+    """Index of the newline that ends the comment starting at ``start`` (or the end of the text).
+
+    A CR does not end it: to the shell a CR is a word character, and the comment runs to the newline.
+    """
+    end = text.find("\n", start)
+    return len(text) if end < 0 else end
 
 
 def _substitution(text: str, i: int, st: _State, subst: int, shell: int) -> int | None:
@@ -322,18 +361,29 @@ def _heredoc_bodies(  # noqa: PLR0913, PLR0917
     return i
 
 
-def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
-    """Replace substitutions with a placeholder (parsing their bodies) and hide quoted operators."""
+def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR0912, PLR0915 - per construct
+    """Replace substitutions with a placeholder (parsing their bodies) and hide quoted operators.
+
+    Words are read the way the shell reads them. A backslash-newline is removed, so the words on both
+    sides join. A ``#`` starts a comment only where a word starts: at the start, or after an unquoted,
+    unescaped blank, newline or operator (an escaped blank, a CR or a closing quote does not end a word).
+    Inside ``${ }`` there is no comment and no heredoc.
+    """
     out: list[str] = []
     i, quote = 0, ""
     pending: list[_Heredoc] = []
     line_start = 0
+    word_start, brace = True, 0
     while i < len(text):
         c = text[i]
+        starts = False  # does the next character begin a word?
         if quote == "'":
             out.append(_LITERAL_ESCAPE.get(c, c))
             quote = "" if c == "'" else quote
             i += 1
+        elif c == "\\" and text.startswith("\n", i + 1):
+            i += 2  # a line continuation: the shell removes it, and the word goes on
+            continue
         elif c == "\\":
             pair = text[i : i + 2]
             out.append(pair[0] + "".join(_LITERAL_ESCAPE.get(x, x) for x in pair[1:]))
@@ -341,7 +391,15 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
         elif c in "$`" and (end := _substitution(text, i, st, subst, shell)) is not None:
             out.append(_PLACEHOLDER)
             i = end
-        elif c == "<" and not quote and (hd := _heredoc_at(text, i)) is not None:
+        elif not quote and text.startswith("${", i):
+            out.append("${")
+            brace += 1
+            i += 2
+        elif not quote and brace and c == "}":
+            out.append(c)
+            brace -= 1
+            i += 1
+        elif c == "<" and not quote and not brace and (hd := _heredoc_at(text, i)) is not None:
             pending.append(hd[0])
             out.append(" << _ ")  # a redirect from a file named `_`; the body is read below
             i = hd[1]
@@ -350,18 +408,21 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
             out.append(" ; ")
             i = _heredoc_bodies(text, i, pending, line, st, subst, shell)
             line_start = len(out)
+            starts = True
         else:
             if c in "'\"" and (not quote or c == quote):
                 quote = "" if quote else c
                 out.append(c)
             elif c in "\r\n" and not quote:
                 out.append(" ; ")
-            elif c == "#" and not quote and (i == 0 or text[i - 1] in " \t\r\n;&|("):
+            elif c == "#" and not quote and not brace and word_start:
                 i = _comment_end(text, i)
                 continue
             else:
                 out.append(_HIDE.get(c, c) if quote else c)
+            starts = not quote and not brace and c in _WORD_BREAK
             i += 1
+        word_start = starts
     return "".join(out)
 
 

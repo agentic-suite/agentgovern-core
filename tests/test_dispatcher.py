@@ -712,3 +712,75 @@ def test_state_changing_forms_map_to_their_pair(command: str, expected: str) -> 
 def test_an_expanded_argument_could_hold_the_worktree_flag() -> None:
     assert parse("git restore --staged $X").pair == ("unknown", "unknown")
     assert parse("git stash $X").pair == ("unknown", "unknown")
+
+
+# ---- 3.CR review fixes (M3-CR-REF-*, #279) ------------------------------------------------------
+# Each string below was run through bash, zsh, dash and ksh: the shell runs the command this parser
+# must not miss. A string is either read with that command or refused; it never hides it.
+
+DESTRUCTIVE = ("shell", "exec_destructive")
+REFUSED = ("unknown", "unknown")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo a\\ #; rm -rf build",  # an escaped blank is part of the word
+        "echo a\\;#; rm -rf build",
+        "echo a\\|#; rm -rf build",
+        "echo a\\&#; rm -rf build",
+        "echo a\\(#; rm -rf build",
+        "echo a\\\t#; rm -rf build",
+        'echo "a"\\ #; rm -rf build',
+        "echo hi\r#; rm -rf build",  # a CR is a word character to the shell
+        "echo a\\\r#; rm -rf build",
+        "echo a\\\n#; rm -rf build",  # a line continuation joins `a` and `#`
+        "echo a\\\n\\\n#; rm -rf build",
+        "echo ${x:- #}; rm -rf build",  # inside ${ } a `#` is part of the word
+        "echo ${x:-a #}; rm -rf build",
+    ],
+)
+def test_a_hash_inside_a_word_does_not_start_a_comment(command: str) -> None:
+    """M3-CR-REF-1: only a `#` that begins a word starts a comment."""
+    assert parse(command).pair == DESTRUCTIVE, command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("r\\\nm -rf build", "shell.exec_destructive"),
+        ("gi\\\nt push --force", "git.force_push"),
+        ("git push --\\\nforce", "git.force_push"),
+        ('git push "--\\\nforce"', "git.force_push"),
+        ("echo a \\\n#; rm -rf build", "shell.exec_readonly"),  # after a blank it is still a comment
+        ("'r\\\nm' -rf build", "shell.exec"),  # in single quotes it stays: the command is not rm
+    ],
+)
+def test_a_line_continuation_is_removed_before_words_are_read(command: str, expected: str) -> None:
+    """M3-CR-REF-1: the shell drops backslash-newline, so the words on both sides join."""
+    assert pair(command) == expected, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # x\r'\nrm -rf build\n'",  # the comment runs to the newline, past the CR
+        "(echo a)#'\nrm -rf build\n'",  # bash, dash and ksh read `)#` as a comment
+        "echo $(echo a #)'\n)\nrm -rf build\n'",  # a comment inside $( ) hides the first `)`
+        'x=$(echo a #)";\n)\nrm -rf build\n"',
+        "echo $(echo ${x:-) #}; rm -rf build)",  # zsh and dash keep `)` inside ${ }
+        "echo $(ls # it's here\n)",  # a quote in a comment inside $( ): read both ways, refused
+        "echo ${x:-<<x}\nrm -rf build\nx\n",  # inside ${ } `<<` is not a heredoc
+    ],
+)
+def test_comments_and_braces_never_hide_a_segment(command: str) -> None:
+    """M3-CR-REF-1: read with the command the shell runs, or refused."""
+    assert parse(command).pair in {DESTRUCTIVE, REFUSED}, command
+
+
+def test_comments_the_shells_agree_on_still_hide_nothing() -> None:
+    assert parse("(ls)#x; rm -rf build").segments == (("fs", "list"),)
+    assert parse("echo a;#x\nls").segments == (("shell", "exec_readonly"), ("fs", "list"))
+    assert parse("echo $(ls # list\n)").segments == (("fs", "list"), ("shell", "exec_readonly"))
+    assert parse("echo ${#x} # note; rm -rf build").segments == (("shell", "exec_readonly"),)
+    assert pair("echo a>#x; rm -rf build") == "shell.exec_destructive"  # ksh reads `#x` as the file
