@@ -1,8 +1,8 @@
 # Design — Decide: policy engine, policy from tools & refusals (0.1.0-M3)
 
-> **Status:** reviewed 2026-12-04 (WBS item 3.D0, issue #254). The owner accepted every recommendation in [§23](#23-open-questions-decide) (Q1 to Q32) as the decision. Where the body says **[DECIDE Qn]** or "Proposed", read it as decided. Updated 2026-12-04 (WBS item 3.D, issue #280) to describe the M3 code as merged; where the build differs from the reviewed text, the body says what the code does.
+> **Status:** reviewed 2026-12-04 (WBS item 3.D0, issue #254). The owner accepted every recommendation in [§23](#23-open-questions-decide) (Q1 to Q32) as the decision. Where the body says **[DECIDE Qn]** or "Proposed", read it as decided. Updated 2026-12-04 (WBS item 3.D, issue #280) to describe the M3 code as merged, the code-review fixes included (3.CR, #279); where the build differs from the reviewed text, the body says what the code does.
 >
-> **BLUF:** one function turns `(Action, RunContext)` into one `Decision`. The engine builds one Cedar request per distinct `domain.verb` pair the action carries (the action's own pair and every shell segment), evaluates the owner's policy and then a shipped human-gate set, combines the results in the order `stop > deny > ask > rate_limit > redact > allow`, and fills every Decision field. The engine never raises and never allows on error: an engine error, a malformed policy, an unknown action, a timeout or an unreadable session store each deny with their own reason code (or ask, if `on_error = ask`). Policy is a directory of `.cedar` files plus a `policy.toml` manifest. It is read once, hashed, and validated against a versioned Cedar schema. A malformed policy denies every call with `policy_unavailable`, and `check` names the file, line and column. The Cedar binding is `cedarpy` 4.12.2 (Apache-2.0, wraps the `cedar-policy` 4.12.0 crate). On a laptop it decides in about 0.06 ms p99 per request, 0.11 ms for both phases; in CI a whole decision, normalize included, is 0.78 to 5.8 ms p99 (§18). Refusals are rendered once and shaped per adapter. Golden decisions are JSON fixtures replayed by a pytest helper and in CI.
+> **BLUF:** one function turns `(Action, RunContext)` into one `Decision`. The engine builds one Cedar request per distinct `domain.verb` pair the action carries (the action's own pair and every shell segment), evaluates the owner's policy and then a shipped human-gate set, combines the results in the order `stop > deny > ask > rate_limit > redact > allow`, and fills every Decision field. The engine never raises and never allows on error: an engine error, a malformed policy, an unknown action, a timeout or an unreadable session store each deny with their own reason code (or ask, if `on_error = ask`). Policy is a directory of `.cedar` files plus a `policy.toml` manifest. It is read once, hashed, and validated against a versioned Cedar schema. A malformed policy denies every call with `policy_unavailable`, and `check` names the file, line and column. The Cedar binding is `cedarpy` 4.12.2 (Apache-2.0, wraps the `cedar-policy` 4.12.0 crate). On a laptop it decides in about 0.06 ms p99 per request, 0.11 ms for both phases; the CI numbers for a whole decision, normalize included, are in §18.1. Refusals are rendered once and shaped per adapter. Golden decisions are JSON fixtures replayed by a pytest helper and in CI.
 >
 > This doc refines [PRD 05](../prd/05-features.md) §2.1–2.2 (DE-1 to DE-16), §2.5 (DE-63), §4.1 (EN-1, EN-2), §8 (X-6) and §9 (BX-3, BX-4, BX-15), [PRD 14](../prd/14-data-model.md) §3, [PRD 12](../prd/12-non-functional-requirements.md) §3, [PRD 19](../prd/19-cli-exit-codes-errors-config.md) §1, §2, §4 and §5, and [PRD 10](../prd/10-decisions.md) D-4 to D-7, D-30, D-31, D-36 and D-84. It means not to contradict them; where they contradict each other, the conflict is named. **[CONFIRM]** marks a fact this doc could not check against a primary record or a run.
 
@@ -118,7 +118,7 @@ Action and RunContext, from intake (already normalized, redacted and limited)
   6. shape        Decision fields, PolicyRef, factors
   7. explain      one templated sentence (operator text)
   -> Decision     the engine does no I/O except the policy check (and a load when it changed)
-                  and the session read
+                  and the session read (§6.4, §9.5)
 then, outside the engine:
   record          the pipeline appends decision.evaluated or denied before the reply (intake §7.2)
   answer          the adapter renders the refusal (§15)
@@ -152,10 +152,11 @@ Every candidate from every request, both phases and every contributor goes into 
 
 1. outcome, in `COMBINATION_ORDER` (`stop > deny > ask > rate_limit > redact > allow`, already in `decision.py`);
 2. then higher criticality;
-3. then rule id, ascending by bytes;
-4. then pair, ascending by bytes, then reason code. This only settles a full tie, such as the same default rule for two shell segments (`combine.py` `sort_key`).
+3. then any other candidate before the manifest default (`engine.default_deny`, `engine.default_ask`): a rule that matched explains the decision better than "nothing matched". Without this step `engine.` sorts before `gate.`, and a default ask as critical as a gate ask would name itself instead of the gate rule;
+4. then rule id, ascending by bytes;
+5. then pair, ascending by bytes, then reason code. This only settles a full tie, such as the same default rule for two shell segments (`combine.py` `sort_key`).
 
-The result does not depend on the order of rules, files or segments. Cedar has no rule order and reports every satisfied rule. So DE-2 also applies inside one Cedar result: a satisfied `permit` with `@human_gate("required")` turns the result into `ask` even when another `permit` also matched. This is why the "everything else asks" default cannot be a plain Cedar catch-all rule; it is the manifest `default` key **[DECIDE Q4]** (a catch-all `@human_gate` permit would also match reads and make them ask; checked with the probe in §5.5).
+Steps 3 to 5 only choose among candidates of the same outcome and criticality, so they never change an outcome. The result does not depend on the order of rules, files or segments. Cedar has no rule order and reports every satisfied rule. So DE-2 also applies inside one Cedar result: a satisfied `permit` with `@human_gate("required")` turns the result into `ask` even when another `permit` also matched. This is why the "everything else asks" default cannot be a plain Cedar catch-all rule; it is the manifest `default` key **[DECIDE Q4]** (a catch-all `@human_gate` permit would also match reads and make them ask; checked with the probe in §5.5).
 
 ### 4.3 Contributor seam (DE-6, DE-30 to DE-33, EN-2 redact)
 
@@ -192,7 +193,7 @@ Rule ids starting `engine.` or `gate.` are reserved. `check` refuses them in own
 ### 4.5 Explanation and factors
 
 - **Explanation** is one sentence from a template per (outcome, kind of rule), for the operator. Examples: "Denied by rule deny.prod_db_drop for db.drop in environment prod." · "Asked by gate.irreversible for payment.refund." · "Denied: no rule permits fs.delete (default deny)." · "Asked: no rule decided http.get (default ask)." · "Denied: the policy could not be loaded (policy_unavailable)." (`shape.py` `explanation`). It holds no argument text. A pair that is not a vocabulary pair is shown as "the action". It may name the rule, because it is not what the agent sees (§15).
-- **Factors** are the DE-13 dimensions of the deciding request: `tool_category`, `action_class`, `environment`, `data_class`, `agent_class`, `session_state`, plus `action` and `risk`. `contribution` is `matched` when the deciding rule reads that attribute (taken from the rule's parsed form), else `input`. **[DECIDE Q21]**
+- **Factors** are the DE-13 dimensions of the deciding request: `tool_category`, `action_class`, `environment`, `data_class`, `agent_class`, `session_state`, plus `action` and `risk`. `contribution` is `matched` when the deciding rule reads that attribute, else `input`. What a rule reads is taken from its parsed form: `action` when its scope or a `when`/`unless` condition tests the action, and each `context` attribute a condition reads (`cedar.py` `_reads`). So `gate.money` reads `action` and `action_class`. **[DECIDE Q21]**
 
 ## 5. Cedar evaluator (3.3, DE-10, DE-5)
 
@@ -205,9 +206,13 @@ Rule ids starting `engine.` or `gate.` are reserved. `check` refuses them in own
 At load the engine builds, once per snapshot:
 
 - `Schema.from_str(composed schema)` (§6.3);
-- the owner policy set and the gate set, each rebuilt through `policies_to_json_str` / `PolicySet.from_json_str` so that every policy id is its `@id`. Cedar's own ids are positional (`policy0`, `policy1`, …); with the rebuild, `diagnostics.reasons` returns `@id` values directly (checked in the probe);
+- the owner policy set and the gate set, each rebuilt through `policies_to_json_str` / `PolicySet.from_json_str` so that every policy id is its `@id`. Cedar's own ids are positional (`policy0`, `policy1`, …); with the rebuild, `diagnostics.reasons` returns `@id` values directly (checked in the probe). The binding reads JSON at most 127 containers deep, so a rule whose JSON form is too deep to rebuild (a chain of about 62 `||` or `&&` terms) is refused when it is parsed, naming the rule, before validation (`cedar.py` `parse_json`);
 - `validate_policies(text, schema)` for both sets. Any validation error refuses the load;
 - the entities handle, `Entities.from_json_str("[]", schema)`. It holds no entities of ours, but built with the schema it holds the action entities and their groups. Without it a rule scoped to a group (`action in Agentgovern::Action::"payment"`) never matches (`cedar.py` `load_handles`).
+
+Before Cedar parses any policy text (in `parse_json`, and again in `validate`, which parses it again), `cedar.check_nesting` measures it: more than 32 nested brackets (`MAX_NESTING`, the rule's `when { }` included) or an expression more than 128 levels deep (`MAX_DEPTH`: brackets plus operator links such as `&&` chains, nested `if`, `.` access and `!`) is refused. Cedar's parser has no nesting limit of its own; text deep enough overflows the native stack and the process dies with no chance to deny (§24). It lexes strings and comments as Cedar does, so all text Cedar reads as code is measured. The shipped policy nests 3 deep.
+
+Both refusals are parse problems: the load fails, every call is denied `policy_unavailable`, and `check` names the file and line (exit 2).
 
 Per decision it builds only the request. No entity store is needed: every dimension is in `context` (§6), and `Agent` and `Tool` carry no attributes. The request is passed as a dict, so an id is data and never Cedar syntax.
 
@@ -227,11 +232,14 @@ Per decision it builds only the request. No entity store is needed: every dimens
 | Allow, reasons R, no errors | `ask` if any rule in R has `@human_gate("required")`, else `allow`; the rule is chosen by §4.2 | `ask` for each rule in R |
 | Deny, reasons F, no errors | `deny` for each `forbid` in F | `deny` for each `forbid` in F (the self-protection rule, Q27) |
 | Deny, no reasons, no errors | the manifest default: `deny` `default_deny` or `ask` `default_ask` | no candidate |
-| NoDecision, or any entry in `diagnostics.errors` | fail closed, `policy_evaluation_error` (Q16), rule = the failing policy id when Cedar names one | same |
+| Deny, reasons F, and entries in `diagnostics.errors` | fail closed, `policy_evaluation_error` (Q16), and also `deny` for each `forbid` in F | same |
+| NoDecision, or Allow with entries in `diagnostics.errors` | fail closed, `policy_evaluation_error` (Q16) alone | same |
 | request could not be built (schema mismatch) | fail closed, `engine_unavailable`: this is our bug, not the owner's | same |
 | Cedar names a policy the handle does not know, or a reason contradicts the answer (a `forbid` in an Allow, a `permit` in a Deny) | fail closed, `engine_unavailable`: the binding is broken, and a Deny never becomes an allow | same |
 
 A gate `forbid` (only `gate.self_protect`) gives `deny`, as an owner `forbid` does.
+
+The `policy_evaluation_error` candidate's rule is the failing rule with the smallest `@id` by bytes among those Cedar's errors name, so reordering rules cannot change it; with none named, it is `engine.policy_evaluation_error`. In a Deny with errors, Cedar skipped the failing rule, but a `forbid` it names did match: it stays a candidate beside the failure, and combination picks between them (§4.2). So a failure that only asks (`on_error = ask`) never loosens the `forbid`'s deny. An Allow with errors keeps the failure alone, because the rule Cedar skipped may be a `forbid` (`cedar.py` `_map`, `_failed`).
 
 ### 5.5 Hazards found in the probe (rules for the code)
 
@@ -244,6 +252,8 @@ All checked against `cedarpy` 4.12.2 on 2026-12-04:
 5. **Only `decide/cedar.py` imports `cedarpy`.** A test checks that no other module imports it and that `import agentgovern` does not load it.
 6. A catch-all `permit` with `@human_gate("required")` also matches reads, so reads would ask (§4.2). Shipped presets do not use one.
 7. Two `namespace Agentgovern { … }` blocks in one schema text fail ("duplicate namespace id"), and an empty `enum []` is a parse error. The composed schema (§6.3) is therefore one block, and `DeclaredTool` is left out when no tool is declared.
+8. **Measure nesting before Cedar parses.** Cedar's parser has no nesting limit. About 700 nested brackets, 5,000 nested `if` or 15,000 chained `&&` overflow an 8 MiB main-thread stack, and the process dies with SIGSEGV. `check_nesting` refuses such text first (§5.2).
+9. **The JSON rebuild has a depth limit.** `PolicySet.from_json_str` reads JSON at most 127 containers deep. A rule that parses and validates can still be too deep to rebuild; `parse_json` refuses it as a parse problem (§5.2).
 
 ### 5.6 The engine sees the action, never the prompt (DE-5)
 
@@ -302,8 +312,18 @@ Each attribute has one source and a fixed value when the source is missing or ho
 | `human_gate` | — | the declaration's `human_gate`: `default` stays `default`; any other value is `required` | `default` |
 | `declared` | — | a declaration exists | `false` |
 | `target` | — | `resource.target` | `unknown` |
-| `path_scope` | — | lexical: `target` against `RunContext.project`, the store and the policy root (`AGENTGOVERN_POLICY_PATH`, or the root the loader resolved); `..` resolved, symlinks not followed, no filesystem access. `store` is matched case- and Unicode-form-insensitively; `project` exactly | `none` for a target with no `/`; `unknown` when the target holds a redaction marker or starts with `~` |
+| `path_scope` | — | lexical: `target` against `RunContext.project`, the store and the policy root (`AGENTGOVERN_POLICY_PATH`, or the root the loader resolved); see below | `none` for a target with no `/`; `unknown` when the target starts with `~` or holds a redaction marker; `store` in both cases when it could be the store |
 | `harness` | — | `RunContext.harness.name` | never missing |
+
+**`path_scope`** (`context.py` `path_scope`) is worked out from the text of `target` alone: no filesystem access, symlinks not followed, `.` and `..` resolved, a relative path read against the project. The protected roots are the store and the policy root; one inside the other counts once.
+
+- `store`: the path is inside a protected root, or holds one (a move, delete or chmod of a parent changes the store too). Both sides are compared after folding case and Unicode form with the canonical caseless match, NFD(casefold(NFD(x))), so another spelling of the same directory on a case-insensitive disk still matches.
+- `project`: the path is inside `RunContext.project`, compared exactly, so the scope is never widened. A project that is `/` (a hook frame with no absolute cwd, a process started in `/`) holds no path.
+- `outside`: any other path.
+- `none`: a target with no `/` (a command word, a host, a tool name).
+- `unknown`: a target that starts with `~` (the home is not read) or holds a redaction placeholder, when it cannot be the store.
+
+What the text cannot place is `store` when it could be the store: a target under `~` or `~user` whose rest could lead to a protected root from some home outside the store (`~` alone included); a target whose placeholder hides part of one component (a key, a token, an email, a phone number, a card or an IBAN) and that matches a protected root when that component is any name that redacts to the same text; a target holding any other placeholder (a credential value, a bearer token, a base64 key, a connection string or an unlisted class), which may hide a whole path; and a bare name that, read as a file in the project, is a protected root or holds one (`.`, `..`, `.agentgovern`).
 
 No builder or adapter sets `resource.environment` in 0.1.0, so it is `unknown` unless owner code builds an `Action` with it. `RunContext` has no environment field: adding one would change `agentgovern.context.v1`, which is immutable, so the source is the `[policy] environment` config key (Q9).
 
@@ -315,7 +335,7 @@ The Claude Code adapter no longer puts the hook's `agent_type` (the subagent typ
 
 ### 6.4 Session state
 
-The session store is the registry (`<store>/registry/registry.db`, SQLite in WAL mode). The engine reads the agent's entry once per decision, read only and with no cache, so no cached value can change an outcome (PRD 12 §4). Any read error is `session_store_unavailable`. On the first read only, a store with no registry file gets an empty one, as the daemon and library mode do when they start (a LangGraph store has none until then); a registry removed or damaged after that is unavailable. In 0.1.0 session state is `agent_status` and `is_subagent` **[DECIDE Q11]**; budget counters join with DE-31 (0.1.1).
+The session store is the registry (`<store>/registry/registry.db`, SQLite in WAL mode). The engine reads the agent's entry once per decision, read only and with no cache, so no cached value can change an outcome (PRD 12 §4). Any read error is `session_store_unavailable`. The read takes no write lock and waits at most 20 ms for a locked registry (`registry.lookup`, `LOOKUP_TIMEOUT_S`), so a locked registry fails closed well inside the 50 ms budget. On the first read only, a store with no registry file gets an empty one, as the daemon and library mode do when they start (a LangGraph store has none until then); a registry removed or damaged after that is unavailable. Creating it uses the registry's 50 ms busy wait (`registry.BUSY_TIMEOUT_S`), and it is opening the store, not evaluation, so its time is not counted against the budget (§8.3). In 0.1.0 session state is `agent_status` and `is_subagent` **[DECIDE Q11]**; budget counters join with DE-31 (0.1.1).
 
 ## 7. Determinism (3.4, DE-4)
 
@@ -358,7 +378,7 @@ Two cases cannot ask:
 
 The Cedar call is synchronous native code and cannot be interrupted. **[DECIDE Q17]**: the engine measures `decide` with the monotonic clock (`failure.BUDGET_NS`, 50 ms) and, if evaluation took longer, returns `evaluation_timeout` instead of the result, unless the result's outcome is stronger in the DE-2 order. So a slow `deny` is never loosened to the `ask` that `on_error = ask` gives the timeout. Exactly 50 ms is not a timeout. The budget is a constant in 0.1.0, not config. The hook's own 100 ms deadline (intake §6.4) still covers a hang.
 
-The budget counts evaluation only: the session read, building the requests, the Cedar calls and the contributors. Loading the settings and the policy, opening the session reader and the request builder, and importing the Cedar binding are timed apart and left out (`Engine._loading`, passed to `failure.total` as `excluded_ns`). So a cold first decision, or the first decision after a policy change, is not a timeout. The daemon and library pipelines also check the policy files before they call the engine, so a changed policy is read outside the decision.
+The budget counts evaluation only: the session read, building the requests, the Cedar calls and the contributors. Loading the settings, the policy check and load, opening the session reader, opening the session store (creating an empty registry on first use, §6.4), opening the request builder and importing the Cedar binding are timed apart and left out (`Engine._loading`, passed to `failure.total` as `excluded_ns`). So a cold first decision, the first decision on a slow disk, or the first decision after a policy change, is not a timeout. A failure while opening still fails closed (a session store that cannot be opened is `session_store_unavailable`). The daemon and library pipelines also check the policy files before they call the engine (`Pipeline._fresh_policy`), so a changed policy is read outside the decision.
 
 ### 8.4 Fault matrix (G2)
 
@@ -376,8 +396,10 @@ Each case is a row of `tests/fixtures/decide/faults/faults.toml` (86 rows) with 
 | rule evaluation error (overflow, bad extension call) | `policy_evaluation_error` |
 | unknown pair, disabled domain, `unknown.unknown`, invalid segment | `unknown_action` |
 | registry locked, corrupt, removed after the first read, wrong schema | `session_store_unavailable` |
-| fake clock jumps past the budget during the session read, while the requests are built, or inside the Cedar call (a jump during the policy load is not counted, §8.3) | `evaluation_timeout` |
+| fake clock jumps past the budget during the session read, while the requests are built, or inside the Cedar call | `evaluation_timeout` |
 | each of the above with `on_error = ask` | `ask` with the same code, except the two cases in §8.2 |
+
+No row times the policy load: that time is left out of the budget (§8.3), and `tests/decide/test_engine.py` checks that loading the policy and opening the session store are not counted.
 
 The fuzz test (X-7) mutates policy roots, manifests and Actions, and puts engine faults in place at random, with a seeded generator (`Seeded` in `tests/decide/test_fault_matrix.py`: SHA-256 in counter mode, the same cases on every Python and platform, no new dependency). It asserts: the engine never raises, and no case with a fault ends in `allow`. "0 allows" is the G2 gate.
 
@@ -389,7 +411,13 @@ The fuzz test (X-7) mutates policy roots, manifests and Actions, and puts engine
 
 1. `AGENTGOVERN_POLICY_PATH`, if set and not empty. If it is not a directory or has no `policy.toml`, every call is denied `policy_unavailable`. A typo must not fall back to something else.
 2. `<store>/policy/`. For a project store this is `<project>/.agentgovern/policy/`, which is in the repo (DE-11 "loaded from the repo"). PRD 14 §10a already lists `policy/` in the store.
-3. Nothing there (no `policy.toml`, no `.cedar` file and no `tools.toml` in `<store>/policy/`, or no such directory): the preset named by `[policy] posture` applies, labelled `source: preset` **[DECIDE Q3]**. Its `PolicyRef.version` is `agentgovern-<version>`. A store root that holds rule files but no `policy.toml` does not fall back: it is `policy_unavailable`.
+3. Nothing there: nothing at all at the `<store>/policy` path (under `lstat`, so not even a link), or a directory with no policy-named entry (`policy.toml`, `tools.toml` or a `.cedar` name; names that start with `.` do not count). The preset named by `[policy] posture` applies, labelled `source: preset` **[DECIDE Q3]**. Its `PolicyRef.version` is `agentgovern-<version>`.
+
+Anything else at a store root is the owner's policy, so it never falls back to the preset and is never loaded in part; every call is denied `policy_unavailable` (`policy/load.py` `_list`):
+
+- policy-named entries but no `policy.toml`;
+- a root that is there but cannot be used: a dangling link, a link loop, a file, no access (a link to a directory is used);
+- a policy-named entry that is not a regular file itself under `lstat`: a link, a directory, a fifo. A link could otherwise load a rule file from outside the protected root.
 
 `check --policy PATH`, `posture diff --policy PATH` and `policy init --policy PATH` name a root the way the environment variable does: it must exist and hold a `policy.toml`.
 
@@ -403,7 +431,7 @@ The fuzz test (X-7) mutates policy roots, manifests and Actions, and puts engine
   tools.cedar      rules generated per tool; the owner may edit them
 ```
 
-Names that start with `.` are skipped. Any other entry in the root is not read. `check` reports it as a note, or as a finding with `--strict`; a sub-folder that holds policy files is always a finding, because only top-level files are loaded (§9.6).
+Names that start with `.` are skipped. A policy-named entry must be a regular file (§9.1). Any other entry in the root is not read. `check` reports it as a note, or as a finding with `--strict`; a sub-folder that holds policy files is always a finding, because only top-level files are loaded (§9.6).
 
 ```toml
 # policy.toml
@@ -436,17 +464,17 @@ Cedar templates (`?principal`, `?resource`) are refused in 0.1.0. Every problem 
 
 `cedarpy` reports no source position. A parse error reads `unexpected token \`resource\``; a validation error names the policy id (`[policy0] … attribute \`enviroment\` in context … not found`) but no location; a schema error has none either (all checked on 4.12.2). So `policy/split.py` gives the positions:
 
-1. A small lexer splits each file into statements. It knows strings (with escapes) and `//` comments (Cedar has no block comments) and ends a statement at `;` outside them. It records each statement's file, start line and column. Cedar remains the only parser that decides validity; the splitter only finds positions.
-2. Each statement is parsed alone. The first that fails is the bad one. The token named in the message is found in that statement for the column; if it cannot be found, the statement start is reported.
-3. A validation error is mapped from its policy id (= `@id` after the rebuild, §5.2) to the statement, and the named attribute is found in it.
+1. A small lexer splits each file into statements. It knows strings (with escapes) and `//` comments, which end at a line feed or a carriage return, as Cedar's do (Cedar has no block comments). It ends a statement at `;` outside them, and records each statement's file, start line and column. Cedar remains the only parser that decides validity; the splitter only finds positions.
+2. When a file does not parse, each statement is parsed alone. The first that fails is the bad one. The token named in the message is found in that statement for the column; if it cannot be found, the statement start is reported. When the token occurs more than once, the first occurrence whose prefix gives Cedar's same error is the bad one: up to 8 occurrences are tried in order, then a binary search, so the number of parses stays small (`split.py` `locate`). The loader holds its lock while it places an error.
+3. A validation error is mapped from its policy id (= `@id` after the rebuild, §5.2) to the statement, and the named attribute is found in it at its first occurrence, with no further parse.
 
-A test checks the splitter against Cedar on every fixture: the statement count must equal Cedar's policy count. At load the same check runs on every file; a mismatch refuses the load with `engine_unavailable`, because the places would be wrong. Asking the binding's maintainers to expose Cedar's own source spans is worth doing; until then this splitter is the source of positions **[CONFIRM]** that the Cedar crate's diagnostics carry spans the binding drops.
+The engine evaluates the statements joined, so at load every file is checked twice against Cedar's reading of the whole file: the statement count must equal Cedar's policy count, and the joined statements must parse to the same rules. A mismatch refuses the load, because the rules evaluated would not be the rules Cedar read in the file (a lone carriage return, say): `policy_invalid` for an owner file, with a message to rewrite it with plain line endings, and `engine_unavailable` for a shipped file (`load.py` `_parse`, `_same_rules`). A test checks the splitter against Cedar on every fixture. Asking the binding's maintainers to expose Cedar's own source spans is worth doing; until then this splitter is the source of positions **[CONFIRM]** that the Cedar crate's diagnostics carry spans the binding drops.
 
 ### 9.5 Loading and reload
 
 - **Read once.** The loader lists the root, reads every file's bytes once, hashes those bytes, and parses those same bytes. It never reads a file twice, so the hash always matches what was parsed.
 - **Snapshot.** A successful load gives an immutable snapshot (`policy/load.py` `Snapshot`): handles, rules by id with file, line, column, text and annotations, the gate rules, the manifest, `PolicyRef`, the declared tools, the pins, and the root entries that are not policy files. The loader swaps it in one assignment.
-- **Reload.** **[DECIDE Q13]**: on every decision the loader compares a stat fingerprint (name, size, mtime_ns, inode for the root and each entry in it). Only a changed fingerprint triggers a read. A forced reload reads the files whatever the fingerprint says: `agentgovern reload` sends the daemon a `reload` socket phase, which the daemon runs on its worker between two frames, and SIGHUP queues the same reload. The command prints the load errors as `check` does, the events written and the version in force; it exits 0 when the policy loads and 4 (`policy_unavailable` or `engine_unavailable`) when it does not, or 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no forced reload: it reads a changed policy at its next decision ([socket protocol](../reference/socket-protocol.md#policy-reload)).
+- **Reload.** **[DECIDE Q13]**: on every decision the loader compares a stat fingerprint (name, size, mtime_ns, inode for the root and each entry in it). Only a changed fingerprint triggers a read. A rewrite of the same size whose mtime falls in the same timestamp tick keeps the fingerprint, so a policy file whose mtime was within 2 s (`RACY_NS`, above the coarsest filesystem timestamp granularity) of the load is also read on each check and its digest compared with the bytes loaded; a difference reloads. Once its mtime is more than 2 s in the past and the bytes still match, stat alone decides again (`PolicyLoader._racy_changed`). A forced reload reads the files whatever the fingerprint says: `agentgovern reload` sends the daemon a `reload` socket phase, which the daemon runs on its worker between two frames, and SIGHUP queues the same reload. The command prints the load errors as `check` does, the events written and the version in force; it exits 0 when the policy loads and 4 (`policy_unavailable` or `engine_unavailable`) when it does not, or 4 (`daemon_unreachable`) when no daemon answers. In 0.1.0 `reload` reloads the policy only (owner decision 2026-12-04). The engine reads `[policy]` and `[vocabulary]` once, when it opens (`Engine._get_settings`), so a change there needs a restart: when that config has changed since the daemon started, `reload` exits 4 and tells the owner to restart the daemon. It prints the posture in force. Reloading config is 0.1.1 (AP-73). A library process (the SDK or the LangGraph guard writing its own ledger) has no forced reload: it reads a changed policy at its next decision ([socket protocol](../reference/socket-protocol.md#policy-reload)).
 - **Malformed (DE-11).** A failed load replaces the snapshot with a deny-all one: every call is `policy_unavailable`, or `engine_unavailable` when the fault is agentgovern's own (the binding, the composed schema, a shipped file). One `policy-load-failed` event is queued per distinct failing hash, with file, line, column and the redacted message. In M3 a later good load replaces it. M4 adds "last good version stays" for signature failures only (DE-85); a malformed file still denies everything.
 - **Events.** The loader does no ledger I/O. Its events wait in an outbox, and the holder of the ledger writes them: the daemon pipeline, or the library pipeline when the process holds the writer. They are written oldest first, as one batch, before the decision record that used the policy, and are never sampled out. Events the ledger could not take stay queued for the next record, and that decision is refused `audit_sink_error`. What is still queued at a clean stop or close is written then. A decision made in another process (a library frame sent to the daemon) names its policy; when the daemon's loader holds another one it reads the files first, so the ledger explains that policy before the decision (`intake/pipeline.py`).
 - **After a restart.** When the pipeline opens, the loader is seeded with the last good version the ledger holds (the last `policy-loaded.policy` or `policy-changed.to`), so a policy changed while nothing ran gives `policy-changed` on the first decision (`PolicyLoader.seed`).
@@ -459,9 +487,9 @@ A test checks the splitter against Cedar on every fixture: the statement count m
 | Exit | When |
 |---|---|
 | 0 | clean; notes do not count |
-| 2 `USAGE` | the policy would not load for a reason in the owner's files (`policy_invalid`, `policy_unavailable`), including a `[gate] waive` entry and an unsupported manifest `schema`; or a golden decision loosened (Q24) |
+| 2 `USAGE` | the policy would not load for a reason in the owner's files (`policy_invalid`, `policy_unavailable`), including a `[gate] waive` entry and an unsupported manifest `schema`; a golden decision loosened (Q24); a golden file that cannot be read, is not JSON (nested too deeply included) or is not a valid golden file (`policy_invalid`, §17.2) |
 | 4 `FAIL_CLOSED` | the load failed for agentgovern's own reasons only (`engine_unavailable`: the binding, the composed schema, a shipped file) |
-| 14 `LINT_FINDINGS` | findings: a golden decision tightened or is now made by another rule or with another reason code; a sub-folder of the root that holds policy files; a manifest `golden` path that does not exist; with `--strict`, any other entry the loader ignores |
+| 14 `LINT_FINDINGS` | findings: a golden decision tightened or is now made by another rule or with another reason code; a sub-folder of the root that holds policy files; a manifest `golden` path that does not exist, or a golden folder with no `*.json` directly in it; each sub-folder of the golden folder that holds `*.json` files (only the files directly in the folder are replayed); with `--strict`, any other entry the loader ignores |
 
 When there are several, 2 wins, then 4, then 14 (`errors.resolve`). Notes, which never change the exit: an entry the loader ignores (without `--strict`); `shadow = true` (read, not acted on until M4, Q28); no policy files, so the preset applies. `--json` prints one `agentgovern.check.v1` document. Output, one line per item, then a summary line:
 
@@ -510,13 +538,13 @@ Content **[DECIDE Q7]**, mapped from D-31 "always ask". `tests/decide/test_gate.
 |---|---|---|---|
 | `gate.destructive_shell` | `shell.exec_destructive` | `irreversible_action` | critical |
 | `gate.prod_infra` | `cloud.create`, `update`, `deploy`, `delete`, `scale`, and `db.schema_change`, `drop`, `truncate`, when environment is `prod` or `unknown` | `human_gate_required` | high |
-| `gate.external_send` | `email.send`, every `notify` action, `tool.external_send` | `human_gate_required` | high |
+| `gate.external_send` | `email.send`, every `notify` action, `tool.external_send`, or a declaration with `action_class = "external_send"` on any pair (a webhook declared on `http.post`) | `human_gate_required` | high |
 | `gate.secrets_write` | `secrets.write`, `rotate`, `delete` | `human_gate_required` | high |
 | `gate.iam` | `iam.grant`, `iam.issue_token` | `human_gate_required` | high |
 | `gate.money` | `payment.charge`, `refund`, `transfer`, `payout`, `subscribe`, `tool.money`, or a declaration with `action_class = "money"` | `human_gate_required` | critical |
 | `gate.irreversible` | `tool.irreversible`, a declaration with `action_class = "irreversible"`, or a pair whose effective risk is `critical` (`risk >= 4`) | `irreversible_action` | critical |
 | `gate.declared` | a declaration with `human_gate = "required"` | `human_gate_required` | high |
-| `gate.self_protect` (forbid) | `fs.write`, `append`, `move`, `delete`, `chmod` with `path_scope == "store"` (the store or the policy root) | `policy_match` (Q27) | critical |
+| `gate.self_protect` (forbid) | every `fs` verb but `read`, `list` and `stat`: `fs.write`, `append`, `copy`, `move`, `delete`, `chmod`, with `path_scope == "store"` (inside the store or the policy root, or holding one, §6.2) | `policy_match` (Q27) | critical |
 
 Two gate rules can match one call. Both ask, so the tie-break picks (§4.2): `payment.refund` is a critical pair, so a refund matches `gate.money` and `gate.irreversible`, both critical, and `gate.irreversible` wins by rule id. The decision is `ask`, `irreversible_action`, rule `gate.irreversible` (the "refund in prod asks" golden case).
 
@@ -526,15 +554,15 @@ Two of the rules as shipped:
 @id("gate.external_send")
 @reason_code("human_gate_required")
 @criticality("high")
-permit (
-  principal,
+permit (principal, action, resource)
+when {
   action in [
     Agentgovern::Action::"email.send",
     Agentgovern::Action::"notify",
     Agentgovern::Action::"tool.external_send"
-  ],
-  resource
-);
+  ] ||
+  context.action_class == "external_send"
+};
 
 @id("gate.irreversible")
 @reason_code("irreversible_action")
@@ -573,8 +601,8 @@ No PRD defines what `strict` and `permissive` contain, and D-31 does not cover e
 Unknown tools are denied by the engine before Cedar (§8.1) in every posture (IN-2, J34). `unknown` environment counts as `prod` in every preset rule that names `prod`.
 
 - **HTTP GET.** D-31 allows GET to allow-listed hosts, but no host allow-list ships in 0.1.0. The strict and balanced files carry a commented example rule that allows one host by `context.target`.
-- **`gate_decides`.** strict and balanced carry `<posture>.gate_decides`, a `permit` that mirrors the gate set (`@reason_code("human_gate_required")`). In strict it is needed: strict denies what no rule allows, and that deny would beat the gate's ask. In balanced, its comment says it "lets the gate decide them, so the decision names the gate rule that asked". permissive does not need one: `permissive.allow_all` permits everything.
-- **Scaffold.** `agentgovern init --posture <p>` writes `policy.toml` and `posture.cedar` into the policy root **[DECIDE Q29]**. `posture.cedar` is the preset byte for byte, with a comment above each rule saying what it does and which decision it comes from. `policy.toml` is rendered in `decide/posture.py`: version `"1"`, the posture, the schema name, the preset's default from `PRESET_DEFAULTS` (strict `deny`, balanced and permissive `ask`), `shadow = false` and an empty `[gate] waive`, each with a comment. The files go through the install plan (backup, consent, uninstall), mode 0600. Existing files with different bytes are `init_conflict`.
+- **`gate_decides`.** strict and balanced carry `<posture>.gate_decides`, a `permit` that mirrors the gate set (`@reason_code("human_gate_required")`). In strict it is needed: strict denies what no rule allows, and that deny would beat the gate's ask. In balanced, its comment says it "lets the gate decide them, so the decision names the gate rule that asked". The tie-break now does that on its own: a gate rule that asks is at least as critical as the default ask for the same pair (a critical pair also matches `gate.irreversible`), and the manifest default sorts after it (§4.2). So balanced no longer needs the rule for naming; it is kept as shipped. permissive does not need one: `permissive.allow_all` permits everything.
+- **Scaffold.** `agentgovern init --posture <p>` writes `policy.toml` and `posture.cedar` into the policy root **[DECIDE Q29]**. `posture.cedar` is the preset byte for byte, with a comment above each rule saying what it does and which decision it comes from. `policy.toml` is rendered in `decide/posture.py`: version `"1"`, the posture, the schema name, the preset's default from `PRESET_DEFAULTS` (strict `deny`, balanced and permissive `ask`), `shadow = false` and an empty `[gate] waive`, each with a comment. The files go through the install plan (backup, consent, uninstall), mode 0600. Existing files with different bytes are `init_conflict`. So is `AGENTGOVERN_POLICY_PATH` naming another root than `<store>/policy/` (compared with links resolved): the engine would read that root and never the scaffold, so nothing is written (`install.py` `_policy_scaffold`).
 - **Golden sets.** Each preset ships a golden set in `tests/fixtures/golden/<preset>/<preset>.json` (§17). 3.10 passes when each preset passes its own set.
 
 ## 13. `posture diff` (3.11, DE-16)
@@ -611,7 +639,9 @@ Exit 0 when it runs; the diff is information, not a failure. A policy that does 
 
 A tool no longer in the list keeps its entry and its rule, and is not pending. `--check` writes nothing and exits 14 while anything is pending, 0 after **[DECIDE Q28]**. `--dry-run` writes nothing and exits as a normal run would.
 
-**Safety.** Before writing, the files as they would be after the change are loaded the way the engine loads them; if that fails, nothing is written (`policy_invalid`, exit 2). The plan is refused (`init_conflict`) when a file changed after it was made. The files are written directly, not through the install plan: owner-only (0600), and a new root 0700. So `agentgovern uninstall` does not remove them today.
+**A run that stopped early.** `tools.toml` is written before `tools.cedar`, so every step loads. Before the first file, the run lists the tools whose rules it appends in `.policy-init-pending.json` in the root, and removes it once `tools.cedar` is written. A run stopped in between (a crash, Ctrl-C) leaves it, and the next run writes each rule it owes, for a tool `tools.toml` still declares and whose rule id no rule has (`added … an earlier run stopped before writing its rule`). A rule the owner removed after a complete run is never written again, because no marker names it. When the next run holds that tool's change, the rule stays owed in the marker until the hold clears. The name starts with `.`, so the loader never reads it and it is not in the hash. A marker that is not a regular file is `policy_unavailable` (exit 4); one that is not the list this command writes is `policy_invalid` (exit 2).
+
+**Safety.** The root is read as the loader reads it (§9.1): names that start with `.` and names that are not policy files are skipped, and a policy-named entry that is not a regular file itself (a link, a folder) is not followed but refused with `policy_unavailable` (exit 4), because the loader would deny every call for it. A root that is a link to nothing, or that is not a directory, is `init_conflict` (exit 2). Before writing, the files as they would be after the change are loaded the way the engine loads them; if that fails, nothing is written (`policy_invalid`, exit 2). The plan is refused (`init_conflict`) when a file changed after it was made. The files are written directly, not through the install plan: owner-only (0600), and a new root 0700. So `agentgovern uninstall` does not remove them today.
 
 **Acceptance trace** (`tests/decide/test_generate.py`, through the engine). Undeclared tools deny (`unknown_action`); money, irreversible and external-send tools ask through the gate; reads allow (the tool's `permit`); `check` is clean because every generated rule has `@id` and `@reason_code` and validates against the composed schema.
 
@@ -651,7 +681,7 @@ The hook client's static deny (`intake/hookclient.py`) is an `engine_unavailable
 | Claude Code `PreToolUse` | `permissionDecision: "deny"` with `permissionDecisionReason = render_text(...)` (unchanged shape, intake §6.2) for `deny`, `rate_limit`, `stop` and `ask`. `ask` until M6: code `human_approval_required` |
 | Hook client static deny | stays a literal (the hook client imports the standard library only). A test checks it agrees with the renderer on code and `retryable` |
 | LangGraph | `ToolMessage(content=render_text(...), status="error")`, with the `Refusal` as a JSON dict in the message `artifact`. The artifact is kept off the model input: `test_the_model_reads_the_refusal_and_never_the_rule_the_artifact_or_the_arguments` (`tests/intake/test_langgraph_refusals.py`) checks what the model is sent, and that the artifact survives the checkpointer. An `ask` interrupts; on resume with no resolution it is refused with `refusal_code` |
-| Custom loops | `agentgovern.enforce(action, ctx=None) -> Decision` decides like `evaluate` and raises `agentgovern.Refused` unless the outcome is `allow` or `redact`. `Refused.refusal` and `Refused.decision` hold the details; `str(exc)` is `render_text`. Async `aenforce`. Both lazy in `_LAZY` **[DECIDE Q22]** |
+| Custom loops | `agentgovern.enforce(action, ctx=None) -> Decision` decides like `evaluate` and raises `agentgovern.Refused` unless the outcome is `allow` or `redact`. `Refused.refusal` and `Refused.decision` hold the details; `str(exc)` is `render_text`. `Refused` is rebuilt from its Decision when it is copied or pickled, so a refusal raised in a worker process reaches the caller whole. Async `aenforce`. Both lazy in `_LAZY` **[DECIDE Q22]** |
 
 `evaluate` keeps returning a Decision and never raises.
 
@@ -704,7 +734,7 @@ check_golden("tests/golden/support.json", policy="path/to/policy")   # raises Go
 record_golden("tests/golden/support.json", policy="path/to/policy")  # writes the expect blocks
 ```
 
-`path` is a golden file or a folder (every `*.json` directly in it); `policy` is a policy root or a loaded snapshot; `settings=` is optional. `replay(snapshot, path)` gives one result per case and raises nothing; `check` uses it. It runs offline: no daemon, no ledger, no registry, no network, the fake clock, and session state from each case's `agent` block. A pytest fixture `golden_decisions` (with `check`, `record` and `replay`) is available with `pytest_plugins = ["agentgovern.testing.golden"]`; there is no auto-loaded plugin in 0.1.0 (the BX-15 plugin is 0.1.1) **[DECIDE Q23]**. A failure names the case, the file, the expected and actual outcome, both rules and the policy hash; `golden flip` when the outcome changed, `golden change` when only the rule or reason code did:
+`path` is a golden file or a folder (every `*.json` directly in it; sub-folders are not read); `policy` is a policy root or a loaded snapshot; `settings=` is optional. A file that cannot be read, is not JSON (nested too deeply included) or is not a valid golden file, a case with no `expect` block when replaying, and (for `check_golden` and `record_golden`) a folder with no golden file in it raise `GoldenError` (`policy_invalid`), naming the file or folder. `replay` gives no result for such a folder; `check` reports that as a finding (§9.6). `replay(snapshot, path)` gives one result per case and raises nothing; `check` uses it. It runs offline: no daemon, no ledger, no registry, no network, the fake clock, and session state from each case's `agent` block. A pytest fixture `golden_decisions` (with `check`, `record` and `replay`) is available with `pytest_plugins = ["agentgovern.testing.golden"]`; there is no auto-loaded plugin in 0.1.0 (the BX-15 plugin is 0.1.1) **[DECIDE Q23]**. A failure names the case, the file, the expected and actual outcome, both rules and the policy hash; `golden flip` when the outcome changed, `golden change` when only the rule or reason code did:
 
 ```
 golden flip: case "refund in prod asks" (tests/golden/support.json): expected ask by gate.irreversible, got allow by tools.refund (policy sha256:…)
@@ -720,7 +750,7 @@ golden flip: case "refund in prod asks" (tests/golden/support.json): expected as
 
 ### 18.1 Budget (local, warm, p99)
 
-Measured by the CI bench job (3.19) on GitHub-hosted runners, CI run 47489213906 at commit 0ae3d100, Python 3.11 to 3.13. The policy measured is the bench fixture (`tests/fixtures/bench/policy`, 17 owner rules, default ask) with the shipped gate set (9 gate rules), §18.2. Each part is its own distribution, so the parts do not add up to the whole.
+Measured by the CI bench job (3.19) on GitHub-hosted runners, CI run 47489213906 at commit 0ae3d100, Python 3.11 to 3.13. At that commit the benchmark measured a test policy (17 owner rules, default ask) with the shipped gate set (9 gate rules). It now measures the shipped balanced preset and gate set (§18.2); these numbers are not yet measured again on it **[CONFIRM]**. Each part is its own distribution, so the parts do not add up to the whole.
 
 | Step | Budget | Linux x86_64 | macOS arm64 |
 |---|---|---|---|
@@ -744,9 +774,9 @@ No results file is committed for these numbers. They are copied from the job's a
 
 ### 18.2 Harness
 
-`scripts/bench_decide.py` runs 1,000 warm-up and 10,000 measured decisions over the acceptance-matrix calls (`tests/fixtures/decide/matrix.toml`, shuffled with seed 7), in one process, from the call to the Decision including normalize, against a store in a temporary directory with the real loader and registry. A second pass times each §18.1 part through the engine's own seams. It also times `decide_84_pairs` (one Action carrying every vocabulary pair), `cold_load` and `import_decide`. It writes `tests/results/bench/decide-<os>-<arch>-py<ver>.json` as `agentgovern.results.v1` (PRD 14 §10, `src/agentgovern/results.py`), with the decision counts by outcome, the number of `evaluation_timeout` decisions, and `does_not_prove` lines: latency on other hardware (the file names the OS, CPU architecture, Python and dependency versions), with another policy, of other calls, under concurrent load, hook process start-up (published separately, intake Q6), end-to-end harness latency, a cold start, and that the parts add up to the whole.
+`scripts/bench_decide.py` runs 1,000 warm-up and 10,000 measured decisions over the acceptance-matrix calls (`tests/fixtures/decide/matrix.toml`, shuffled with seed 7), in one process, from the call to the Decision including normalize, against a store in a temporary directory with the real loader and registry. The policy is the shipped balanced preset and gate set, and nothing else: the store's policy root holds no files, so the preset applies (§9.1). A second pass times each §18.1 part through the engine's own seams. It also times `decide_84_pairs` (one Action carrying every vocabulary pair), `cold_load` and `import_decide`. It writes `tests/results/bench/decide-<os>-<arch>-py<ver>.json` as `agentgovern.results.v1` (PRD 14 §10, `src/agentgovern/results.py`), with the decision counts by outcome, the number of `evaluation_timeout` decisions, and `does_not_prove` lines: latency on other hardware (the file names the OS, CPU architecture, Python and dependency versions), with any other policy (the line names the preset measured: its version, hash, rule counts and default), of other calls, under concurrent load, hook process start-up (published separately, intake Q6), end-to-end harness latency, shell lines split by the dispatcher, a cold start in a new process, and that the parts add up to the whole.
 
-`--policy fixture` (the default, what CI runs) measures `tests/fixtures/bench/policy` plus a `tools.toml` of the declared tools; `--policy balanced` leaves the root empty, so the shipped balanced preset applies. CI runs it on Linux and macOS for Python 3.11, 3.12 and 3.13, and uploads the results files as job artifacts; none is committed. The script exits 1 when G4 fails (p99 of the whole decision at or over 100 ms) and 2 when it cannot measure what it claims (the policy did not load, or a decision failed closed).
+CI runs it on Linux and macOS for Python 3.11, 3.12 and 3.13, and uploads the results files as job artifacts; none is committed. The script exits 1 when G4 fails (p99 of the whole decision at or over 100 ms) and 2 when it cannot measure what it claims (the policy did not load or is not the balanced preset, or a decision failed closed).
 
 ## 19. Seams for 0.1.0-M4
 
@@ -854,7 +884,8 @@ T1, T2 and T5 can run in parallel after T0; T6, T7 and T8 after T1 and T2; T3 th
 ## 24. Security and privacy
 
 - **Policy files are untrusted input** to the parser (R-5, X-7). They are parsed by Cedar and the splitter, never executed. The fault matrix fuzzes them.
-- **An agent can edit the repo.** PRD 06 says policy lives "outside anything the agent process can read or write" (`06-security-baseline.md:13`), while DE-11 loads it "from the repo" (`05-features.md:145`). M3 narrows the gap but does not close it: the hash is on every decision, every change writes `policy-changed` with `reviewed: false`, golden replays catch a flipped deny, and `gate.self_protect` denies file-tool writes into the store and policy root (Q27). Shell writes are not caught. Signed policy (4.11) closes it.
+- **Deep nesting would crash the process.** Cedar's parser has no nesting limit, and a stack overflow in native code kills the daemon, a library or LangGraph host, or `check`, with no chance to deny. `cedar.check_nesting` refuses text past 32 nested brackets or 128 expression levels before Cedar parses it (§5.2). Text at both limits loads on a 512 KiB thread stack. A host that runs `decide` on a thread whose stack is smaller than 512 KiB is not covered.
+- **An agent can edit the repo.** PRD 06 says policy lives "outside anything the agent process can read or write" (`06-security-baseline.md:13`), while DE-11 loads it "from the repo" (`05-features.md:145`). M3 narrows the gap but does not close it: the hash is on every decision, every change writes `policy-changed` with `reviewed: false`, golden replays catch a flipped deny, and `gate.self_protect` denies file-tool changes to the store and policy root, or to a directory that holds them (Q27). Shell writes are not caught. Signed policy (4.11) closes it.
 - **Fail closed** on every path in §8; `allow` is never a fallback.
 - **`policy init --from-tools` runs user code.** CLI only, never in the daemon or a hook; it prints what it imports; it makes no network call.
 - **No argument text** in refusals, explanations or factors. `target` is the short target intake already redacts.
@@ -872,7 +903,7 @@ Test-first per item. Each test names its requirement ids.
 - **3.5 (G2):** the §8.4 matrix and the fuzz run: 0 allows; the engine never raises; each fault has its distinct code; `on_error = ask` variants.
 - **3.6:** malformed fixtures deny every call; `check` names file, line and column for parse, validation, annotation and manifest errors; the splitter agrees with Cedar on statement count; reload on change; a set but missing `AGENTGOVERN_POLICY_PATH` denies.
 - **3.7:** the hash changes on any byte edit, file add or remove, gate change and new declared tool; `policy-loaded` and `policy-changed` written once per hash; a breaking-change fixture is reported with the right exit.
-- **3.8 (G3):** the acceptance matrix in `tests/fixtures/decide/matrix.toml`: tool kind (harness, declared, MCP-annotated) × environment × pair × data class, 6,300 cases per preset plus extra rows, with an oracle written from §11 and §12, not from the Cedar text. 100% must match.
+- **3.8 (G3):** the acceptance matrix in `tests/fixtures/decide/matrix.toml`: tool kind (harness, declared, MCP-annotated) × environment × pair × data class, 6,300 cases per preset plus extra rows, with an oracle written from §11 and §12, not from the Cedar text. Each preset is loaded through the policy loader as a store with no policy files gets it (its rules, the gate set and its own default, with the matrix's declared tools composed into the schema), and its default must be the §12 one. 100% must match.
 - **3.9:** each gate row; an owner `permit` cannot lower it; a waiver fails `check` (exit 2) and denies at runtime.
 - **3.10:** each preset passes its golden set; the scaffold is written through the install plan and removed by `uninstall`.
 - **3.11:** a diff fixture with kept, overridden, missing and added rules.

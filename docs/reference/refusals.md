@@ -151,7 +151,7 @@ else:
 
 `enforce(action, ctx=None)` decides like `evaluate` and records the decision. It returns the Decision for `allow` and `redact`. For every other outcome, and for every failure (which `evaluate` turns into a deny), it raises `Refused`. `aenforce` is the async twin.
 
-`Refused` is the one exception: `exc.decision` is the full Decision, `exc.refusal` is the `Refusal`, and `str(exc)` is `render_text(exc.refusal)`. All three names load on first use; `import agentgovern` stays light.
+`Refused` is the one exception: `exc.decision` is the full Decision, `exc.refusal` is the `Refusal`, and `str(exc)` is `render_text(exc.refusal)`. A copy or a pickle of it (for example one a worker process sends back) is rebuilt from its Decision, so all three are still there. All three names load on first use; `import agentgovern` stays light.
 
 `evaluate` and `aevaluate` keep returning a Decision and never raise. See [use as a library](../guides/library.md).
 
