@@ -545,6 +545,69 @@ def test_absolute_manifest_path_is_refused(project: Path) -> None:
     assert exc.value.reason == "init_conflict"
 
 
+def _policy_init_files(root: Path, *, manifest: bool = False) -> dict[str, bytes]:
+    """What ``policy init --from-tools`` writes outside the install plan (design/decide.md §14)."""
+    files = {
+        "tools.toml": b'[tools.refund]\naction_class = "money"\n',
+        "tools.cedar": b'@id("tools.refund")\npermit (principal, action, resource);\n',
+    }
+    if manifest:
+        files["policy.toml"] = b'version = "1"\nshadow = true\n'
+    root.mkdir(exist_ok=True)
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    return files
+
+
+def _kept_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.strip().startswith("keep ")]
+
+
+def test_uninstall_keeps_policy_init_files_and_names_the_policy_root(project: Path) -> None:
+    """M3-CR-T49-8 (owner decision 2026-12-04): they are the owner's policy, so uninstall keeps them."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept == root
+    (line,) = _kept_lines(render_plan(plan))
+    assert line == f"  keep {root}: it holds policy files agentgovern init did not write"
+    res = apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written  # init's own scaffold is gone
+    assert root in res.kept
+
+
+def test_uninstall_keeps_a_policy_root_policy_init_made_without_init(project: Path) -> None:
+    run_init(project)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root, manifest=True)
+    plan = plan_uninstall(project)
+    assert len(_kept_lines(render_plan(plan))) == 1
+    run_uninstall(project)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+
+
+@ROOT_SKIP
+def test_uninstall_names_a_policy_root_it_cannot_list(project: Path) -> None:
+    run_init(project)
+    root = project / ".agentgovern" / "policy"
+    _policy_init_files(root)
+    root.chmod(0o000)
+    try:
+        assert plan_uninstall(project).policy_kept == root
+    finally:
+        root.chmod(0o700)
+
+
+def test_uninstall_names_no_policy_root_when_init_wrote_all_of_it(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept is None
+    assert _kept_lines(render_plan(plan)) == []
+    run_uninstall(project)
+    assert not (project / ".agentgovern").exists()
+
+
 def test_uninstall_tolerates_a_created_dir_already_gone(project: Path) -> None:
     run_init(project)
     (project / ".agentgovern" / "registry").rmdir()

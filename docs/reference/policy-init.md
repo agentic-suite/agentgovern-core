@@ -121,7 +121,7 @@ Line kinds:
 | `declared` | a tool that was `unknown` now has a declaration: its entry is updated and its rule appended | yes | |
 | `reclassified` | a declared tool's classes changed and risk did not go down: its entry is updated; its rule is not changed | entry only | |
 | `refused` | a declared tool's classes changed and risk went down (`declaration_unsigned`) | no | yes |
-| `held` | a declared tool has no declaration now | no | yes |
+| `held` | a declared tool has no declaration now; or a tool would be declared while a rule names it as `Agentgovern::Tool` | no | yes |
 | `removed` | a tool in `tools.toml` is not in the list any more: its entry and rule stay | no | no |
 | `unknown` | a tool with no declaration | listed with `unknown` | |
 | `note` | a declaration in the code was refused for lowering risk; or `--posture` differs from the root's manifest | no | no |
@@ -135,25 +135,28 @@ A re-run never changes an existing rule, so you can edit `tools.cedar` freely.
 - **A reclassified tool** gets its entry updated (the classes come from the code). Its rule is not written over: when the rule it would now get differs from the one in the file, or there is none, that rule is shown as a diff, not written.
 - **A change that lowers risk** (for example `money` to `write`) is not written. It needs a signed policy change (D-84; signing is 0.1.0-M4), so the line says `refused … (declaration_unsigned)` and `tools.toml` keeps the old classes. The run exits 4.
 - **A tool that lost its declaration** keeps its entry, because taking it out of the schema would refuse the rule that names it. Every call to it is already denied (`unknown_action`). The line says to remove the rule and the entry by hand, or declare the tool again. The run exits 14.
+- **A tool that a rule names as `Agentgovern::Tool::"<name>"`** is not declared, new or first declared alike. Once a tool is in `tools.toml`, a call that carries its declaration is `Agentgovern::DeclaredTool::"<name>"`, so a rule that names its `Tool` (by `==`, `in`, in a set or in a condition, in any spelling the name normalizes to) would stop matching it, and an owner's `forbid` would no longer apply. The line names the rule and its place, and says to take `Tool` out of the rule, run the command again, then name `DeclaredTool` in it. Its entry and its rule are not written, the other tools are, and the run exits 14 until the rule changes. `agentgovern check` reports a rule that names a declared tool only as `Tool` as a finding (exit 14).
 - **A tool no longer in the list** keeps its entry and its rule. It is named, and not pending.
+- **A run that stopped early** (a crash or Ctrl-C after `tools.toml` was written and before `tools.cedar`) is finished by the next run: it writes the rules the stopped run owed, as `added … an earlier run stopped before writing its rule`, for each tool `tools.toml` still declares and no rule with its id exists. A rule you removed after a complete run is not written again. When the next run holds that tool's change (`refused` or `held`), its rule stays owed until the hold clears.
 
 Changes to `tools.toml` are made in place: the tables that changed are replaced and new ones appended; comments and the rest of the file stay as written. A `tools.toml` that is not in the form this command writes (one `[tools.<name>]` table per tool) is refused with `policy_invalid`, and nothing is written.
 
 ## Safety
 
+- **The root is read as the loader reads it.** Names that start with `.` and names that are not policy files are skipped. A `policy.toml`, `tools.toml` or `.cedar` entry that is not a regular file itself (a link, a folder or another kind) is not followed: the loader would deny every call for it, so the run stops with `policy_unavailable`, exit 4, and writes nothing. A root that is a link to nothing is `init_conflict`, exit 2.
 - **The result must load.** Before writing, the files as they would be after the change are loaded the way the engine loads them. If they would not load, nothing is written: `policy_invalid`, exit 2, with the first error and its place.
 - **No race.** If a file changed after the plan was made, or the root was created meanwhile, nothing is written: `init_conflict`, exit 2.
-- **Owner-only files.** Files are written with mode 0600; a new policy root is created with mode 0700. The root's parent must exist (`store_unwritable`, exit 4, if not). Each file is written whole or not at all. The manifest goes first, then the posture rules, the inventory and the tool rules.
-- **Not part of the install plan.** These files are written directly, not through the plan `agentgovern init` keeps, so `agentgovern uninstall` does not remove them in this build.
+- **Owner-only files.** Files are written with mode 0600; a new policy root is created with mode 0700. The root's parent must exist (`store_unwritable`, exit 4, if not). Each file is written whole or not at all. The manifest goes first, then the posture rules, the inventory and the tool rules. Before the first file, the tools whose rules the run appends are listed in `.policy-init-pending.json` in the root; the file goes once `tools.cedar` is written, so only a run that stopped early leaves it. Its name starts with `.`, so the loader does not read it. One that is not a regular file is `policy_unavailable` (exit 4); one that is not the list this command writes is `policy_invalid` (exit 2).
+- **Kept by uninstall.** These files are written directly, not through the plan `agentgovern init` keeps. They are your policy, so `agentgovern uninstall` keeps them: `tools.toml`, `tools.cedar`, and a `policy.toml` and `posture.cedar` this command scaffolded. A `policy.toml` and `posture.cedar` that `agentgovern init --posture` wrote are init's, and uninstall removes or restores them. When the store's policy root holds files the install plan did not write, uninstall leaves the root in place and says so in one line: `keep <policy root>: it holds policy files agentgovern init did not write`.
 
 ## Exit codes
 
 | Exit | When |
 |---|---|
 | 0 | written, or nothing to change; with `--check`, nothing pending |
-| 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, or `tools.toml` cannot be read or is not in this command's form. `init_conflict`: a file changed during the run, the root is not a directory, or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
-| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
-| 14 `LINT_FINDINGS` | a tool lost its declaration and is held; with `--check`, anything pending (a file would change, or a change is held) |
+| 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, `tools.toml` cannot be read or is not in this command's form, or `.policy-init-pending.json` is not the list this command writes. `init_conflict`: a file changed during the run, the root is not a directory (or is a link to nothing), or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
+| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read, or a policy file in it is not a regular file (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
+| 14 `LINT_FINDINGS` | a tool is held: it lost its declaration, or a rule names it as `Agentgovern::Tool`; with `--check`, anything pending (a file would change, or a change is held) |
 
 When there are several, the worst wins (see [exit codes](exit-codes.md)). Nothing is written in any case that exits 2.
 

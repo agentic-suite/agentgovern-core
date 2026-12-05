@@ -30,13 +30,19 @@
 **Re-runs** never change an existing rule. A new tool gets its entry in ``tools.toml`` and its rule
 appended to ``tools.cedar``; so does a tool that was ``unknown`` and now has a declaration, since no
 rule could name it before. A reclassified tool gets its entry updated (the classes come from the code)
-and the rule it would now get is shown, not written. Two changes are held instead of written, and stay
-pending: a reclassification that lowers risk needs a signed policy change (D-84, signing is 0.1.0-M4),
-and a tool that lost its declaration keeps its entry, because taking it out of the schema would refuse
-the rule that names it. ``--check`` writes nothing and exits 14 when anything is pending (Q28).
+and the rule it would now get is shown, not written. Three changes are held instead of written, and
+stay pending: a reclassification that lowers risk needs a signed policy change (D-84, signing is
+0.1.0-M4); a tool that lost its declaration keeps its entry, because taking it out of the schema would
+refuse the rule that names it; and a tool that a rule names as ``Agentgovern::Tool::"<name>"`` is not
+declared, because its calls would then be its ``DeclaredTool`` and that rule would stop matching them
+(M3-CR-T49-1). ``--check`` writes nothing and exits 14 when anything is pending (Q28). A run that
+stopped after ``tools.toml`` and before ``tools.cedar`` leaves :data:`PENDING`, and the next run
+writes the rules it owed (M3-CR-T49-5).
 
-**Safety.** Before anything is written, the files as they would be after the change are loaded the way
-the engine loads them (:func:`agentgovern.decide.policy.load.load`). A change after which the policy
+**Safety.** The root is read as the loader reads it: a policy-named entry that is not a regular file
+(a link, a folder) is refused with ``policy_unavailable``, never followed. Before anything is written,
+the files as they would be after the change are loaded the way the engine loads them
+(:func:`agentgovern.decide.policy.load.load`). A change after which the policy
 would not load is refused with ``policy_invalid`` and nothing is written. Files are written owner-only
 (0600; a new root 0700): the manifest first, then the posture rules, the inventory and the tool rules,
 so every step on the way loads too. The command prints the exact change first; ``--dry-run`` and
@@ -48,6 +54,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import importlib
+import json
 import os
 import re
 import sys
@@ -60,16 +67,18 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
+from agentgovern.action import normalize_tool_name
 from agentgovern.canonical import bytes_digest
 from agentgovern.config import parse_toml
 from agentgovern.decide import cedar
 from agentgovern.decide.policy.annotations import ID_PATTERN
+from agentgovern.decide.policy.check import tool_references
 from agentgovern.decide.policy.load import RULES_SUFFIX, Failed, load
 from agentgovern.decide.policy.manifest import MANIFEST, POSTURES, ManifestError, parse_manifest
 from agentgovern.decide.policy.root import PolicyRoot, resolve_root
-from agentgovern.decide.policy.split import split
+from agentgovern.decide.policy.split import Statement, split
 from agentgovern.decide.policy.tools import TOOLS, ToolsError, declared_tools
-from agentgovern.decide.schema import DECLARED_TOOL, quote
+from agentgovern.decide.schema import DECLARED_TOOL, TOOL, quote
 from agentgovern.errors import AgentgovernError, ExitCode, resolve
 from agentgovern.layout import is_safe_identifier, make_private_dir, resolve_store, write_file_atomic
 from agentgovern.redact import redact_text
@@ -81,6 +90,10 @@ if TYPE_CHECKING:
 
 RULES = "tools.cedar"
 RULE_PREFIX = "tools."
+#: The tools whose rules a run is about to append, written before ``tools.toml`` and removed after
+#: ``tools.cedar``. A run stopped between the two leaves it, so the next run writes the rules it owed
+#: (M3-CR-T49-5). Its name starts with ``.``, so the loader never reads it.
+PENDING = ".policy-init-pending.json"
 REASON_CODE = "policy_match"
 MAX_RULE_ID = 64
 
@@ -368,12 +381,11 @@ def rule_text(name: str) -> str:
     )
 
 
-def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
-    """Every rule id in the root's ``.cedar`` files: ``id -> (file, rule text)``, first one wins.
+def _parsed_rules(files: Mapping[str, bytes]) -> Iterator[tuple[str, Statement, Mapping[str, Any]]]:
+    """Each rule in the root's ``.cedar`` files, in file order: file, statement and Cedar's JSON form.
 
     Each statement is parsed alone, so one broken rule hides no other; the load check reports it.
     """
-    found: dict[str, tuple[str, str]] = {}
     for name in sorted(files):
         if not name.endswith(RULES_SUFFIX):
             continue
@@ -387,9 +399,33 @@ def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
             except cedar.CedarLoadError:
                 continue
             for policy in doc.get("staticPolicies", {}).values():
-                rid = (policy.get("annotations") or {}).get("id")
-                if isinstance(rid, str):
-                    found.setdefault(rid, (name, stmt.text))
+                yield name, stmt, policy
+
+
+def _rule_id_of(policy: Mapping[str, Any]) -> str | None:
+    rid = (policy.get("annotations") or {}).get("id")
+    return rid if isinstance(rid, str) else None
+
+
+def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
+    """Every rule id in the root's ``.cedar`` files: ``id -> (file, rule text)``, first one wins."""
+    found: dict[str, tuple[str, str]] = {}
+    for name, stmt, policy in _parsed_rules(files):
+        rid = _rule_id_of(policy)
+        if rid is not None:
+            found.setdefault(rid, (name, stmt.text))
+    return found
+
+
+def _plain_tools_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str, str]]:
+    """Per normalized tool name (IN-2), the first rule that names that tool's plain ``Tool`` entity:
+    ``(rule, file:line:column, the id as the rule writes it)``. Read from Cedar's JSON of each rule."""
+    found: dict[str, tuple[str, str, str]] = {}
+    for name, stmt, policy in _parsed_rules(files):
+        rid = _rule_id_of(policy)
+        label = "a rule" if rid is None else f"rule {rid}"
+        for tool in sorted(tool_references(policy)[0]):
+            found.setdefault(normalize_tool_name(tool), (label, f"{name}:{stmt.line}:{stmt.column}", tool))
     return found
 
 
@@ -429,6 +465,10 @@ class Plan:
     writes: tuple[Write, ...]
     lines: tuple[Line, ...]
     creates_root: bool = False
+    #: The tools whose rules this plan appends to ``tools.cedar``, in order (the pending marker).
+    rules: tuple[str, ...] = ()
+    #: Rules an earlier run owed that this plan holds back with their tool; the marker keeps them.
+    owed: tuple[str, ...] = ()
 
     @property
     def pending(self) -> bool:
@@ -441,13 +481,25 @@ class Plan:
 
 
 def _read_root(path: Path) -> dict[str, bytes] | None:
-    """The top-level policy files of the root, by name; None when the root does not exist."""
+    """The top-level policy files of the root, by name; None when nothing is at the root's path.
+
+    The root is read as the loader reads it (``policy/load.py``): names that start with ``.`` and names
+    that are not policy file names are skipped, and a policy-named entry that is not a regular file
+    itself (``lstat``: a link, a folder, a fifo) is refused, never followed. The loader denies every
+    call for such an entry, so a plan checked through it would not be the policy that loads.
+    """
     if not path.exists():
-        return None
-    if not path.is_dir():
+        if not path.is_symlink():
+            return None
+        what = f"The policy root {path} is a link to nothing"  # a dangling link: there, not usable
+    elif not path.is_dir():
+        what = f"The policy root {path} exists and is not a directory"
+    else:
+        what = ""
+    if what:
         raise AgentgovernError(
             "init_conflict",
-            what=f"The policy root {path} exists and is not a directory",
+            what=what,
             now="Nothing was written",
             next_step="Move it aside, or name another root with --policy",
         )
@@ -455,20 +507,62 @@ def _read_root(path: Path) -> dict[str, bytes] | None:
     try:
         for entry in sorted(os.scandir(path), key=lambda e: e.name):
             name = entry.name
-            if (
-                not name.startswith(".")
-                and entry.is_file()
-                and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX))
-            ):
-                files[name] = Path(entry.path).read_bytes()
+            if name.startswith(".") or not (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise _not_regular(name, path, "so agentgovern does not read it and denies every call")
+            files[name] = Path(entry.path).read_bytes()
     except OSError as exc:
-        raise AgentgovernError(
-            "policy_unavailable",
-            what=f"The policy root {path} could not be read ({type(exc).__name__})",
-            now="Nothing was written",
-            next_step="Check that the directory and its files can be read, then run the command again",
-        ) from None
+        raise _unreadable(path, exc) from None
     return files
+
+
+def _not_regular(name: str, root: Path, why: str = "so agentgovern does not read it") -> AgentgovernError:
+    return AgentgovernError(
+        "policy_unavailable",
+        what=f"{name} in the policy root {root} is not a regular file (a link, a folder or another kind), "
+        + why,
+        now="Nothing was written",
+        next_step=f"Put the file itself in place of {name}, or move {name} aside, then run this again",
+    )
+
+
+def _unreadable(root: Path, exc: OSError) -> AgentgovernError:
+    return AgentgovernError(
+        "policy_unavailable",
+        what=f"The policy root {root} could not be read ({type(exc).__name__})",
+        now="Nothing was written",
+        next_step="Check that the directory and its files can be read, then run the command again",
+    )
+
+
+def _read_pending(root: Path) -> tuple[str, ...]:
+    """The tools a run that stopped early owed a rule (:data:`PENDING`); none when there is no marker."""
+    path = root / PENDING
+    try:
+        if not path.is_symlink() and not path.exists():
+            return ()
+        if path.is_symlink() or not path.is_file():
+            raise _not_regular(PENDING, root)
+        data = path.read_bytes()
+    except OSError as exc:
+        raise _unreadable(root, exc) from None
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except ValueError:  # not UTF-8 or not JSON
+        parsed = None
+    names = parsed.get("rules") if isinstance(parsed, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise _invalid(
+            f"{PENDING} in the policy root is not the list of tools policy init writes there",
+            f"Move {PENDING} aside, check that {RULES} has a rule for each declared tool, then run this "
+            "again",
+        )
+    return tuple(names)
+
+
+def _pending_bytes(names: Sequence[str]) -> bytes:
+    return (json.dumps({"rules": list(names)}, ensure_ascii=True) + "\n").encode("utf-8")
 
 
 def _old_entries(data: bytes | None) -> tuple[dict[str, Entry], dict[str, Any]]:
@@ -530,13 +624,67 @@ def _same_rule(a: str, b: str) -> bool:
 
 
 class _Planner:
-    def __init__(self, files: Mapping[str, bytes], source: str) -> None:
+    def __init__(self, files: Mapping[str, bytes], source: str, owed: Sequence[str] = ()) -> None:
         self.source = source
         self.rules = _rules_in(files)
+        self.plain_tools = _plain_tools_in(files)
         self.lines: list[Line] = []
         self.updates: dict[str, Entry] = {}
         self.additions: list[Entry] = []
         self.new_rules: list[str] = []
+        #: The tools an earlier run declared and stopped before writing their rules (:data:`PENDING`).
+        self.owed = frozenset(owed)
+        #: Owed rules this run holds back with its tool; the marker keeps them for the next run.
+        self.still_owed: list[str] = []
+
+    def is_owed(self, name: str) -> bool:
+        """An earlier run owes the rule of ``name`` and nothing has written one with its id since."""
+        return name in self.owed and name not in self.new_rules and rule_id(name) not in self.rules
+
+    def owed_rule(self, entry: Entry) -> None:
+        self.new_rules.append(entry.name)
+        message = (
+            f"{entry.label()}; an earlier run stopped before writing its rule; rule {rule_id(entry.name)}"
+        )
+        self.lines.append(Line("added", entry.name, message))
+
+    def owed_rules(self, after: Mapping[str, Entry]) -> None:
+        """The owed rules not written yet, for tools ``tools.toml`` declares after this run.
+
+        A tool whose change this run holds keeps its rule owed; a tool that is no longer declared, or
+        whose rule id is taken, owes nothing any more.
+        """
+        held = {line.tool for line in self.lines if line.pending}
+        for name in sorted(self.owed):
+            entry = after.get(name)
+            if entry is None or not entry.declared or not self.is_owed(name):
+                continue
+            if name in held:
+                self.still_owed.append(name)
+            else:
+                self.owed_rule(entry)
+
+    def named_as_tool(self, entry: Entry) -> Line | None:
+        """The hold for a tool this run would declare while a rule names its plain ``Tool`` (§6.3).
+
+        Once the tool is in the inventory a call that carries its declaration is its ``DeclaredTool``,
+        so that rule would stop matching it without a word: an owner's deny would no longer apply
+        (M3-CR-T49-1). The tool stays out of the inventory until the rule no longer names its ``Tool``.
+        """
+        found = self.plain_tools.get(normalize_tool_name(entry.name))
+        if found is None:
+            return None
+        rule, where, tool = found
+        plain, typed = f"{TOOL}::{quote(tool)}", f"{DECLARED_TOOL}::{quote(entry.name)}"
+        return Line(
+            "held",
+            entry.name,
+            f"is not declared in {TOOLS}: {rule} ({where}) names {plain}, and the calls of a declared "
+            f"tool are {typed}, so that rule would stop matching them; take {plain} out of the rule, run "
+            f"this again, then name {typed} in it",
+            pending=True,
+            exit=ExitCode.LINT_FINDINGS,
+        )
 
     def add_rule(self, kind: Kind, entry: Entry, message: str) -> None:
         rid = rule_id(entry.name)
@@ -550,12 +698,18 @@ class _Planner:
 
     def tool(self, entry: Entry, before: Entry | None) -> None:
         rid = rule_id(entry.name)
+        if entry.declared and (before is None or not before.declared):  # it would join the schema
+            held = self.named_as_tool(entry)
+            if held is not None:
+                self.lines.append(held)
+                return
         if before is None:
             self.additions.append(entry)
             if entry.declared:
                 self.add_rule("added", entry, entry.label())
         elif before.table() == entry.table():
-            pass
+            if entry.declared and self.is_owed(entry.name):
+                self.owed_rule(entry)
         elif not before.declared:
             self.updates[entry.name] = entry
             self.add_rule("declared", entry, f"{UNKNOWN} -> {entry.label()}")
@@ -620,7 +774,10 @@ class _Planner:
         generated = rule_text(entry.name)
         existing = self.rules.get(rid)
         detail = ""
-        if existing is None:
+        if existing is None and self.is_owed(entry.name):
+            self.new_rules.append(entry.name)
+            note = f"rule {rid}: an earlier run stopped before writing it, so it is written now"
+        elif existing is None:
             note = f"there is no rule {rid}; the rule it would get is shown, not written"
             detail = _diff("", generated, "/dev/null", f"{rid} (not written)")
         elif _same_rule(existing[1], generated):
@@ -697,8 +854,7 @@ def _patched_inventory(
     expected = {k: v for k, v in parsed.items() if k != "tools"}
     tables = dict(parsed.get("tools", {}))
     tables.update({e.name: e.table() for e in (*updates.values(), *additions)})
-    if tables:
-        expected["tools"] = tables
+    expected["tools"] = tables  # never empty: the plan patches only when it updates or adds an entry
     try:
         written = parse_toml(text)
     except ValueError:  # tomllib.TOMLDecodeError: the owner's form cannot take a new table
@@ -751,11 +907,12 @@ def plan(
     elif posture is not None:
         notes.extend(_posture_note(files[MANIFEST], posture))
     old_entries, parsed = _old_entries(files.get(TOOLS))
-    planner = _Planner(files, source)
+    planner = _Planner(files, source, () if current is None else _read_pending(root.path))
     planner.lines.extend(notes)
     for entry in entries:
         planner.tool(entry, old_entries.get(entry.name))
     planner.removed(sorted(set(old_entries) - {e.name for e in entries}))
+    planner.owed_rules({**old_entries, **planner.updates})
 
     after = dict(files)
     if planner.updates or planner.additions:
@@ -773,7 +930,15 @@ def plan(
     )
     if writes:
         _check_loads(root, after, settings)
-    return Plan(root, source, writes, tuple(planner.lines), creates_root=current is None)
+    return Plan(
+        root,
+        source,
+        writes,
+        tuple(planner.lines),
+        creates_root=current is None,
+        rules=tuple(planner.new_rules),
+        owed=tuple(planner.still_owed),
+    )
 
 
 def _scaffold(files: Mapping[str, bytes], posture: str) -> dict[str, bytes]:
@@ -823,7 +988,12 @@ def _current(path: Path) -> bytes | None:
 
 
 def apply(plan: Plan) -> None:
-    """Write the plan. Refuses, writing nothing, when a file changed since the plan was made."""
+    """Write the plan. Refuses, writing nothing, when a file changed since the plan was made.
+
+    The tools whose rules it appends are listed in :data:`PENDING` before the first file is written,
+    and the marker goes once ``tools.cedar`` is written: a run stopped in between leaves it, and the
+    next plan writes the rules it owed (M3-CR-T49-5).
+    """
     path = plan.root.path
     if plan.creates_root and path.exists():
         raise AgentgovernError(
@@ -851,8 +1021,15 @@ def apply(plan: Plan) -> None:
                 "with --policy",
             )
         make_private_dir(path)
+    marker = path / PENDING
+    if plan.rules:
+        write_file_atomic(marker, _pending_bytes((*plan.rules, *plan.owed)))
     for w in plan.writes:
         write_file_atomic(path / w.name, w.new)
+    if plan.owed:
+        write_file_atomic(marker, _pending_bytes(plan.owed))
+    else:
+        marker.unlink(missing_ok=True)
 
 
 # ---- output -------------------------------------------------------------------------------------

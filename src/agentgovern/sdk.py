@@ -86,6 +86,7 @@ _RUN_ENDED = "agentgovern.run.ended.v1"
 _DEFAULT_AGENT = "agentgovern-sdk"
 _NS = 1_000_000
 _APPROVAL_UNAVAILABLE = "human_approval_required"
+_NOT_AN_ACTION = "intake_adapter_failed"  # evaluate and ask: a value that is not an Action
 
 
 # ---- configuration and the shared engine -------------------------------------------------------
@@ -183,7 +184,7 @@ def evaluate(action: Action, ctx: RunContext | None = None) -> Decision:
     """
     try:
         if not isinstance(action, Action):
-            return _deny("intake_adapter_failed")
+            return _deny(_NOT_AN_ACTION)
         context = ctx if ctx is not None else (_RUN.get() or action.ctx)
         reply = _engine().call(
             "evaluate",
@@ -252,7 +253,7 @@ def ask(action: Action, ctx: RunContext | None = None, *, expires_in: int = 300)
     denied = ApprovalResolution(outcome="deny", reason_code=_APPROVAL_UNAVAILABLE)
     try:
         if not isinstance(action, Action):
-            raise TypeError("action must be an Action")
+            return _unrecorded(action, expires_in, _NOT_AN_ACTION)
         context = ctx if ctx is not None else (_RUN.get() or action.ctx)
         engine = _engine()
         request_id = str(
@@ -269,15 +270,19 @@ def ask(action: Action, ctx: RunContext | None = None, *, expires_in: int = 300)
             stage="ask",
         )
     except Exception as exc:  # fail closed: a request that cannot be recorded is a deny
-        code = _failure_code(exc)
-        return ApprovalRequest(
-            request_id="unrecorded",
-            action_id=str(getattr(action, "id", "")),
-            expires_in=expires_in,
-            resolution=ApprovalResolution(outcome="deny", reason_code=code),
-        )
+        return _unrecorded(action, expires_in, _failure_code(exc))
     return ApprovalRequest(
         request_id=request_id, action_id=action.id, expires_in=expires_in, resolution=denied
+    )
+
+
+def _unrecorded(action: object, expires_in: int, code: str) -> ApprovalRequest:
+    """A request that was not recorded. It resolves ``deny`` with ``code``, never ``allow``."""
+    return ApprovalRequest(
+        request_id="unrecorded",
+        action_id=str(getattr(action, "id", "")),
+        expires_in=expires_in,
+        resolution=ApprovalResolution(outcome="deny", reason_code=code),
     )
 
 

@@ -214,11 +214,23 @@ def test_no_valid_policy_with_on_error_ask_asks() -> None:
 
 def test_a_store_with_no_policy_files_decides_with_the_posture_preset(tmp_path: Path) -> None:
     d = decide(Engine(tmp_path / "store", settings=Settings()), make_action("fs", "read"))
-    assert_preset(d)
+    assert_preset(d, Outcome.ALLOW)
     strict = decide(
         Engine(tmp_path / "other", settings=Settings(posture="strict")), make_action("fs", "read")
     )
-    assert_preset(strict, "strict")
+    assert_preset(strict, Outcome.ALLOW, "strict")
+
+
+@pytest.mark.parametrize("code", sorted(failure.ON_ERROR_CODES))
+def test_the_preset_check_fails_a_failure_made_under_the_preset(tmp_path: Path, code: str) -> None:
+    made = decide(Engine(tmp_path / "store", settings=Settings()), make_action("fs", "read"))
+    failed = made.model_copy(
+        update={"outcome": Outcome.DENY, "reason_code": code, "matched_rule": f"engine.{code}"}
+    )
+    with pytest.raises(AssertionError):  # the preset's ref alone does not make a failure pass
+        assert_preset(failed, Outcome.DENY)
+    with pytest.raises(AssertionError):  # nor does a preset decision with another outcome
+        assert_preset(made, Outcome.DENY)
 
 
 # ---- Cedar path -----------------------------------------------------------------------------------
@@ -372,6 +384,57 @@ def test_loading_the_policy_is_not_counted_against_the_budget(handles: cedar.Han
     assert d.reason_code != "evaluation_timeout"
     assert d.matched_rule is not None
     assert not d.matched_rule.startswith("engine.")
+
+
+def test_opening_the_session_store_is_not_counted_against_the_budget(handles: cedar.Handles) -> None:
+    """The first read creates the store's registry; that is opening the store, not evaluation (Q17)."""
+    clock = FakeClock()
+
+    class SlowOpen(Reader):
+        opened = False
+
+        def prepare(self) -> None:  # like RegistrySessions: once, on the first use
+            if not self.opened:
+                clock.advance(timedelta(milliseconds=200))  # creating the registry on a slow disk
+                self.opened = True
+
+        def read(self, action: Action, ctx: RunContext) -> SessionState:
+            self.prepare()
+            return super().read(action, ctx)
+
+    engine = Engine(
+        settings=Settings(),
+        source=FixedSource(Loaded(POLICY, handles, Outcome.DENY)),
+        requests=Builder(),
+        session=SlowOpen(),
+        clock=clock,
+    )
+    d = decide(engine, make_action("fs", "read"))
+    assert d.reason_code != "evaluation_timeout"
+    assert d.matched_rule is not None
+    assert not d.matched_rule.startswith("engine.")
+
+
+def test_a_session_store_that_cannot_be_opened_still_fails_closed(handles: cedar.Handles) -> None:
+    """Opening the store is outside the budget, but a failure there still fails closed (§6.4, DE-7)."""
+
+    class BrokenOpen(Reader):
+        def prepare(self) -> None:
+            raise OSError("registry locked")
+
+        def read(self, action: Action, ctx: RunContext) -> SessionState:
+            self.prepare()
+            return super().read(action, ctx)
+
+    engine = Engine(
+        settings=Settings(),
+        source=FixedSource(Loaded(POLICY, handles, Outcome.DENY)),
+        requests=Builder(),
+        session=BrokenOpen(),
+        clock=FakeClock(),
+    )
+    d = decide(engine, make_action("fs", "read"))
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "session_store_unavailable")
 
 
 # ---- contributors (§4.3, Q19) ---------------------------------------------------------------------
@@ -586,7 +649,8 @@ def test_a_rule_too_deep_for_cedar_to_load_is_policy_unavailable(tmp_path: Path)
 
 
 def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:
-    assert_preset(default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx()))
+    decision = default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx())
+    assert_preset(decision, Outcome.ALLOW)
 
 
 def test_no_policy_decider_is_gone() -> None:
