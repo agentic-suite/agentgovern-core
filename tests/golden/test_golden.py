@@ -16,6 +16,8 @@ import pytest
 
 from agentgovern.builders import action_from_tool_call
 from agentgovern.decide.engine import Settings
+from agentgovern.decide.policy.load import Snapshot, load
+from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.intake.claude_code.adapter import ClaudeCodeAdapter
@@ -100,8 +102,8 @@ def test_the_design_example_reads(tmp_path: Path) -> None:
                 "agent": {"agent_class": "support", "status": "classified", "subagent": False},
                 "expect": {
                     "outcome": "ask",
-                    "reason_code": "human_gate_required",
-                    "matched_rule": "gate.money",
+                    "reason_code": "irreversible_action",
+                    "matched_rule": "gate.irreversible",
                 },
             },
             {
@@ -120,6 +122,17 @@ def test_the_design_example_reads(tmp_path: Path) -> None:
         "refund in prod asks",
         "force push in prod is denied",
     ]
+
+
+def test_the_module_example_decides_as_it_says_with_the_shipped_preset(tmp_path: Path) -> None:
+    """The golden file in ``agentgovern.testing.golden``'s docstring passes against the balanced preset."""
+    text = golden.__doc__ or ""
+    start = text.index('{"format"')
+    example = json.loads(text[start : text.index("\n\n", start)])
+    preset = load(PolicyRoot(tmp_path / "no-policy", "store"), Settings())
+    assert isinstance(preset, Snapshot)
+    assert preset.source == "preset"
+    assert len(check_golden(_write(tmp_path / "example.json", example), policy=preset)) == 1
 
 
 _BAD: dict[str, tuple[Any, str]] = {
