@@ -120,7 +120,7 @@ class _Strict(BaseModel):
 
 
 class GoldenDeclaration(_Strict):
-    """A builder declaration, as ``@agentgovern.tool(...)`` makes it (design/intake.md §14)."""
+    """A builder declaration, as @agentgovern.tool(...) makes it (design/intake.md §14)."""
 
     action_class: Literal["read", "write", "external_send", "irreversible", "money"]
     human_gate: Literal["required", "default"] = "default"
@@ -130,7 +130,11 @@ class GoldenDeclaration(_Strict):
 
 
 class GoldenCall(_Strict):
-    """One tool call, as the harness or the builder's code makes it."""
+    """One tool call, as the harness or the builder's code makes it.
+
+    A claude_code call is a harness tool: it takes no declaration, annotations or data_class.
+    data_class needs a declaration. command and args.command are never both given.
+    """
 
     harness: Literal["claude_code", "langgraph", "raw"] = Field(
         default="raw",
@@ -182,7 +186,7 @@ class GoldenExpect(_Strict):
 
 
 class GoldenCase(_Strict):
-    """One golden case. ``expect`` is written by ``record_golden`` and required to check."""
+    """One golden case. expect is written by record_golden, and every case needs it to be checked."""
 
     name: Text
     call: GoldenCall
