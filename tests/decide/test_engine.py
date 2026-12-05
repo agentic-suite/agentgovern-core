@@ -374,6 +374,57 @@ def test_loading_the_policy_is_not_counted_against_the_budget(handles: cedar.Han
     assert not d.matched_rule.startswith("engine.")
 
 
+def test_opening_the_session_store_is_not_counted_against_the_budget(handles: cedar.Handles) -> None:
+    """The first read creates the store's registry; that is opening the store, not evaluation (Q17)."""
+    clock = FakeClock()
+
+    class SlowOpen(Reader):
+        opened = False
+
+        def prepare(self) -> None:  # like RegistrySessions: once, on the first use
+            if not self.opened:
+                clock.advance(timedelta(milliseconds=200))  # creating the registry on a slow disk
+                self.opened = True
+
+        def read(self, action: Action, ctx: RunContext) -> SessionState:
+            self.prepare()
+            return super().read(action, ctx)
+
+    engine = Engine(
+        settings=Settings(),
+        source=FixedSource(Loaded(POLICY, handles, Outcome.DENY)),
+        requests=Builder(),
+        session=SlowOpen(),
+        clock=clock,
+    )
+    d = decide(engine, make_action("fs", "read"))
+    assert d.reason_code != "evaluation_timeout"
+    assert d.matched_rule is not None
+    assert not d.matched_rule.startswith("engine.")
+
+
+def test_a_session_store_that_cannot_be_opened_still_fails_closed(handles: cedar.Handles) -> None:
+    """Opening the store is outside the budget, but a failure there still fails closed (§6.4, DE-7)."""
+
+    class BrokenOpen(Reader):
+        def prepare(self) -> None:
+            raise OSError("registry locked")
+
+        def read(self, action: Action, ctx: RunContext) -> SessionState:
+            self.prepare()
+            return super().read(action, ctx)
+
+    engine = Engine(
+        settings=Settings(),
+        source=FixedSource(Loaded(POLICY, handles, Outcome.DENY)),
+        requests=Builder(),
+        session=BrokenOpen(),
+        clock=FakeClock(),
+    )
+    d = decide(engine, make_action("fs", "read"))
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "session_store_unavailable")
+
+
 # ---- contributors (§4.3, Q19) ---------------------------------------------------------------------
 
 

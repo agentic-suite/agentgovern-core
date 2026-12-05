@@ -53,7 +53,9 @@ class RegistrySessions:
         self._ready = False
         self._lock = threading.Lock()
 
-    def _prepare(self) -> None:
+    def prepare(self) -> None:
+        """Open the store: create an empty registry when the store has none. Once; the engine times it
+        as loading, not evaluation (Q17), so a first decision on a slow disk is not a timeout."""
         with self._lock:
             if self._ready:
                 return
@@ -63,7 +65,7 @@ class RegistrySessions:
 
     def read(self, action: Action, ctx: RunContext) -> SessionState:
         try:
-            self._prepare()
+            self.prepare()
             entry = lookup(self._store, ctx.agent_id)
         except Exception as exc:  # any read failure fails closed (design §6.4)
             raise SessionStoreUnavailable(type(exc).__name__) from exc

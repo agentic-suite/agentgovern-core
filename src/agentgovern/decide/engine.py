@@ -257,6 +257,9 @@ class Engine:
         known, candidates = self._pairs(action, settings)
         reader = self._loading(seen, self._get_session)
         try:
+            prepare = getattr(reader, "prepare", None)  # opening the store is not evaluation (Q17)
+            if callable(prepare):
+                self._loading(seen, prepare)
             state = reader.read(action, ctx)
         except Exception:  # any read error (DE-7)
             candidates.append(failure.candidate("session_store_unavailable", on_error=on_error))
