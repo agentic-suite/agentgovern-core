@@ -165,6 +165,16 @@ def test_ask_on_an_unusable_store_resolves_deny_with_audit_sink_error(tmp_path: 
     assert (resolved.outcome, resolved.reason_code) == ("deny", "audit_sink_error")
 
 
+def test_ask_refuses_a_value_that_is_not_an_action_like_evaluate(store: Path) -> None:
+    not_an_action: Any = {"tool": "x"}
+    request = agentgovern.ask(not_an_action, expires_in=60)
+    resolved = request.wait_sync()
+    assert (resolved.outcome, resolved.reason_code) == ("deny", "intake_adapter_failed")
+    assert resolved.reason_code == agentgovern.evaluate(not_an_action).reason_code  # docs/guides/library.md
+    assert (request.request_id, request.action_id, request.expires_in) == ("unrecorded", "", 60)
+    assert records(store) == []  # nothing was decided, so nothing was recorded
+
+
 def test_ask_rejects_a_bad_expiry(store: Path) -> None:
     with pytest.raises(ValueError, match="expires_in"):
         agentgovern.ask(make_action(), expires_in=0)
