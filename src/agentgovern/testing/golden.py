@@ -272,6 +272,8 @@ def read_golden(path: PathLike) -> GoldenFile:
         json.loads(text)
     except ValueError as exc:
         raise _file_error(file, f"is not JSON ({exc})") from None
+    except RecursionError:
+        raise _file_error(file, "is not JSON (it is nested too deeply)") from None
     try:
         return GoldenFile.model_validate_json(text)
     except ValidationError as exc:

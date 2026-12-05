@@ -105,6 +105,18 @@ def test_a_malformed_golden_file_exits_2_naming_it(project: Path, capsys: pytest
     assert "sample.json is not a valid agentgovern.golden.v1 file: cases" in captured.err
 
 
+def test_a_golden_file_nested_too_deeply_exits_2_naming_it(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A RecursionError from the JSON parser is the file's problem (exit 2), not a crash (exit 1)."""
+    _policy(project)
+    (project / "golden" / "sample.json").write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    code = main(["check", "--policy", ROOT])
+    captured = capsys.readouterr()
+    assert code == ExitCode.USAGE
+    assert "sample.json is not JSON (it is nested too deeply)" in captured.err
+
+
 @pytest.mark.parametrize("where", ["empty", "one folder down"])
 def test_a_golden_folder_that_replays_nothing_is_a_finding(
     project: Path, capsys: pytest.CaptureFixture[str], where: str

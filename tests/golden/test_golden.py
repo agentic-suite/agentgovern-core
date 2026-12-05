@@ -124,6 +124,7 @@ def test_the_design_example_reads(tmp_path: Path) -> None:
 
 _BAD: dict[str, tuple[Any, str]] = {
     "not json": ("{not json", "is not JSON"),
+    "nested too deeply for json": ("[" * 200_000 + "]" * 200_000, "is not JSON (it is nested too deeply)"),
     "another format": ({"format": "agentgovern.golden.v2", "cases": []}, "format"),
     "no cases": ({"format": "agentgovern.golden.v1", "cases": []}, "cases"),
     "a misspelt key": (_one({"tool": "Read"}, expected={}), "cases.0.expected"),
