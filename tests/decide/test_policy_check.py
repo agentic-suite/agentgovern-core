@@ -203,6 +203,61 @@ def test_a_folder_of_policy_files_is_a_finding(tmp_path: Path) -> None:
     ]
 
 
+# ---- a rule naming a declared tool as Tool (M3-CR-T49-1) ------------------------------------------
+
+_DECLARED = '[tools.lookup_order]\naction_class = "read"\nsource = "builder"\n'
+
+
+def _tool_rule(root: PolicyRoot, rule: str) -> None:
+    (root.path / "tools.toml").write_text(_DECLARED, encoding="utf-8")
+    (root.path / "owner.cedar").write_text(
+        f'// mine\n@id("deny.lookup_order") @reason_code("policy_match")\n{rule}\n', encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        'forbid (principal, action, resource == Agentgovern::Tool::"lookup_order");',
+        'forbid (principal, action, resource in Agentgovern::Tool::"lookup_order");',
+        'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup\\u{5f}order" };',
+        'forbid (principal, action, resource) when { resource in [Agentgovern::Tool::"LOOKUP_ORDER"] };',
+    ],
+)
+def test_a_rule_naming_a_declared_tool_only_as_tool_is_a_finding(tmp_path: Path, rule: str) -> None:
+    """A call that carries the tool's declaration is its DeclaredTool, so such a rule does not match it."""
+    root = _project(GOOD, tmp_path)
+    _tool_rule(root, rule)
+    report, lines = _check(root, tmp_path)
+    assert report.exit_code is ExitCode.LINT_FINDINGS
+    (item,) = [i for i in report.items if i.level == "finding"]
+    assert (item.code, item.file, item.line, item.column) == ("policy_findings", "owner.cedar", 2, 1)
+    assert item.message.startswith("rule deny.lookup_order names Agentgovern::Tool::")
+    assert '"lookup_order" is declared in tools.toml' in item.message
+    assert 'name Agentgovern::DeclaredTool::"lookup_order" too' in item.message
+    assert lines[0].startswith(
+        ".agentgovern/policy/owner.cedar:2:1: finding policy_findings: rule deny.lookup_order"
+    )
+
+
+def test_a_rule_naming_both_entities_of_a_declared_tool_is_clean(tmp_path: Path) -> None:
+    root = _project(GOOD, tmp_path)
+    _tool_rule(
+        root,
+        'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup_order" '
+        '|| resource == Agentgovern::DeclaredTool::"lookup_order" };',
+    )
+    report, _ = _check(root, tmp_path)
+    assert report.exit_code is ExitCode.OK, report.items
+
+
+def test_a_rule_naming_an_undeclared_tool_as_tool_is_clean(tmp_path: Path) -> None:
+    root = _project(GOOD, tmp_path)
+    _tool_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"summarize");')
+    report, _ = _check(root, tmp_path)
+    assert report.exit_code is ExitCode.OK, report.items
+
+
 # ---- golden replay (Q24) --------------------------------------------------------------------------
 
 

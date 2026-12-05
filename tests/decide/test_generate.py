@@ -9,6 +9,8 @@ an existing rule, and names every tool still ``unknown``.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 import textwrap
@@ -17,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from agentgovern import builders
+from agentgovern import builders, layout
 from agentgovern.cli import main
 from agentgovern.config import parse_toml
 from agentgovern.decide import generate, posture
@@ -138,6 +140,27 @@ def _module(tmp_path: Path, name: str, source: str) -> str:
             "gen_twice:TOOLS",
             "def a(): ...\ndef b(): ...\nb.__name__ = 'a'\nTOOLS = [a, b]\n",
             "Two tools in gen_twice:TOOLS are named 'a'",
+        ),
+        (
+            "gen_lazy:TOOLS",
+            "def __getattr__(name):\n    raise RuntimeError('lazy')\n",
+            "Reading gen_lazy:TOOLS failed (RuntimeError: lazy)",
+        ),
+        (
+            "gen_surrogate:TOOLS",
+            "def a(): ...\na.__name__ = '\\ud800'\nTOOLS = [a]\n",
+            "Tool 1 in gen_surrogate:TOOLS has a name that is not valid text",
+        ),
+        (
+            "gen_same_id:TOOLS",  # "X" gets tools.x-<8 hex of its digest>, which "x-<those hex>" is plainly
+            "def a(): ...\ndef b(): ...\na.__name__ = 'X'\nb.__name__ = 'x-4b68ab38'\nTOOLS = [a, b]\n",
+            "The tools 'X' and 'x-4b68ab38' in gen_same_id:TOOLS would get the same rule id tools.x-4b68ab38",
+        ),
+        (
+            "gen_bad_tool:TOOLS",
+            "class T:\n    name = 't'\n    def __getattr__(self, key):\n        raise RuntimeError('no')\n"
+            "TOOLS = [T()]\n",
+            "The declaration of tool 't' could not be read (RuntimeError: no)",
         ),
     ],
 )
@@ -414,6 +437,95 @@ def test_a_tool_that_lost_its_declaration_is_held(shop: Path, tmp_path: Path) ->
     assert isinstance(load(root, SETTINGS), Snapshot)  # removing it from the enum would break the load
 
 
+#: An owner rule that names the plain Tool entity of lookup_order, in each form Cedar accepts.
+_TOOL_RULES = {
+    "scope ==": 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_order");',
+    "scope in": 'forbid (principal, action, resource in Agentgovern::Tool::"lookup_order");',
+    "is in": (
+        'forbid (principal, action, resource is Agentgovern::Tool in Agentgovern::Tool::"lookup_order");'
+    ),
+    "when ==": 'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup_order" };',
+    "when in set": (
+        "forbid (principal, action, resource) when "
+        '{ resource in [Agentgovern::Tool::"other", Agentgovern::Tool::"lookup_order"] };'
+    ),
+    "unless !=": (
+        'forbid (principal, action, resource) unless { resource != Agentgovern::Tool::"lookup_order" };'
+    ),
+    "escaped id": 'forbid (principal, action, resource == Agentgovern::Tool::"lookup\\u{5f}order");',
+}
+
+
+def _owner_rule(root: PolicyRoot, rule: str) -> None:
+    (root.path / "owner.cedar").write_text(
+        f'// The owner blocks one tool.\n@id("deny.lookup_order") @reason_code("policy_match")\n{rule}\n',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("form", sorted(_TOOL_RULES))
+def test_a_new_tool_an_owner_rule_names_as_tool_is_held(shop: Path, tmp_path: Path, form: str) -> None:
+    """M3-CR-T49-1: once declared, a call is DeclaredTool, so a rule naming its Tool would stop matching."""
+    root = _root(tmp_path)
+    _owner_rule(root, _TOOL_RULES[form])
+    entries = _tools()
+    assert _decide(root, tmp_path, "lookup_order").outcome is Outcome.DENY
+    plan = _run(root, entries)
+    assert _kinds(plan)["lookup_order"] == "held"
+    (line,) = [x for x in plan.lines if x.tool == "lookup_order"]
+    assert line.pending
+    assert line.exit is ExitCode.LINT_FINDINGS
+    assert plan.exit_code is ExitCode.LINT_FINDINGS
+    assert "rule deny.lookup_order (owner.cedar:2:1)" in line.message
+    assert 'Agentgovern::DeclaredTool::"lookup_order"' in line.message
+    assert "lookup_order" not in parse_toml(_read(root, "tools.toml"))["tools"]  # not declared
+    assert rule_text("lookup_order") not in _read(root, "tools.cedar")
+    assert rule_text("refund") in _read(root, "tools.cedar")  # the other tools still go in
+    d = _decide(root, tmp_path, "lookup_order")
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "deny.lookup_order")  # the owner's deny holds
+    again = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert again.writes == ()
+    assert again.pending  # --check keeps exiting 14 until the owner changes the rule
+
+
+def test_a_rule_naming_another_spelling_of_the_tool_holds_it_too(shop: Path, tmp_path: Path) -> None:
+    """A call's tool name is compared in normalized form (IN-2), so any spelling of it is the tool."""
+    root = _root(tmp_path)
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"LOOKUP_ORDER");')
+    plan = _run(root, _tools())
+    assert _kinds(plan)["lookup_order"] == "held"
+    assert 'names Agentgovern::Tool::"LOOKUP_ORDER"' in next(
+        x.message for x in plan.lines if x.kind == "held"
+    )
+
+
+def test_a_tool_an_owner_rule_names_as_tool_is_not_declared_on_a_rerun(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _run(root, _tools())  # summarize is listed as unknown
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"summarize");')
+    before = {p.name: p.read_bytes() for p in root.path.iterdir()}
+    plan = _run(root, _tools("DECLARED"))
+    assert _kinds(plan) == {"summarize": "held"}
+    assert plan.exit_code is ExitCode.LINT_FINDINGS
+    assert {p.name: p.read_bytes() for p in root.path.iterdir()} == before
+    snap = load(root, SETTINGS)
+    assert isinstance(snap, Snapshot)
+    assert "summarize" not in snap.declared
+
+
+def test_a_rule_that_names_another_tool_holds_nothing(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_orders");')
+    (root.path / "tagged.cedar").write_text(
+        '@id("allow.tagged") @reason_code("policy_match") @type("Agentgovern::Tool") @id2("lookup_order")\n'
+        "permit (principal, action, resource);\n",
+        encoding="utf-8",
+    )
+    plan = _run(root, _tools())
+    assert _kinds(plan)["lookup_order"] == "added"
+    assert not any(line.pending for line in plan.lines)
+
+
 def test_a_tool_gone_from_the_list_is_named_and_kept(shop: Path, tmp_path: Path) -> None:
     root = _root(tmp_path)
     _run(root, _tools())
@@ -475,6 +587,158 @@ def test_the_inventory_is_written_before_the_rules(shop: Path, tmp_path: Path) -
     assert [w.name for w in plan.writes] == ["tools.toml", "tools.cedar"]  # each step loads
 
 
+def _interrupted(root: PolicyRoot, entries: tuple[Entry, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply a plan that dies after tools.toml and before tools.cedar (a crash, a Ctrl-C)."""
+    plan = generate.plan(root, entries, settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    real = layout.write_file_atomic
+
+    def dies_at_the_rules(path: Path, data: bytes) -> None:
+        if path.name == "tools.cedar":
+            raise KeyboardInterrupt
+        real(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(generate, "write_file_atomic", dies_at_the_rules)
+        with pytest.raises(KeyboardInterrupt):
+            generate.apply(plan)
+
+
+def test_a_rerun_after_an_interrupted_run_writes_the_missing_rules(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3-CR-T49-5: the inventory was written, the rules were not; the re-run must converge."""
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    assert not (root.path / "tools.cedar").exists()
+    assert declared_tools((root.path / "tools.toml").read_bytes()) == frozenset(DECLARED)
+    again = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert [w.name for w in again.writes] == ["tools.cedar"]
+    assert {line.tool: line.kind for line in again.lines if line.tool in DECLARED} == dict.fromkeys(
+        DECLARED, "added"
+    )
+    assert all(
+        "an earlier run stopped before writing its rule" in x.message
+        for x in again.lines
+        if x.tool in DECLARED
+    )
+    generate.apply(again)
+    for name in DECLARED:
+        assert rule_text(name) in _read(root, "tools.cedar")
+    assert sorted(p.name for p in root.path.iterdir()) == ["policy.toml", "tools.cedar", "tools.toml"]
+    final = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert not final.pending
+
+
+def test_after_a_complete_run_a_rule_the_owner_removed_is_not_written_again(
+    shop: Path, tmp_path: Path
+) -> None:
+    """Only rules an interrupted run owed come back: one the owner took out stays out."""
+    root = _root(tmp_path)
+    _run(root, _tools())
+    text = _read(root, "tools.cedar").replace(rule_text("lookup_order"), "")
+    (root.path / "tools.cedar").write_text(text, encoding="utf-8")
+    again = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert again.writes == ()
+    assert not again.pending
+
+
+def test_an_owed_rule_of_a_reclassified_tool_is_written(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    plan = _run(root, _tools("RAISED"))
+    (line,) = [x for x in plan.lines if x.tool == "lookup_order"]
+    assert line.kind == "reclassified"
+    assert "an earlier run stopped before writing it, so it is written now" in line.message
+    assert line.detail == ""
+    assert rule_text("lookup_order") in _read(root, "tools.cedar")
+    assert not (root.path / generate.PENDING).exists()
+
+
+def test_an_owed_rule_held_with_its_tool_stays_owed_until_the_hold_clears(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    assert isinstance(load(root, SETTINGS), Snapshot)  # the marker is hidden: the loader skips it
+    plan = _run(root, _tools("LOWERED"))  # refund's change is refused, so its rule waits with it
+    assert plan.owed == ("refund",)
+    assert _kinds(plan)["refund"] == "refused"
+    assert rule_text("refund") not in _read(root, "tools.cedar")
+    assert rule_text("lookup_order") in _read(root, "tools.cedar")
+    assert json.loads((root.path / generate.PENDING).read_text(encoding="utf-8")) == {"rules": ["refund"]}
+    again = _run(root, _tools())
+    assert _kinds(again) == {"refund": "added", "summarize": "unknown"}
+    assert rule_text("refund") in _read(root, "tools.cedar")
+    assert not (root.path / generate.PENDING).exists()
+
+
+def test_an_owed_rule_of_a_tool_gone_from_the_list_is_still_written(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    plan = _run(root, _tools("REMOVED"))
+    assert [(x.kind, x.message.split(";")[-1].strip()) for x in plan.lines if x.tool == "refund"] == [
+        ("removed", "its entry and its rule stay as they are"),
+        ("added", "rule tools.refund"),
+    ]
+    assert rule_text("refund") in _read(root, "tools.cedar")  # tools.toml still declares it
+
+
+def test_an_owed_rule_of_a_tool_no_longer_declared_is_dropped(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    text = _read(root, "tools.toml").replace(
+        '[tools.refund]\naction_class = "money"', '[tools.refund]\naction_class = "unknown"'
+    )
+    (root.path / "tools.toml").write_text(text, encoding="utf-8")  # the owner undeclared it by hand
+    plan = _run(root, _tools("REMOVED"))  # and refund is gone from the list
+    assert "refund" not in plan.rules
+    assert "lookup_order" in plan.rules
+    assert rule_text("refund") not in _read(root, "tools.cedar")
+    assert not (root.path / generate.PENDING).exists()
+    assert isinstance(load(root, SETTINGS), Snapshot)
+
+
+def test_an_owed_rule_the_owner_wrote_meanwhile_is_not_written_twice(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    _interrupted(root, _tools(), monkeypatch)
+    (root.path / "mine.cedar").write_text(
+        '@id("tools.refund") @reason_code("policy_match")\nforbid (principal, action, resource == '
+        'Agentgovern::DeclaredTool::"refund");\n',
+        encoding="utf-8",
+    )
+    _run(root, _tools())
+    assert rule_text("refund") not in _read(root, "tools.cedar")
+    assert rule_text("lookup_order") in _read(root, "tools.cedar")
+    assert isinstance(load(root, SETTINGS), Snapshot)
+
+
+@pytest.mark.parametrize("data", [b"not json", b'{"rules": "refund"}', b'{"rules": [1]}', b"[]", b"\xff"])
+def test_a_pending_marker_that_cannot_be_read_is_refused(shop: Path, tmp_path: Path, data: bytes) -> None:
+    root = _root(tmp_path)
+    (root.path / generate.PENDING).write_bytes(data)
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_invalid"
+    assert generate.PENDING in caught.value.message
+
+
+def test_a_pending_marker_that_is_a_link_is_refused(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (tmp_path / "elsewhere").write_text('{"rules": []}', encoding="utf-8")
+    (root.path / generate.PENDING).symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_unavailable"
+
+
 def test_a_refused_declaration_in_the_code_is_named(shop: Path, tmp_path: Path) -> None:
     generate.resolve_tools(f"{SHOP}:TOOLS", shop)
     module = sys.modules[SHOP]
@@ -485,6 +749,168 @@ def test_a_refused_declaration_in_the_code_is_named(shop: Path, tmp_path: Path) 
     plan = _run(_root(tmp_path), (entry,))
     notes = [x for x in plan.lines if x.kind == "note"]
     assert [(x.tool, x.code) for x in notes] == [("refund", "declaration_unsigned")]
+
+
+def test_a_label_names_a_required_human_gate() -> None:
+    entry = Entry(name="pay", action_class="money", data_class="customer", human_gate="required")
+    assert entry.label() == "money, customer data, human gate required"
+    assert Entry(name="t", action_class="read").label() == "read"
+
+
+def test_a_declared_action_counts_only_when_the_vocabulary_knows_it() -> None:
+    """D-84 compares declarations; an action the vocabulary does not know reads as none."""
+    known = Entry(name="t", action_class="irreversible", action="db.drop")
+    unknown = Entry(name="t", action_class="irreversible", action="db.nope")
+    assert not generate.lowers(known, known)
+    assert generate.lowers(known, Entry(name="t", action_class="read", action="db.drop"))
+    assert generate.lowers(unknown, known) is generate.lowers(
+        Entry(name="t", action_class="irreversible"), known
+    )
+
+
+def test_a_reclassified_tool_whose_rule_was_removed_shows_the_rule_it_would_get(
+    shop: Path, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    _run(root, _tools())
+    edited = _read(root, "tools.cedar").replace(rule_text("lookup_order"), "")
+    (root.path / "tools.cedar").write_text(edited, encoding="utf-8")
+    plan = _run(root, _tools("RAISED"))
+    (line,) = [x for x in plan.lines if x.tool == "lookup_order"]
+    assert line.message.endswith(
+        "there is no rule tools.lookup_order; the rule it would get is shown, not written"
+    )
+    assert rule_text("lookup_order").splitlines()[1] in line.detail
+    assert _read(root, "tools.cedar") == edited  # removed by the owner, so not written again
+
+
+def test_an_inventory_with_other_tables_keeps_them_when_an_entry_is_updated(
+    shop: Path, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    _run(root, _tools())
+    text = _read(root, "tools.toml")
+    owner = 'notes = [\n  [1, 2],\n]\n\n[meta]\nowner = "shop team"\n\n'
+    head, sep, tables = text.partition("\n[tools.")
+    (root.path / "tools.toml").write_text(head + "\n" + owner + sep.lstrip("\n") + tables, encoding="utf-8")
+    plan = _run(root, _tools("RAISED"))
+    assert _kinds(plan)["lookup_order"] == "reclassified"
+    parsed = parse_toml(_read(root, "tools.toml"))
+    assert (parsed["notes"], parsed["meta"]) == ([[1, 2]], {"owner": "shop team"})
+    assert parsed["tools"]["lookup_order"]["action_class"] == "write"
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        # the entry has no table of its own; the entry has a sub-table
+        'tools = { lookup_order = { action_class = "unknown" } }\n',
+        '[tools.lookup_order]\naction_class = "unknown"\n\n[tools.lookup_order.extra]\nx = 1\n',
+    ],
+)
+def test_an_entry_policy_init_cannot_replace_in_place_is_refused(
+    shop: Path, tmp_path: Path, inventory: str
+) -> None:
+    root = _root(tmp_path)
+    (root.path / "tools.toml").write_text(inventory, encoding="utf-8")
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_invalid"
+    assert "[tools.<name>]" in caught.value.message
+    assert (root.path / "tools.toml").read_text(encoding="utf-8") == inventory
+
+
+def test_files_without_a_final_line_break_are_extended_cleanly(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _run(root, _tools("REMOVED"))
+    for name in ("tools.toml", "tools.cedar"):
+        (root.path / name).write_text(_read(root, name).rstrip("\n"), encoding="utf-8")
+    plan = _run(root, _tools())
+    assert _kinds(plan)["refund"] == "added"
+    assert parse_toml(_read(root, "tools.toml"))["tools"]["refund"]["action_class"] == "money"
+    assert "\n\n" + rule_text("refund") in _read(root, "tools.cedar")
+    assert isinstance(load(root, SETTINGS), Snapshot)
+
+
+def test_a_change_that_would_not_load_names_an_error_with_no_place(shop: Path, tmp_path: Path) -> None:
+    """Two declared names that normalize alike are one tool (IN-2): the load refuses tools.toml whole."""
+    root = _root(tmp_path)
+    (root.path / "tools.toml").write_text('[tools.Refund]\naction_class = "money"\n', encoding="utf-8")
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_invalid"
+    assert (
+        "would not load after this change: tools.toml: tools.toml: declared tool names"
+        in caught.value.message
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [("broken.cedar", b"\xff\xfe not text\n"), ("noid.cedar", b"permit (principal, action, resource);\n")],
+)
+def test_a_rule_file_the_planner_cannot_read_is_left_to_the_load_check(
+    shop: Path, tmp_path: Path, name: str, data: bytes
+) -> None:
+    root = _root(tmp_path)
+    (root.path / name).write_bytes(data)
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_invalid"
+    assert f"{name}:1:1" in caught.value.message
+
+
+def test_a_manifest_that_does_not_parse_gets_no_posture_note(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path, manifest='version = "1"\nflavour = "x"\n')
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="strict", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_invalid"
+    assert "policy.toml:2" in caught.value.message
+
+
+def test_a_policy_root_that_is_a_file_is_refused(shop: Path, tmp_path: Path) -> None:
+    (tmp_path / "policy").write_text("not a folder\n", encoding="utf-8")
+    with pytest.raises(AgentgovernError) as caught:
+        _plan_new(PolicyRoot(tmp_path / "policy", "env"))
+    assert caught.value.reason == "init_conflict"
+    assert "exists and is not a directory" in caught.value.message
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+@pytest.mark.parametrize("locked", ["root", "marker"])
+def test_a_policy_root_or_marker_that_cannot_be_read_is_policy_unavailable(
+    shop: Path, tmp_path: Path, locked: str
+) -> None:
+    root = _root(tmp_path)
+    marker = root.path / generate.PENDING
+    marker.write_text('{"rules": []}\n', encoding="utf-8")
+    target = root.path if locked == "root" else marker
+    target.chmod(0o000)
+    try:
+        with pytest.raises(AgentgovernError) as caught:
+            generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    finally:
+        target.chmod(0o700)
+    assert caught.value.reason == "policy_unavailable"
+    assert "could not be read (PermissionError)" in caught.value.message
+
+
+def test_a_plan_is_not_applied_over_a_root_made_or_a_file_written_since(shop: Path, tmp_path: Path) -> None:
+    new_root = PolicyRoot(tmp_path / "new", "env")
+    made = _plan_new(new_root)
+    new_root.path.mkdir()
+    with pytest.raises(AgentgovernError) as caught:
+        generate.apply(made)
+    assert caught.value.reason == "init_conflict"
+    assert "was created after the plan was made" in caught.value.message
+    root = _root(tmp_path)
+    plan = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    (root.path / "tools.toml").write_text("# mine\n", encoding="utf-8")
+    with pytest.raises(AgentgovernError) as caught:
+        generate.apply(plan)
+    assert caught.value.reason == "init_conflict"
+    assert "tools.toml changed after the plan was made" in caught.value.message
+    assert sorted(p.name for p in root.path.iterdir()) == ["policy.toml", "tools.toml"]
 
 
 # ---- a root with no policy: the posture scaffold (§12, Q28) ---------------------------------------
@@ -546,6 +972,66 @@ def test_a_different_posture_file_without_a_manifest_is_init_conflict(shop: Path
     assert caught.value.reason == "init_conflict"
     assert "posture.cedar" in caught.value.message
     assert sorted(p.name for p in root.path.iterdir()) == ["posture.cedar"]
+
+
+def _link(root: PolicyRoot, name: str, target: Path, data: str) -> None:
+    target.write_text(data, encoding="utf-8")
+    (root.path / name).unlink(missing_ok=True)
+    (root.path / name).symlink_to(target)
+
+
+@pytest.mark.parametrize("name", ["policy.toml", "tools.toml", "owner.cedar", "tools.cedar"])
+def test_a_policy_file_that_is_a_link_is_refused_as_the_loader_refuses_it(
+    shop: Path, tmp_path: Path, name: str
+) -> None:
+    """GEN-extra-1: the loader refuses a policy-named entry that is not a regular file (lstat), so
+    policy init does not read through it: it would check one policy and leave another on disk."""
+    root = _root(tmp_path)
+    data = {
+        "policy.toml": MANIFEST,
+        "tools.toml": generate.inventory_text(()),
+        "owner.cedar": (
+            '@id("allow.reads") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+        ),
+        "tools.cedar": "// rules\n",
+    }[name]
+    _link(root, name, tmp_path / f"elsewhere-{name}", data)
+    before = {p.name: (p.is_symlink(), p.read_bytes()) for p in root.path.iterdir()}
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_unavailable"
+    assert f"{name} in the policy root" in caught.value.message
+    assert "not a regular file" in caught.value.message
+    assert {p.name: (p.is_symlink(), p.read_bytes()) for p in root.path.iterdir()} == before
+    assert not isinstance(load(root, SETTINGS), Snapshot)  # the loader refuses the same root
+
+
+def test_a_folder_with_a_policy_name_is_refused(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root.path / "team.cedar").mkdir()
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_unavailable"
+    assert "team.cedar in the policy root" in caught.value.message
+    assert sorted(p.name for p in root.path.iterdir()) == ["policy.toml", "team.cedar"]
+
+
+def test_links_the_loader_skips_are_skipped_too(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _link(root, "README.md", tmp_path / "readme", "notes\n")
+    _link(root, ".hidden.cedar", tmp_path / "hidden", "not a rule\n")
+    plan = _run(root, _tools())
+    assert [w.name for w in plan.writes] == ["tools.toml", "tools.cedar"]
+    assert isinstance(load(root, SETTINGS), Snapshot)
+
+
+def test_a_policy_root_that_is_a_dangling_link_is_refused(shop: Path, tmp_path: Path) -> None:
+    path = tmp_path / "policy"
+    path.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(AgentgovernError) as caught:
+        _plan_new(PolicyRoot(path, "store"))
+    assert caught.value.reason == "init_conflict"
+    assert not (tmp_path / "nowhere").exists()
 
 
 def test_the_policy_root_is_created_only_inside_an_existing_directory(shop: Path, tmp_path: Path) -> None:
@@ -694,6 +1180,23 @@ def test_a_held_change_is_pending_and_a_lowering_fails_closed(
     assert out.rstrip().endswith("wrote 0 files; 1 held (see above)")
     assert _main(cli, spec=f"{SHOP}:UNDECLARED") == ExitCode.LINT_FINDINGS  # held: a finding
     assert "held drop_customer_table: has no declaration now" in capsys.readouterr().out
+
+
+def test_a_tool_an_owner_rule_names_as_tool_is_held_by_the_command_and_found_by_check(
+    cli: PolicyRoot, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _owner_rule(cli, _TOOL_RULES["scope =="])
+    assert _main(cli) == ExitCode.LINT_FINDINGS
+    out = capsys.readouterr().out
+    assert "held lookup_order: is not declared in tools.toml: rule deny.lookup_order (owner.cedar:2:1)" in out
+    assert out.rstrip().endswith("wrote 2 files; 1 held (see above)")
+    assert _main(cli, "--check") == ExitCode.LINT_FINDINGS
+    assert main(["check", "--policy", str(cli.path)]) == 0  # lookup_order is not declared, so it is clean
+    with (cli.path / "tools.toml").open("a", encoding="utf-8") as f:  # declared by hand
+        f.write('\n[tools.lookup_order]\naction_class = "read"\n')
+    capsys.readouterr()
+    assert main(["check", "--policy", str(cli.path)]) == ExitCode.LINT_FINDINGS
+    assert "owner.cedar:2:1: finding policy_findings: rule deny.lookup_order names" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
