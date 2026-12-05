@@ -6,8 +6,11 @@ never argument text, and ``retryable`` from the §15.2 table.
 
 from __future__ import annotations
 
+import copy
 import json
+import pickle
 import re
+from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
@@ -228,3 +231,20 @@ def test_refused_holds_the_decision_and_the_refusal_and_prints_the_text() -> Non
     assert exc.refusal == rf.refusal_for(denied)
     assert str(exc) == rf.render_text(exc.refusal)
     assert isinstance(exc, Exception)
+
+
+def _through_pickle(exc: rf.Refused) -> rf.Refused:
+    """What a worker process does with the exception it raised: pickle it, and the parent unpickles it."""
+    back: rf.Refused = pickle.loads(pickle.dumps(exc))  # noqa: S301 - bytes this test just made
+    return back
+
+
+@pytest.mark.parametrize("copier", [copy.copy, copy.deepcopy, _through_pickle])
+def test_refused_survives_a_copy_and_a_process_boundary(copier: Callable[[rf.Refused], rf.Refused]) -> None:
+    """M3-CR-REF-8: a loop that runs ``enforce`` in a worker process gets the Refused back, not an error."""
+    denied = decision(Outcome.DENY, "engine_unavailable")
+    again = copier(rf.Refused(denied))
+    assert type(again) is rf.Refused
+    assert again.decision == denied
+    assert again.refusal == rf.refusal_for(denied)
+    assert str(again) == rf.render_text(again.refusal)
