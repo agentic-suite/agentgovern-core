@@ -87,7 +87,7 @@ TARGETS = (
     f"{STORE}/registry/registry.db",  # store
     "/etc/hosts",  # outside
     "~/notes.txt",  # unknown
-    "secret:api-key[redacted]",  # unknown: a redaction placeholder
+    "secret:api-key[redacted]",  # store: a placeholder of a class that may hide any path
     "api.example.com",  # none
     "metrics.internal",  # none, matched by deny.internal_hosts
     "make",  # none

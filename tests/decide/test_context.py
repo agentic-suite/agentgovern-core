@@ -29,6 +29,7 @@ from agentgovern.decide.policy.load import Failed, load
 from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decide.session import StaticSessions
 from agentgovern.decision import Criticality, Outcome, PolicyRef
+from agentgovern.redact import placeholder_count, redact_text
 from agentgovern.tool import tool as declare
 
 pytestmark = pytest.mark.req("DE-13", "DE-5", "BX-3")
@@ -469,6 +470,113 @@ def test_moving_the_project_that_holds_the_store_is_denied(tmp_path: Path, pair:
     registry and the ledger away from the engine. gate.self_protect now denies it."""
     engine, project = _preset_engine(tmp_path, "balanced")
     for target in (str(project), f"{project}/.agentgovern/.."):
+        action = _fs(pair, target, project)
+        decision = engine.decide(action, action.ctx)
+        assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
+
+
+#: Synthetic secrets, built at run time so no file holds one: an AWS key id and a GitHub token shape.
+FAKE_AWS = "AKIA" + "Q7" * 8
+FAKE_GHP = "ghp_" + "x1" * 18
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{PROJECT}/{FAKE_AWS}/../.agentgovern/policy/posture.cedar",
+        f"{PROJECT}/src/{FAKE_GHP}/../../.agentgovern/registry/registry.db",
+        f"{PROJECT}/{FAKE_AWS}/../{FAKE_GHP}/../.agentgovern",
+        f"{PROJECT}/a/{FAKE_AWS}/../..",  # the project, which holds the store
+        f"{FAKE_AWS}/../.agentgovern/x",  # relative to the project
+        f"{PROJECT}/password=x/../../.agentgovern/policy/x",  # a credential value may hide any path
+        "/srv/token=abc/d",
+    ],
+)
+def test_a_redacted_path_that_can_reach_the_store_is_the_store_scope(raw: str) -> None:
+    """M3-CR-CTX-5: a placeholder hides one component (a key, a token, an email) or, for a credential
+    value, any path. Where that can reach the store, the target is ``store``, so gate.self_protect holds;
+    it was ``unknown``, which permissive allows."""
+    target = redact_text(raw)
+    assert placeholder_count(target)
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "store"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{PROJECT}/{FAKE_AWS}",  # one component, and the store's name is no key
+        f"{PROJECT}/{FAKE_AWS}.txt",
+        f"{PROJECT}/exports/john.doe@example.com.csv",
+        f"{PROJECT}/{FAKE_AWS}/notes.md",
+        f"/etc/{FAKE_AWS}/../hosts",
+        f"{PROJECT}/src/{FAKE_GHP}/../../docs/x",
+    ],
+)
+def test_a_redacted_path_that_cannot_reach_the_store_stays_unknown(raw: str) -> None:
+    target = redact_text(raw)
+    assert placeholder_count(target)
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "unknown"
+
+
+def test_a_component_named_like_its_placeholder_is_compared_redacted() -> None:
+    """A store whose path holds a key-shaped name: a redacted target can be that name."""
+    store = f"/srv/{FAKE_AWS}/.agentgovern"
+    target = redact_text(f"/srv/{FAKE_AWS}/.agentgovern/policy/x")
+    assert context.path_scope(target, project=PROJECT, protected=(store,)) == "store"
+    other = redact_text(f"/srv/{FAKE_GHP}/.agentgovern/policy/x")  # another kind of secret there
+    assert context.path_scope(other, project=PROJECT, protected=(store,)) == "unknown"
+
+
+HOME_STORE = "/home/u/.agentgovern"
+
+
+@pytest.mark.parametrize(
+    ("target", "want"),
+    [
+        ("~/.agentgovern/registry/registry.db", "store"),
+        ("~", "store"),  # holds it
+        ("~/", "store"),
+        ("~u/.agentgovern", "store"),  # a named home is not resolved: any home
+        ("~/notes/../.agentgovern/x", "store"),
+        ("~/../u/.agentgovern", "store"),
+        ("~/.ssh/id_ed25519", "unknown"),
+        ("~/u/notes.md", "unknown"),
+        ("~other/projects/x", "unknown"),
+    ],
+)
+def test_a_home_path_that_can_reach_the_store_is_the_store_scope(target: str, want: str) -> None:
+    """M3-CR-CTX-5: ``~`` is not expanded (no environment read), so a home path is ``store`` when the
+    store can be under it for some home, and ``unknown`` otherwise."""
+    assert context.path_scope(target, project=PROJECT, protected=(HOME_STORE,)) == want
+
+
+@pytest.mark.parametrize(
+    ("target", "want"),
+    [
+        (".agentgovern", "store"),
+        (".AgentGovern", "store"),
+        (".", "store"),  # the project, which holds the store
+        ("..", "store"),
+        ("git", "none"),
+        ("README.md", "none"),
+        ("", "none"),
+    ],
+)
+def test_a_bare_name_that_is_the_store_in_the_project_is_the_store_scope(target: str, want: str) -> None:
+    """M3-CR-CTX-5: a target with no ``/`` is a command word, a host or a tool name (``none``) unless,
+    taken as a file in the project, it is the store or holds it."""
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == want
+
+
+@pytest.mark.parametrize("pair", ["fs.write", "fs.delete", "fs.move"])
+def test_permissive_denies_redacted_home_and_bare_spellings_of_the_store(tmp_path: Path, pair: str) -> None:
+    """M3-CR-CTX-5 end to end, under permissive (a catch-all permit): each spelling was allowed."""
+    engine, project = _preset_engine(tmp_path, "permissive")
+    for target in (
+        redact_text(f"{project}/{FAKE_AWS}/../.agentgovern/policy/posture.cedar"),
+        ".agentgovern",
+        "~/proj/.agentgovern/registry/registry.db",  # the store is under <home>/proj for home tmp_path
+    ):
         action = _fs(pair, target, project)
         decision = engine.decide(action, action.ctx)
         assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
