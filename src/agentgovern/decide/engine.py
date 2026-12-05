@@ -25,10 +25,11 @@ from __future__ import annotations
 import os
 import re
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from types import ModuleType
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from agentgovern.action import load_vocabulary
 from agentgovern.clock import Clock, SystemClock
@@ -46,6 +47,15 @@ if TYPE_CHECKING:
 
 #: A pair as the vocabulary spells it; anything else is never echoed into an explanation.
 _PAIR = re.compile(r"\A[a-z_]+\.[a-z_]+\Z")
+
+_T = TypeVar("_T")
+
+
+def _cedar() -> ModuleType:
+    """The Cedar module, imported on first use so ``import agentgovern`` stays light (D-78)."""
+    from agentgovern.decide import cedar  # noqa: PLC0415 - lazy: the binding loads on first use
+
+    return cedar
 
 
 class Decider(Protocol):
@@ -150,6 +160,7 @@ class _Seen:
 
     on_error: failure.OnError = "deny"
     policy: PolicyRef | None = None
+    loading_ns: int = 0  # time spent loading settings and policy and opening collaborators (Q17)
 
 
 def _resolve(store: Path | None, env: Mapping[str, str]) -> Path:
@@ -209,7 +220,10 @@ class Engine:
             return failure.decision(code, on_error=seen.on_error, policy=seen.policy)
 
         return failure.total(
-            lambda: self._evaluate(action, ctx, seen), clock=self._clock, on_failure=on_failure
+            lambda: self._evaluate(action, ctx, seen),
+            clock=self._clock,
+            on_failure=on_failure,
+            excluded_ns=lambda: seen.loading_ns,
         )
 
     def evaluate(self, action: Action, ctx: RunContext) -> Decision:
@@ -223,17 +237,25 @@ class Engine:
 
     # ---- the pipeline --------------------------------------------------------------------------
 
+    def _loading(self, seen: _Seen, load: Callable[[], _T]) -> _T:
+        """``load()``, its time kept out of the evaluation budget (Q17): loading is not evaluation."""
+        start = self._clock.monotonic_ns()
+        try:
+            return load()
+        finally:
+            seen.loading_ns += self._clock.monotonic_ns() - start
+
     def _evaluate(self, action: Action, ctx: RunContext, seen: _Seen) -> Decision:
-        settings = self._get_settings()
+        settings = self._loading(seen, self._get_settings)
         on_error = seen.on_error = settings.on_error
         seen.policy = failure.unavailable_policy(settings.posture)
-        snapshot = self._get_source(settings).current()
+        snapshot = self._loading(seen, lambda: self._get_source(settings).current())
         seen.policy = snapshot.policy
         if isinstance(snapshot, Unavailable):
             return failure.decision(snapshot.code, on_error=on_error, policy=snapshot.policy)
 
         known, candidates = self._pairs(action, settings)
-        reader = self._get_session()
+        reader = self._loading(seen, self._get_session)
         try:
             state = reader.read(action, ctx)
         except Exception:  # any read error (DE-7)
@@ -244,9 +266,8 @@ class Engine:
             if contributor.first:
                 candidates.extend(_contribute(contributor, action, ctx, state, on_error))
         if not any(c.outcome is Outcome.STOP for c in candidates):  # a stop ends evaluation (DE-6)
-            from agentgovern.decide import cedar  # noqa: PLC0415 - lazy: the binding loads on first use
-
-            builder = self._get_requests(settings)
+            cedar = self._loading(seen, _cedar)
+            builder = self._loading(seen, lambda: self._get_requests(settings))
             for pair in known:
                 request = builder.request(action, ctx, pair, state, snapshot)
                 if request.pair != pair:

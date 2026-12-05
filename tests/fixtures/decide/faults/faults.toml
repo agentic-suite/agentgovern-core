@@ -754,12 +754,6 @@ inject = "reader_raises"
 # ---- past the budget: evaluation_timeout (Q17) -----------------------------------------------------
 
 [[fault]]
-name = "the fake clock jumps past the budget during the policy load"
-class = "timeout"
-code = "evaluation_timeout"
-inject = "slow_source"
-
-[[fault]]
 name = "the fake clock jumps past the budget during the session read"
 class = "timeout"
 code = "evaluation_timeout"

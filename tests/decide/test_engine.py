@@ -334,6 +334,28 @@ def test_past_the_budget_is_evaluation_timeout(handles: cedar.Handles) -> None:
     assert (d.outcome, d.reason_code) == (Outcome.DENY, "evaluation_timeout")
 
 
+def test_loading_the_policy_is_not_counted_against_the_budget(handles: cedar.Handles) -> None:
+    """A cold first decision reads and parses the policy; that load is not evaluation (Q17, §18.1)."""
+    clock = FakeClock()
+
+    class SlowLoad(FixedSource):
+        def current(self) -> Snapshot | Unavailable:
+            clock.advance(timedelta(milliseconds=200))  # a first load on a slow machine
+            return super().current()
+
+    engine = Engine(
+        settings=Settings(),
+        source=SlowLoad(Loaded(POLICY, handles, Outcome.DENY)),
+        requests=Builder(),
+        session=Reader(),
+        clock=clock,
+    )
+    d = decide(engine, make_action("fs", "read"))
+    assert d.reason_code != "evaluation_timeout"
+    assert d.matched_rule is not None
+    assert not d.matched_rule.startswith("engine.")
+
+
 # ---- contributors (§4.3, Q19) ---------------------------------------------------------------------
 
 

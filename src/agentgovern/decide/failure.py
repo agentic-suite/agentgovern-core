@@ -106,17 +106,20 @@ def total(
     clock: Clock,
     on_failure: Callable[[str], Decision],
     budget_ns: int = BUDGET_NS,
+    excluded_ns: Callable[[], int] | None = None,
 ) -> Decision:
     """Run ``run`` so that it never raises and never allows on error.
 
     An exception gives ``on_failure("engine_unavailable")``. Past the budget, the result is replaced by
     ``on_failure("evaluation_timeout")``, unless the result is stronger (a slow ``deny`` is never
-    loosened to the ``ask`` that ``on_error = "ask"`` gives the timeout).
+    loosened to the ``ask`` that ``on_error = "ask"`` gives the timeout). ``excluded_ns`` gives the
+    time ``run`` spent loading settings and policy and opening its collaborators: that is not
+    evaluation, so it does not count against the budget (a cold first decision is not a timeout).
     """
     try:
         start = clock.monotonic_ns()
         result = run()
-        elapsed = clock.monotonic_ns() - start
+        elapsed = clock.monotonic_ns() - start - (excluded_ns() if excluded_ns is not None else 0)
     except Exception:  # any failure inside the engine is a deny (R-1)
         return _failed(on_failure, "engine_unavailable")
     if elapsed > budget_ns:

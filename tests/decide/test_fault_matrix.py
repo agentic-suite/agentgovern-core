@@ -544,8 +544,6 @@ def _inject(rig: Rig, row: Mapping[str, Any]) -> None:  # noqa: PLR0912, PLR0915
         rig.store_path.write_text("a file where the store should be\n", encoding="utf-8")
     elif kind == "reader_raises":
         rig.session = RaisingReader()
-    elif kind == "slow_source":
-        rig.source = Slow(rig.loader(), rig.clock)
     elif kind == "slow_session":
         rig.session = Slow(session.RegistrySessions(rig.store), rig.clock)
     elif kind == "slow_builder":
@@ -572,7 +570,7 @@ INJECTS = frozenset(
         "file_unreadable", "file_vanishes", "env_missing", "env_file", "env_empty",
         "store_without_manifest", "reload", "reload_same_size", "reload_root_removed", "registry_locked",
         "registry_corrupt", "registry_removed", "registry_wrong_schema", "registry_loose_mode",
-        "store_is_a_file", "reader_raises", "slow_source", "slow_session", "slow_builder", "slow_binding",
+        "store_is_a_file", "reader_raises", "slow_session", "slow_builder", "slow_binding",
     }
 )  # fmt: skip
 
@@ -626,7 +624,7 @@ def test_the_rows_cover_the_design_table() -> None:
     for kind in (
         "builder_raises", "binding_missing_at_load", "binding_import_raises", "schema_broken",
         "files", "root_unreadable", "file_vanishes", "env_missing", "action", "registry_locked",
-        "registry_corrupt", "registry_removed", "registry_wrong_schema", "slow_source", "reload",
+        "registry_corrupt", "registry_removed", "registry_wrong_schema", "reload",
     ):  # fmt: skip
         assert injects[kind], kind
     assert len({row["name"] for row in ROWS}) == len(ROWS)
