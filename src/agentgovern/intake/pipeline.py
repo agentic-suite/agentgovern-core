@@ -10,11 +10,22 @@ one thread, the ledger writer's. The path for each frame, in order:
 4. redaction (the one redactor), then limits (§5), then sampling (§22);
 5. decide, through the one ``Decider`` seam, with every error a deny; an ``ask`` is answered as a deny
    until approvals exist (Q2), keeping the failure code when ``on_error = ask`` made it (decide Q18);
-6. record through ``dedup.Intake`` (the append is durable before the reply);
+6. write the policy events the decision queued, then record through ``dedup.Intake`` (the append is
+   durable before the reply);
 7. reply.
 
 Every guard-path error is a deny. A frame the adapter cannot classify, or that raises, writes one
 ``hook-error`` record. A ledger failure is a deny with ``audit_sink_error`` and nothing recorded.
+
+**Policy events (design/decide.md §9.5, §10.4, §20).** The pipeline holds the ledger, so it writes what
+the store's policy loader queues: ``policy-loaded``, ``policy-load-failed`` and ``policy-changed``. They
+are system records (``ctx`` null), written oldest first before the decision record that used the policy,
+never sampled out. Events the ledger could not take stay queued for the next record, so none is lost
+or written twice. At start the loader is seeded with the last good version this ledger holds, so a
+policy changed while nothing ran is a ``policy-changed`` on the first decision. A decision made in
+another process (a library frame) first lets the loader catch up with the files, so the ledger explains
+the policy it names. The ``reload`` phase (``agentgovern reload``, SIGHUP) reads the policy again
+whatever its fingerprint says and writes the events at once.
 """
 
 from __future__ import annotations
@@ -25,16 +36,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from agentgovern.action import Action, keyed_args_digest
 from agentgovern.canonical import decimalize, sorted_json
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Capture
 from agentgovern.context import RunContext
-from agentgovern.decide.engine import Decider
+from agentgovern.decide.engine import Decider, PolicySource
 from agentgovern.decide.refusal import refusal_code
-from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
+from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, PolicyRef, RecordPhase
 from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
 from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknown
 from agentgovern.intake.limits import Limits, apply_limits
@@ -45,11 +56,26 @@ from agentgovern.intake.usage import read_usage
 from agentgovern.record.events.authz import Evidence, derive_authorization
 from agentgovern.record.ledger.dedup import Intake, keyed_digest, local_key
 from agentgovern.record.ledger.envelope import GAP_TYPE, ts_text
-from agentgovern.record.ledger.writer import Ledger
+from agentgovern.record.ledger.writer import Ledger, NewRecord
 from agentgovern.redact import DEFAULT, Redactor, placeholder_count
 from agentgovern.registry import derive_agent_id, new_run_context
 
-__all__ = ["FALLBACK_TYPES", "Pipeline", "Reply", "denied_by", "deny_decision", "unapproved"]
+if TYPE_CHECKING:
+    from agentgovern.decide.policy.load import PolicyLoader
+    from agentgovern.record.events.definitions_decide import PolicyVersion
+    from agentgovern.record.events.registry import EventPayload
+
+__all__ = [
+    "FALLBACK_TYPES",
+    "RELOAD_PHASE",
+    "Pipeline",
+    "PolicyOpener",
+    "Reply",
+    "denied_by",
+    "deny_decision",
+    "last_policy_version",
+    "unapproved",
+]
 
 _P = "agentgovern."
 T_DECISION = f"{_P}decision.evaluated.v1"
@@ -58,6 +84,16 @@ T_RESULT = f"{_P}tool.result.v1"
 T_HOOK_ERROR = f"{_P}hook-error.v2"
 T_USAGE = f"{_P}usage.v1"
 T_SUMMARY = f"{_P}sampling-summary.v1"
+T_POLICY_LOADED = f"{_P}policy-loaded.v1"
+T_POLICY_CHANGED = f"{_P}policy-changed.v1"
+
+#: The socket phase that forces a policy reload (``agentgovern reload``, SIGHUP; design/decide.md §9.5).
+RELOAD_PHASE = "reload"
+#: Opens the policy source of the store the pipeline records for; ``None`` when the decider has none.
+PolicyOpener = Callable[[], PolicySource | None]
+#: Records read per step when the last policy version is looked up; the step doubles up to the cap.
+_POLICY_SCAN = 256
+_POLICY_SCAN_MAX = 65_536
 
 #: Event types that may be keyed by content and time when the input has no span id (ledger §10, Q15).
 FALLBACK_TYPES: tuple[str, ...] = tuple(
@@ -211,6 +247,50 @@ def _origin(adapter: HookAdapter, raw: Mapping[str, Any]) -> Origin:
     return Origin(agent_id=derive_agent_id(harness, project, f"/{harness}"), harness=harness, project=project)
 
 
+def last_policy_version(ledger: Ledger) -> PolicyVersion | None:
+    """The last good policy version ``ledger`` records: a ``policy-loaded`` policy or a ``policy-changed``
+    ``to`` (design/decide.md §10.4). Read backward from the tip, a doubling chunk at a time, so a recent
+    load costs little; ``None`` when the ledger has none."""
+    tip = ledger.tip
+    hi = -1 if tip is None else tip.seq
+    step = _POLICY_SCAN
+    while hi >= 0:
+        lo = max(0, hi - step + 1)
+        found: PolicyVersion | None = None
+        for line in ledger.sink.read(lo, hi):
+            if b'"agentgovern.policy-' not in line:  # most records are not policy events: no parse
+                continue
+            version = _policy_version(json.loads(line))
+            if version is not None:
+                found = version
+        if found is not None:
+            return found
+        hi, step = lo - 1, min(step * 2, _POLICY_SCAN_MAX)
+    return None
+
+
+def _policy_version(record: Mapping[str, Any]) -> PolicyVersion | None:
+    from agentgovern.record.events.definitions_decide import PolicyVersion  # noqa: PLC0415
+
+    body = record.get("payload")
+    if not isinstance(body, Mapping):
+        return None
+    kind = record.get("type")
+    held = (
+        body.get("policy")
+        if kind == T_POLICY_LOADED
+        else body.get("to")
+        if kind == T_POLICY_CHANGED
+        else None
+    )
+    if not isinstance(held, Mapping):
+        return None
+    version, digest = held.get("version"), held.get("hash")
+    if isinstance(version, str) and isinstance(digest, str):
+        return PolicyVersion(version=version, hash=digest)
+    return None
+
+
 class Pipeline:
     """Normalize, redact, limit, decide and record one frame at a time. Not thread safe: one worker."""
 
@@ -226,6 +306,7 @@ class Pipeline:
         guard: TimeGuard,
         redactor: Redactor = DEFAULT,
         home: Path | None = None,
+        policy: PolicyOpener | None = None,
     ) -> None:
         self._ledger = ledger
         self._intake = intake
@@ -242,11 +323,17 @@ class Pipeline:
             Sampler(self._key, capture.sample_per_10000) if capture.sample_per_10000 < 10_000 else None
         )
         self._offsets: dict[str, int] = {}
+        self._policy = policy
+        self._loader: PolicyLoader | None = None
+        self._policy_queue: list[EventPayload] = []
+        self._policy_loader()  # seeded before the first decision can load (decide §10.4)
 
     # ------------------------------------------------------------------ entry
 
-    def handle(self, phase: str, payload: object, *, recovered: bool = False) -> Reply:
+    def handle(self, phase: str, payload: object, *, recovered: bool = False) -> Reply:  # noqa: PLR0911 - one early answer per kind of frame
         """Take one frame body payload and answer it. Total: it never raises."""
+        if phase == RELOAD_PHASE:
+            return self.reload_policy()
         if isinstance(payload, Mapping) and "library" in payload:
             return self._library(payload["library"])
         if (
@@ -338,6 +425,7 @@ class Pipeline:
     # ------------------------------------------------------------------ tool calls
 
     def _decide(self, action: Action, ctx: RunContext) -> Decision:
+        self._fresh_policy()
         try:
             decision = self._decider.decide(action, ctx)
         except Exception:  # any decider failure is a deny (R-1)
@@ -381,6 +469,9 @@ class Pipeline:
         decision = self._decide(action, c.ctx).model_copy(
             update={"record_phase": RecordPhase.PRE, "enforced_by": self._enforcer(f, call.surface)}
         )
+        failed = self._policy_events()
+        if failed is not None:
+            return self._guard_deny(f, call.surface, failed)
         allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
         body = self._decision_body(action, decision)
         rec = _Rec(
@@ -692,11 +783,15 @@ class Pipeline:
             raise _FrameError("stage is not a valid step name")
         if request_id is not None and not isinstance(request_id, str):
             raise _FrameError("request_id must be text")
+        self._catch_up(decision.policy)
         return self._lib_decision_record(action, decision, c, at=at, stage=stage, request_id=request_id)
 
     def _lib_decision_record(  # noqa: PLR0913 - one keyword per record field
         self, action: Action, decision: Decision, c: _Ctx, *, at: int, stage: str, request_id: str | None
     ) -> Reply:
+        failed = self._policy_events()
+        if failed is not None:
+            return failed
         doc = self._decision_body(action, decision)
         if request_id is not None:
             doc["request_id"] = request_id
@@ -747,6 +842,111 @@ class Pipeline:
     def _lib_keyed(self, body: Mapping[str, Any], at: int) -> Reply:
         """A digest of ``value`` under the store-local key (for ``request_id``)."""
         return Reply(True, {"digest": keyed_digest(self._key, decimalize(body.get("value")))})
+
+    # ------------------------------------------------------------------ policy events (decide §9.5, §20)
+
+    def _policy_loader(self) -> PolicyLoader | None:
+        """The store's policy loader, opened through the engine and seeded from this ledger once.
+
+        ``None`` while the decider reads no policy files (an injected decider or source). When opening
+        fails it is tried again at the next use; the decision itself then fails closed in the engine.
+        """
+        if self._loader is not None or self._policy is None:
+            return self._loader
+        from agentgovern.decide.policy.load import PolicyLoader  # noqa: PLC0415 - policy code loads on use
+
+        try:
+            source = self._policy()
+            if not isinstance(source, PolicyLoader):
+                return None
+            source.seed(last_policy_version(self._ledger))
+        except Exception:  # config or ledger read failed: nothing is seeded yet
+            self._policy_failed = True
+            return None
+        self._policy_failed = False
+        self._loader = source
+        return source
+
+    _policy_failed = False
+
+    def _policy_events(self) -> Reply | None:
+        """Write the policy events queued so far, oldest first, before a decision record (§20).
+
+        ``None`` when they are written or there are none; a refusal when the ledger could not take them.
+        They then stay queued and go with the next record: none is lost and none is written twice.
+        """
+        try:
+            self._write_policy_events()
+        except Exception:  # the ledger refused or failed: the decision is not recorded either
+            return Reply(
+                False, reason="audit_sink_error", message="The record could not be written.", recorded=False
+            )
+        return None
+
+    def _write_policy_events(self) -> list[str]:
+        """Append the queued policy events as one batch (all or none); the types written, in order."""
+        loader = self._policy_loader()
+        if loader is not None:
+            self._policy_queue.extend(loader.drain_events())
+        if not self._policy_queue:
+            return []
+        batch = [NewRecord(str(e.SCHEMA_ID), e.model_dump(mode="json")) for e in self._policy_queue]
+        self._ledger.append_batch(batch)
+        self._policy_queue.clear()
+        return [r.type for r in batch]
+
+    def _fresh_policy(self) -> None:
+        """Check the policy files before deciding, so a changed policy is read here and not inside the
+        decision's time budget (decide §8.3): the engine's own check then finds nothing new."""
+        loader = self._policy_loader()
+        if loader is not None:
+            loader.current()  # never raises (decide §8)
+
+    def _catch_up(self, used: PolicyRef | None) -> None:
+        """A decision made in another process names its policy. When this store's loader holds another one
+        it reads the files first, so the ledger explains that policy before the decision (§20)."""
+        loader = self._policy_loader()
+        if loader is None or used is None:
+            return
+        held = loader.result
+        if held is None or held.policy.hash != used.hash:
+            loader.current()  # never raises (decide §8)
+
+    def reload_policy(self) -> Reply:
+        """Read the policy again whatever its fingerprint says, and write its events now (``agentgovern
+        reload``, SIGHUP; decide §9.5, Q13). The reply says which policy is in force, or why none is."""
+        from agentgovern.decide.policy.load import Failed  # noqa: PLC0415
+
+        loader = self._policy_loader()
+        if loader is None:
+            if self._policy_failed:
+                return Reply(False, reason="engine_unavailable", message="The policy could not be opened.")
+            return Reply(True, {"reloaded": False})
+        loader.reload()
+        try:
+            written = self._write_policy_events()
+        except Exception:  # the ledger refused or failed: the events stay queued
+            return Reply(
+                False,
+                reason="audit_sink_error",
+                message="The policy events could not be written.",
+                recorded=False,
+            )
+        result = loader.result
+        out: dict[str, Any] = {
+            "reloaded": True,
+            "loaded": not isinstance(result, Failed),
+            "events": written,
+            "policy": None if result is None else result.policy.model_dump(mode="json"),
+        }
+        if isinstance(result, Failed):
+            out["code"] = result.code
+            out["errors"] = [e.model_dump(mode="json") for e in result.errors]
+        return Reply(True, out)
+
+    def flush_policy_events(self) -> None:
+        """Write the policy events still queued (a clean stop or close). Never raises."""
+        self._policy_events()
 
     # ------------------------------------------------------------------ failures
 
