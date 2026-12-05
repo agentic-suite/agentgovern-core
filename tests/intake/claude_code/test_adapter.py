@@ -11,9 +11,10 @@ from typing import Any
 import pytest
 
 from agentgovern.action import load_vocabulary
+from agentgovern.decide.refusal import refusal_for, render_text
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.intake.claude_code import events
-from agentgovern.intake.claude_code.adapter import ADAPTER, ClaudeCodeAdapter, refusal_text, tool_table
+from agentgovern.intake.claude_code.adapter import ADAPTER, ClaudeCodeAdapter, tool_table
 from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknown
 from agentgovern.intake.registry import load_adapters
 from tests.intake.claude_code import synthetic as syn
@@ -279,14 +280,45 @@ def test_record_only_events_are_never_answered(surface: str) -> None:
         assert ADAPTER.answer(decision(outcome), surface).stdout == ""
 
 
-def test_refusal_text_shape_and_no_argument_text() -> None:
-    text = refusal_text(decision(Outcome.RATE_LIMIT, "rate_limited", retry_after=30))
-    assert "rate_limited" in text
-    assert "Retry after 30 seconds." in text
-    assert text.endswith("retryable=true")
-    assert "retryable=false" in refusal_text(decision(Outcome.DENY, "default_deny"))
-    unknown = refusal_text(decision(Outcome.DENY, "not_a_registered_code"))
-    assert "The action was refused" in unknown
+@pytest.mark.parametrize(
+    ("outcome", "code", "extra"),
+    [
+        (Outcome.DENY, "default_deny", {}),
+        (Outcome.DENY, "engine_unavailable", {}),
+        (Outcome.RATE_LIMIT, "rate_limited", {"retry_after": 30}),
+        (Outcome.STOP, "policy_match", {}),
+        (Outcome.ASK, "human_gate_required", {}),
+        (Outcome.ASK, "evaluation_timeout", {}),  # an on_error ask keeps its failure code (Q18)
+    ],
+)
+def test_the_answer_carries_the_one_rendered_refusal(
+    outcome: Outcome, code: str, extra: dict[str, Any]
+) -> None:
+    """3.23: the hook answer's reason is the renderer's text, so it reads the same in every adapter."""
+    made = decision(outcome, code, matched_rule="deny.rule_id_77", **extra)
+    reason = json.loads(ADAPTER.answer(made, "PreToolUse").stdout)["hookSpecificOutput"]
+    assert reason["permissionDecisionReason"] == render_text(refusal_for(made))
+    assert "deny.rule_id_77" not in reason["permissionDecisionReason"]  # Q21: never the rule id
+
+
+def test_the_answer_holds_no_argument_text() -> None:
+    canary = "CANARYccarg55"
+    inbound = classify(syn.pre_tool("Bash", {"command": f"echo {canary}"}))
+    assert isinstance(inbound, ToolCall)
+    for outcome in (Outcome.DENY, Outcome.ASK, Outcome.STOP):
+        assert canary not in ADAPTER.answer(decision(outcome), "PreToolUse").stdout
+
+
+# ---------------------------------------------------------------- agent class (decide Q10)
+
+
+def test_the_subagent_type_is_not_the_agent_class() -> None:
+    """``agent_class`` is set by a human in the registry (PRD 14 §1a); the hook's ``agent_type`` is the
+    subagent type, recorded with the subagent, never as the class (design/decide.md §6.2, Q10)."""
+    inbound = classify(syn.pre_tool(agent_id="sub-1", agent_type="Explore"))
+    assert isinstance(inbound, ToolCall)
+    assert inbound.action.principal.agent_class == "unknown"
+    assert "Explore" not in json.dumps(inbound.action.model_dump(mode="json"))
 
 
 @pytest.mark.parametrize("value", ["NaN", '"\\ud800"'])

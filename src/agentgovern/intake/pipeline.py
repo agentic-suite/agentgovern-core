@@ -166,6 +166,19 @@ def _full(event_type: str) -> str:
     return event_type if event_type.startswith(_P) else f"{_P}{event_type}.v1"
 
 
+def _subagent(known: dict[str, str | None] | None, raw: Mapping[str, Any]) -> dict[str, str | None] | None:
+    """The subagent identity on a record: the type its run started with, else the input's ``agent_type``.
+
+    intake §10 puts ``{id: agent_id, type: agent_type}`` on every record whose input carries ``agent_id``,
+    also when the ``SubagentStart`` was missed. ``agent_type`` is the subagent's type, never the agent
+    class (decide Q10).
+    """
+    if known is None or known.get("type") is not None:
+        return known
+    kind = raw.get("agent_type")
+    return {**known, "type": kind} if isinstance(kind, str) and kind else known
+
+
 def _origin(adapter: HookAdapter, raw: Mapping[str, Any]) -> Origin:
     harness = adapter.manifest.harness.value
     cwd = raw.get("cwd")
@@ -286,7 +299,7 @@ class Pipeline:
             reason = inbound.reason[:200] if isinstance(inbound, Unknown) else "unknown inbound type"
             return self._hook_error(f, "classify", reason, getattr(inbound, "surface", None))
         observed = self._tracker.observe(session_id, origin, subagent_id=subagent_id)
-        c = _Ctx(observed.run.context, observed.opened, observed.subagent)
+        c = _Ctx(observed.run.context, observed.opened, _subagent(observed.subagent, f.raw))
         if inbound.surface == _DENIED_SURFACE:
             return self._denied(f, inbound, c)
         return self._pre(f, inbound, c) if f.phase == "pre" else self._post(f, inbound, c)
@@ -463,7 +476,7 @@ class Pipeline:
                     return failed
         else:
             observed = t.observe(session_id, origin, subagent_id=subagent_id)
-            run, opened, subagent = observed.run, observed.opened, observed.subagent
+            run, opened, subagent = observed.run, observed.opened, _subagent(observed.subagent, f.raw)
             if short == "prompt.submitted" and not self._content_allowed(self._capture.capture_prompts):
                 payload = {k: v for k, v in payload.items() if k != "content"}
         c = _Ctx(run.context, opened, subagent)

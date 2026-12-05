@@ -465,6 +465,19 @@ def test_a_subagent_gets_a_child_run(r: Rig) -> None:
     assert decision["payload"]["subagent"] == {"id": "ag1", "type": "x"}
 
 
+def test_a_subagent_call_with_no_start_seen_takes_its_type_from_the_input(r: Rig) -> None:
+    """intake §10: ``{id: agent_id, type: agent_type}`` on every record whose input has ``agent_id``. The
+    type is the subagent's, recorded here and never as the agent class (decide Q10)."""
+    pre(r, tool_raw(agent_id="ag2", agent_type="Explore"))
+    assert only(r, "decision.evaluated.v1")["payload"]["subagent"] == {"id": "ag2", "type": "Explore"}
+
+
+def test_the_type_the_subagent_started_with_is_kept(r: Rig) -> None:
+    r.pipeline.handle("event", payload(raw_event("SubagentStart", agent_id="ag1"), mode="record"))
+    pre(r, tool_raw(agent_id="ag1", agent_type="Other"))
+    assert only(r, "decision.evaluated.v1")["payload"]["subagent"] == {"id": "ag1", "type": "x"}
+
+
 def test_prompt_content_needs_both_gates(r: Rig, tmp_path: Path) -> None:
     r.pipeline.handle("event", payload(raw_event("UserPromptSubmit", prompt="hello"), mode="record"))
     assert "content" not in only(r, "prompt.submitted.v1")["payload"]
