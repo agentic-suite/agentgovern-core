@@ -90,7 +90,7 @@ Installs agentgovern for the project in the current directory: it writes `.agent
 | Flag | What |
 |---|---|
 | `--profile` | `solo` (default), `team`, `compliance` or `ci` |
-| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile. Since M3 it also writes the policy scaffold, `policy.toml` and `posture.cedar`, into `.agentgovern/policy/` through the same plan (see [the policy guide](../guides/policy.md#presets-and-init---posture)). A file there with different bytes is `init_conflict` (exit 2). A profile alone writes no policy files |
+| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile. Since M3 it also writes the policy scaffold, `policy.toml` and `posture.cedar`, into `.agentgovern/policy/` through the same plan (see [the policy guide](../guides/policy.md#presets-and-init---posture)). A file there with different bytes is `init_conflict` (exit 2). So is `AGENTGOVERN_POLICY_PATH` naming a root other than `<store>/policy`, since the engine would read that root and never the scaffold; nothing is written. A profile alone writes no policy files |
 | `--set KEY=VALUE` | sets a config key, repeatable; overrides the profile and `--posture`. The value is read as a TOML scalar, else kept as a string. |
 | `--enforce` | sets `capture.enforce = true` |
 | `--dry-run` | prints the plan, writes nothing; wins over everything else |
@@ -123,7 +123,7 @@ M0 installs no harness hooks. That arrives in M2.
 
 ### `agentgovern uninstall`
 
-Restores every file `init` changed and removes what it created. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
+Restores every file `init` changed and removes what it created. One exception: when the store's policy root (`.agentgovern/policy/`) holds policy files `init` did not write (what `agentgovern policy init` wrote, or your own rules), uninstall keeps them, and also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, so that policy still loads. Policy files are `policy.toml`, `tools.toml`, a `.cedar` file and `.policy-init-pending.json`; a README alone does not count. The plan prints one line naming the policy root and the files it keeps. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
 
 | Situation | Exit |
 |---|---|
@@ -132,6 +132,8 @@ Restores every file `init` changed and removes what it created. Flags: `--dry-ru
 | no terminal, no `--yes` | 4 (`confirmation_required`) |
 | no install record under `.agentgovern/install/` | 2 (`uninstall_nothing_to_restore`) |
 | install record or a saved copy fails its checks | 2 (`init_conflict`) |
+| the policy root changed between the plan and the answer | 2 (`init_conflict`) |
+| the policy root, or a file of init's in it, cannot be read | 4 (`policy_unavailable`) |
 
 ## Policy commands built in M3
 
@@ -167,17 +169,19 @@ Imports the module (this runs its code), reads each tool's declaration, and writ
 |---|---|
 | 0 | written, or nothing to change |
 | 2 `USAGE` | `tools_unresolved`, `policy_invalid`, `init_conflict` or `config_invalid`; nothing is written |
-| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`), or the root cannot be read or created |
+| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`), the root cannot be read or created, or a policy file in the root is not a regular file (`policy_unavailable`) |
 | 14 `LINT_FINDINGS` | a tool lost its declaration and is held; with `--check`, anything pending |
 
 ### `agentgovern reload`
 
-Asks the running daemon to read its policy again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does, the events written and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
+Reload policy in the running daemon. It asks the daemon to read its policy files again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does (the first 50, then a count per code), the events written, the posture in force and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
+
+Reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1. When those sections of the config differ from the ones in force (compared by digest), or the config cannot be read, reload says so, prints the posture in force and exits 2 (`config_ambiguous`): restart the daemon to apply them.
 
 | Exit | When |
 |---|---|
-| 0 | the policy loads, or the daemon decides with no policy files |
-| 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); no daemon answers (`daemon_unreachable`); the daemon could not reload or write the events |
+| 0 | the policy loads and the config's `[policy]` and `[vocabulary]` are the ones in force, or the daemon decides with no policy files |
+| 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); the ledger refused the policy events (`audit_sink_error`, `store_full`, ...); the config's `[policy]` or `[vocabulary]` changed since the daemon started, or cannot be read (`config_ambiguous`, given exit 4 here); no daemon answers (`daemon_unreachable`); the daemon could not reload |
 
 ## Commands not built yet
 

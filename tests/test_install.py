@@ -12,6 +12,7 @@ import pytest
 
 from agentgovern import install
 from agentgovern.config import load_config, parse_toml
+from agentgovern.decide.posture import scaffold
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.install import (
     PROFILES,
@@ -563,18 +564,108 @@ def _kept_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.strip().startswith("keep ")]
 
 
-def test_uninstall_keeps_policy_init_files_and_names_the_policy_root(project: Path) -> None:
-    """M3-CR-T49-8 (owner decision 2026-12-04): they are the owner's policy, so uninstall keeps them."""
+def _files(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {p.name: (mode_of(p), p.read_bytes()) for p in root.iterdir()}
+
+
+KEEP_SCAFFOLD = "init's policy.toml and posture.cedar stay with them so that policy still loads"
+
+
+def test_uninstall_keeps_policy_init_files_and_inits_scaffold_beside_them(project: Path) -> None:
+    """M3-CR-T49-8 (owner decision 2026-12-04): policy init's files are the owner's policy and load only
+    with a ``policy.toml``, so uninstall also keeps the scaffold the plan wrote into that root and names
+    each file it keeps; it neither removes them nor restores a saved copy over them."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    store = project / ".agentgovern"
+    root = store / "policy"
+    _policy_init_files(root)
+    before = _files(root)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept == root
+    assert {u.path for u in plan.policy_kept_files} == {root / "policy.toml", root / "posture.cedar"}
+    assert not [u for u in plan.undo if u.path.is_relative_to(root)]
+    text = render_plan(plan)
+    (line,) = _kept_lines(text)
+    assert line == f"  keep {root}: it holds policy files agentgovern init did not write; {KEEP_SCAFFOLD}"
+    assert f"remove {root / 'policy.toml'}" not in text
+    res = apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    assert _files(root) == before  # every file, its bytes and its mode
+    assert root / "policy.toml" not in res.paths
+    assert not (store / "config.toml").exists()
+    assert not (store / "install").exists()
+    assert root in res.kept
+
+
+def test_uninstall_keeps_an_edited_scaffold_file_instead_of_restoring_its_saved_copy(project: Path) -> None:
+    """A scaffold file that was there before init is restored only when the root holds nothing else."""
+    root = project / ".agentgovern" / "policy"
+    root.mkdir(parents=True)
+    posture_bytes = scaffold("balanced")["posture.cedar"]
+    (root / "posture.cedar").write_bytes(posture_bytes)
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    edited = posture_bytes + b"\n// the owner's edit\n"
+    (root / "posture.cedar").write_bytes(edited)
+    (root / "mine.cedar").write_bytes(b'@id("mine.read")\npermit (principal, action, resource);\n')
+    plan = plan_uninstall(project)
+    actions = {u.path.name: u.action for u in plan.policy_kept_files}
+    assert actions == {"policy.toml": "remove", "posture.cedar": "restore"}
+    backup = next(u.backup for u in plan.policy_kept_files if u.backup is not None)
+    assert backup.is_file()
+    run_uninstall(project)
+    assert (root / "posture.cedar").read_bytes() == edited
+    assert (root / "policy.toml").is_file()
+    assert not backup.exists()  # the saved copy goes with the install record
+    assert not (project / ".agentgovern" / "install").exists()
+
+
+def test_uninstall_names_only_the_scaffold_files_still_there(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    _policy_init_files(root)
+    (root / "posture.cedar").unlink()
+    (line,) = _kept_lines(render_plan(plan_uninstall(project)))
+    assert line.endswith("; init's policy.toml stays with them so that policy still loads")
+    run_uninstall(project)
+    assert sorted(p.name for p in root.iterdir()) == ["policy.toml", "tools.cedar", "tools.toml"]
+
+
+def test_uninstall_names_no_scaffold_file_when_none_is_left(project: Path) -> None:
     apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
     root = project / ".agentgovern" / "policy"
     written = _policy_init_files(root)
-    plan = plan_uninstall(project)
-    assert plan.policy_kept == root
-    (line,) = _kept_lines(render_plan(plan))
+    for name in ("policy.toml", "posture.cedar"):
+        (root / name).unlink()
+    (line,) = _kept_lines(render_plan(plan_uninstall(project)))
     assert line == f"  keep {root}: it holds policy files agentgovern init did not write"
-    res = apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
-    assert {p.name: p.read_bytes() for p in root.iterdir()} == written  # init's own scaffold is gone
-    assert root in res.kept
+    run_uninstall(project)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+
+
+def test_uninstall_that_keeps_the_scaffold_can_be_rerun_after_an_interruption(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    _policy_init_files(root)
+    before = _files(root)
+    real_unlink = Path.unlink
+
+    def flaky(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "manifest.json":
+            raise OSError("interrupted")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    with pytest.raises(OSError, match="interrupted"):
+        run_uninstall(project)
+    monkeypatch.undo()
+    assert _files(root) == before
+    plan = plan_uninstall(project)  # the record is still there, and it plans the same keep
+    assert plan.policy_kept == root
+    assert {u.path.name for u in plan.policy_kept_files} == {"policy.toml", "posture.cedar"}
+    run_uninstall(project)
+    assert _files(root) == before
+    assert not (project / ".agentgovern" / "install").exists()
 
 
 def test_uninstall_keeps_a_policy_root_policy_init_made_without_init(project: Path) -> None:
@@ -587,16 +678,146 @@ def test_uninstall_keeps_a_policy_root_policy_init_made_without_init(project: Pa
     assert {p.name: p.read_bytes() for p in root.iterdir()} == written
 
 
+@pytest.mark.parametrize("name", ["mine.cedar", "tools.toml", ".policy-init-pending.json"])
+def test_one_policy_file_init_did_not_write_keeps_the_root(project: Path, name: str) -> None:
+    """The loader's policy names, and the marker a stopped ``policy init`` leaves, are the owner's."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / name).write_bytes(b"[]\n")
+    assert plan_uninstall(project).policy_kept == root
+    run_uninstall(project)
+    assert (root / name).read_bytes() == b"[]\n"
+
+
+def test_files_the_loader_does_not_read_do_not_keep_init_scaffold(project: Path) -> None:
+    """A README or ``.DS_Store`` is not a policy file: the scaffold is undone as usual, and they stay."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / "README.md").write_bytes(b"notes\n")
+    (root / ".DS_Store").write_bytes(b"\0")
+    plan = plan_uninstall(project)
+    assert plan.policy_kept is None
+    assert plan.policy_kept_files == ()
+    assert _kept_lines(render_plan(plan)) == []
+    res = run_uninstall(project)
+    assert sorted(p.name for p in root.iterdir()) == [".DS_Store", "README.md"]
+    assert root in res.kept  # not empty, so the directory stays
+
+
+def _policy_root_error(exc: AgentgovernError, root: Path) -> None:
+    assert exc.reason == "policy_unavailable"
+    assert exc.code == ExitCode.FAIL_CLOSED
+    assert exc.message.startswith(f"The policy root {root} could not be read (PermissionError). ")
+    assert exc.message.endswith(
+        ". Nothing was changed. Check that the directory and its files can be read, then run agentgovern "
+        "uninstall again."
+    )
+
+
 @ROOT_SKIP
-def test_uninstall_names_a_policy_root_it_cannot_list(project: Path) -> None:
-    run_init(project)
+@pytest.mark.parametrize(
+    ("posture", "mode"),
+    [(None, 0o000), (None, 0o300), ("balanced", 0o000), ("balanced", 0o300), ("balanced", 0o600)],
+)
+def test_a_policy_root_that_cannot_be_read_is_an_x9_error(
+    project: Path, posture: str | None, mode: int
+) -> None:
+    """No read (it cannot be listed), or no search when init's files in it must be read: nothing changes."""
+    apply_init(init(project, posture=posture), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
     root = project / ".agentgovern" / "policy"
     _policy_init_files(root)
-    root.chmod(0o000)
+    before = snapshot(project)
+    prior = mode_of(root)
+    root.chmod(mode)
     try:
-        assert plan_uninstall(project).policy_kept == root
+        with pytest.raises(AgentgovernError) as exc:
+            plan_uninstall(project)
     finally:
-        root.chmod(0o700)
+        root.chmod(prior)
+    _policy_root_error(exc.value, root)
+    assert snapshot(project) == before
+
+
+@ROOT_SKIP
+def test_a_policy_root_that_can_be_listed_but_not_entered_is_kept_when_init_wrote_nothing_there(
+    project: Path,
+) -> None:
+    """Its names say whether it holds policy files, and uninstall touches nothing in it."""
+    run_init(project)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root)
+    prior = mode_of(root)
+    root.chmod(0o600)
+    try:
+        plan = plan_uninstall(project)
+        assert plan.policy_kept == root
+        run_uninstall(project)
+    finally:
+        root.chmod(prior)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+
+
+@ROOT_SKIP
+def test_a_scaffold_file_that_cannot_be_read_is_an_x9_error(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    (root / "policy.toml").chmod(0o000)
+    try:
+        with pytest.raises(AgentgovernError) as exc:
+            plan_uninstall(project)
+    finally:
+        (root / "policy.toml").chmod(0o600)
+    _policy_root_error(exc.value, root)
+
+
+def _changed_error(exc: AgentgovernError, root: Path) -> None:
+    assert exc.reason == "init_conflict"
+    assert exc.code == ExitCode.USAGE
+    assert exc.message == (
+        f"The policy root {root} changed after the plan was made. Nothing was changed. "
+        "Run agentgovern uninstall again to see the current plan."
+    )
+
+
+def test_policy_files_added_after_the_plan_stop_uninstall(project: Path) -> None:
+    """The prompt can wait: a ``policy init`` meanwhile must not lose the ``policy.toml`` its rules need."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    plan = plan_uninstall(project)
+    assert plan.policy_kept is None
+    _policy_init_files(root)
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    _changed_error(exc.value, root)
+    assert snapshot(project) == before
+    run_uninstall(project)  # the new plan keeps them
+    names = sorted(p.name for p in root.iterdir())
+    assert names == ["policy.toml", "posture.cedar", "tools.cedar", "tools.toml"]
+
+
+def test_policy_files_removed_after_the_plan_stop_uninstall(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    written = _policy_init_files(root)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept == root
+    for name in written:
+        (root / name).unlink()
+    before = snapshot(project)
+    with pytest.raises(AgentgovernError) as exc:
+        apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    _changed_error(exc.value, root)
+    assert snapshot(project) == before
+
+
+def test_a_dry_run_does_not_check_the_policy_root_again(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    plan = plan_uninstall(project)
+    _policy_init_files(project / ".agentgovern" / "policy")
+    res = apply_uninstall(plan, is_tty=False, yes=False, dry_run=True, confirm=no_confirm)
+    assert res.dry_run
+    assert not res.applied
 
 
 def test_uninstall_names_no_policy_root_when_init_wrote_all_of_it(project: Path) -> None:

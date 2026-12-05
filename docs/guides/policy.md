@@ -109,7 +109,7 @@ A policy that does not load denies every call with `policy_unavailable`: a typo 
 .agentgovern/policy: the policy does not load (1 error); every call is denied policy_unavailable
 ```
 
-The engine reads the files again at the next decision once you fix them: before each decision it compares the files' name, size, modification time and inode with the last load. A file changed within 2 seconds of the load is also read again and its bytes compared, so a quick rewrite of the same size is not missed. `agentgovern reload` makes the running daemon read them now, whatever that check says; it prints the errors the same way, the events it wrote and the version in force. It reloads the policy files only. The `[policy]` and `[vocabulary]` config (posture, `on_error`, environment, disabled domains, risk overrides) is read when the daemon starts: when it has changed since, `reload` exits 4 and tells you to restart the daemon, and it prints the posture in force. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload command: it reads a changed policy at its next decision.
+The engine reads the files again at the next decision once you fix them: before each decision it compares the files' name, size, modification time and inode with the last load. A file changed within 2 seconds of the load is also read again and its bytes compared, so a quick rewrite of the same size is not missed. `agentgovern reload` makes the running daemon read them now, whatever that check says; it prints the errors the same way, the events it wrote and the version in force. It reloads the policy files only. The `[policy]` and `[vocabulary]` config (posture, `on_error`, environment, disabled domains, risk overrides) is read when the daemon starts: when it has changed since, `reload` exits 2 (`config_ambiguous`) and tells you to restart the daemon, and it prints the posture in force. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload command: it reads a changed policy at its next decision.
 
 The ledger shows each change: `policy-loaded` when a good load has a new hash, `policy-load-failed` once per distinct failure, and `policy-changed` with `reviewed: false` when the hash differs from the last good one, also across a restart. They are written before the decision that used the policy. See [events](../reference/events.md).
 
@@ -136,12 +136,12 @@ With no policy files, the `[policy] posture` preset applies as is. To start from
 agentgovern init --posture balanced
 ```
 
-writes two files into the project's policy folder, `.agentgovern/policy/`, through the same consent-first plan as the rest of `init` (backup, prompt, `uninstall` restores):
+writes two files into the project's policy folder, `.agentgovern/policy/`, through the same consent-first plan as the rest of `init` (backup, prompt; `uninstall` removes or restores them, or keeps them once you add policy files of your own, see below):
 
 - `posture.cedar`: the preset, byte for byte, with a comment above each rule saying what it does;
 - `policy.toml`: version `"1"`, the posture, the schema, the preset's default (strict `deny`, balanced and permissive `ask`), `shadow = false` and an empty `[gate] waive`, each with a comment.
 
-Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. So does an `AGENTGOVERN_POLICY_PATH` that names another folder: the engine would read that folder and never these files, so nothing is written. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it.
+Both are mode 0600. An existing file there with different bytes stops `init` with `init_conflict`; your policy is never overwritten. So does an `AGENTGOVERN_POLICY_PATH` that names another folder: the engine would read that folder and never these files, so nothing is written. Add your own rules in more `.cedar` files next to `posture.cedar`, or edit it. Once the folder holds a policy file `init` did not write (a `.cedar` file of your own, or what `agentgovern policy init` writes), `uninstall` leaves the folder as it is, these two files included, so your policy still loads; its plan names each of the two it keeps. A README or other non-policy file there does not count.
 
 ## The human gate
 

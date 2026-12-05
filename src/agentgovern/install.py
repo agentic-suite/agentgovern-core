@@ -13,12 +13,21 @@ Backup (§8.3): before any target is touched the prior state of every path is sa
 always restores the pre-agentgovern bytes. Writes are atomic and owner-only (0600; directories 0700).
 
 Uninstall end state: every touched file is restored byte for byte with its prior mode, every file init
-created is removed, the backups are removed, then the manifest (last of the install files), then every
-directory init created, deepest first, but only if empty. A non-empty directory (for example ``logs/``
-after the log file was written) is kept and reported in ``Result.kept``. A store directory that existed
-before ``init`` is never removed. Files in the store's policy root that the plan did not write (``policy
-init --from-tools``, or the owner's own) are the owner's policy: uninstall keeps them and the plan names
-the policy root it leaves in place in one line (design/decide.md §14).
+created is removed, then the manifest is removed, then the backups (the manifest goes first, so a run
+that stopped before it can be repeated), then every directory init created, deepest first, but only if
+empty. A non-empty directory (for example ``logs/`` after the log file was written) is kept and reported
+in ``Result.kept``. A store directory that existed before ``init`` is never removed.
+
+Policy files in the store's policy root that the plan did not write (``policy init --from-tools``, or the
+owner's own) are the owner's policy. A policy file is a name the loader reads (``policy.toml``,
+``tools.toml``, ``*.cedar``) or the marker a stopped ``policy init`` leaves; a README or ``.DS_Store`` is
+not one. Uninstall keeps them, and it also keeps the files the plan wrote into that root (the ``init
+--posture`` scaffold), neither removed nor restored from their saved copies, because the owner's files
+load only with its ``policy.toml``. The plan names the policy root and each of init's files it keeps in
+one line (design/decide.md §14). A root that holds no such file is undone like any other. The consent
+prompt can wait, so the root is checked again before anything changes: if the keep decision would differ
+now, nothing is changed (``init_conflict``). A policy root that cannot be read stops the plan with
+``policy_unavailable``, never a traceback.
 
 Profiles (PRD 05 X-2 names them; no PRD defines their settings, so M0 keeps the differences minimal and
 they are config presets only, design §12.3). Order of precedence: profile < ``--posture`` < ``--set``.
@@ -51,7 +60,8 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -132,10 +142,14 @@ class UninstallPlan:
     undo: tuple[PlannedUndo, ...]
     created_dirs: tuple[Path, ...]
     manifest: Path
-    #: The store's policy root when it holds files the install plan did not write (``policy init
+    #: The store's policy root when it holds policy files the install plan did not write (``policy init
     #: --from-tools``, or the owner's own): they are the owner's policy, so uninstall leaves the root
     #: and those files in place and says so (design/decide.md §14, owner decision 2026-12-04).
     policy_kept: Path | None = None
+    #: What the install plan wrote into a kept policy root (the ``init --posture`` scaffold). The
+    #: owner's files there load only with it, so uninstall neither removes these nor restores a saved
+    #: copy over them; their saved copies go with the install record (owner decision 2026-12-04).
+    policy_kept_files: tuple[PlannedUndo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -551,11 +565,22 @@ def render_plan(plan: Plan | UninstallPlan) -> str:
         lines += [f"  remove directory {d} if empty" for d in plan.created_dirs]
         lines.append(f"  remove {plan.manifest} last")
         if plan.policy_kept is not None:
-            lines.append(f"  keep {plan.policy_kept}: it holds policy files agentgovern init did not write")
+            lines.append(_keep_line(plan.policy_kept, plan.policy_kept_files))
         for u in plan.undo:
             lines += ["", u.diff.rstrip("\n") if u.diff else f"(no changes to {u.path})"]
     text = redact_text("\n".join(lines) + "\n")
     return _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}", text)
+
+
+def _keep_line(root: Path, files: tuple[PlannedUndo, ...]) -> str:
+    """The one line naming the kept policy root and each file of init's that stays in it."""
+    line = f"  keep {root}: it holds policy files agentgovern init did not write"
+    names = [u.path.relative_to(root).as_posix() for u in files if u.current_bytes is not None]
+    if not names:
+        return line
+    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    verb = "stays" if len(names) == 1 else "stay"
+    return f"{line}; init's {listed} {verb} with them so that policy still loads"
 
 
 def _gate(*, is_tty: bool, yes: bool, dry_run: bool, confirm: Callable[[str], bool], question: str) -> bool:
@@ -701,12 +726,17 @@ def plan_uninstall(project_dir: Path) -> UninstallPlan:
         )
     _check_store_tree(project_dir, store)
     entries = _validate_manifest(project_dir, manifest)
+    root = store / POLICY_DIR
     undo: list[PlannedUndo] = []
     for entry in entries:
         path = _from_key(project_dir, entry["path"])
-        _no_link(path)
-        _inside(project_dir, path.parent)
-        current = path.read_bytes() if path.is_file() else None
+        reading: AbstractContextManager[None] = (
+            _reading_policy_root(root) if path.is_relative_to(root) else nullcontext()
+        )
+        with reading:
+            _no_link(path)
+            _inside(project_dir, path.parent)
+            current = path.read_bytes() if path.is_file() else None
         if entry["existed"]:
             backup = store / "install" / entry["backup"]
             if backup.is_symlink() or not backup.is_file():
@@ -723,19 +753,43 @@ def plan_uninstall(project_dir: Path) -> UninstallPlan:
             undo.append(PlannedUndo(path, "remove", None, None, current, _diff(path, current, None), None))
     dirs = tuple(_from_key(project_dir, d) for d in manifest["created_dirs"])
     kept = _policy_kept(store, {u.path for u in undo})
-    return UninstallPlan(project_dir, store, tuple(undo), dirs, store / "install" / "manifest.json", kept)
+    held: list[PlannedUndo] = []
+    if kept is not None:  # the owner's policy there loads only with init's files, so they stay too
+        held = [u for u in undo if u.path.is_relative_to(kept)]
+        undo = [u for u in undo if not u.path.is_relative_to(kept)]
+    manifest_path = store / "install" / "manifest.json"
+    return UninstallPlan(project_dir, store, tuple(undo), dirs, manifest_path, kept, tuple(held))
+
+
+@contextmanager
+def _reading_policy_root(root: Path) -> Iterator[None]:
+    """An OSError while the policy root is read stops uninstall with an X-9 error, before any change."""
+    try:
+        yield
+    except OSError as exc:
+        raise _fail(
+            "policy_unavailable",
+            f"The policy root {root} could not be read ({type(exc).__name__})",
+            "Nothing was changed",
+            "Check that the directory and its files can be read, then run agentgovern uninstall again",
+        ) from None
 
 
 def _policy_kept(store: Path, planned: set[Path]) -> Path | None:
-    """The store's policy root when it holds an entry the install plan did not write, else None."""
+    """The store's policy root when it holds a policy file the install plan did not write, else None.
+
+    A policy file is a name the loader reads (``policy.toml``, ``tools.toml``, ``*.cedar``) or the
+    marker a stopped ``policy init`` leaves; a README or ``.DS_Store`` does not keep the root.
+    """
+    from agentgovern.decide.generate import PENDING  # noqa: PLC0415 - lazy: only uninstall needs it
+    from agentgovern.decide.policy.load import policy_name  # noqa: PLC0415
+
     root = store / POLICY_DIR
-    if root.is_symlink() or not root.is_dir():
-        return None
-    try:
-        others = [p for p in root.iterdir() if p not in planned]
-    except OSError:
-        return root  # it cannot be listed, so it is not known to hold only the plan's files
-    return root if others else None
+    with _reading_policy_root(root):
+        if root.is_symlink() or not root.is_dir():
+            return None
+        names = [p.name for p in root.iterdir() if p not in planned]
+    return root if any(policy_name(n) or n == PENDING for n in names) else None
 
 
 def apply_uninstall(
@@ -748,6 +802,14 @@ def apply_uninstall(
 ) -> Result:
     if not _gate(is_tty=is_tty, yes=yes, dry_run=dry_run, confirm=confirm, question="Restore these files?"):
         return Result("uninstall", dry_run, False)
+    planned = {u.path for u in (*plan.undo, *plan.policy_kept_files)}
+    if _policy_kept(plan.store, planned) != plan.policy_kept:  # policy init may have run during the prompt
+        raise _fail(
+            "init_conflict",
+            f"The policy root {plan.store / POLICY_DIR} changed after the plan was made",
+            "Nothing was changed",
+            "Run agentgovern uninstall again to see the current plan",
+        )
     done: list[Path] = []
     for u in plan.undo:
         if u.prior_bytes is None or u.prior_mode is None:
@@ -757,7 +819,7 @@ def apply_uninstall(
             os.chmod(u.path, u.prior_mode)
         done.append(u.path)
     plan.manifest.unlink()  # the manifest goes before the backups: an interrupted run can be repeated
-    for u in plan.undo:
+    for u in (*plan.undo, *plan.policy_kept_files):
         if u.backup is not None:
             u.backup.unlink(missing_ok=True)
     kept: list[Path] = []
