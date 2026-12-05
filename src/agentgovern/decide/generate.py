@@ -17,7 +17,13 @@
    * ``tools.cedar``: one rule per declared tool, ``@id("tools.<name>")`` with
      ``@reason_code("policy_match")``, permitting that tool. Money, irreversible and external_send
      tools still ask, because the shipped gate set asks for them (§11). Unknown tools get no rule, so
-     the engine denies them (``unknown_action``).
+     the engine denies them (``unknown_action``). The rules have their own file and id prefix, apart
+     from the posture's ``<preset>.<name>`` rules.
+   * ``policy.toml`` and ``posture.cedar``, the posture scaffold of ``--posture`` (§12,
+     :func:`agentgovern.decide.posture.scaffold`; default: the config posture), only when the root has
+     no ``policy.toml``, with ``shadow = true`` (Q28). A ``posture.cedar`` already there with other
+     bytes is ``init_conflict``. A root that has a ``policy.toml`` keeps it; a different ``--posture``
+     is then only a note.
 
 4. **Name** every tool that is still ``unknown``.
 
@@ -32,7 +38,9 @@ the rule that names it. ``--check`` writes nothing and exits 14 when anything is
 **Safety.** Before anything is written, the files as they would be after the change are loaded the way
 the engine loads them (:func:`agentgovern.decide.policy.load.load`). A change after which the policy
 would not load is refused with ``policy_invalid`` and nothing is written. Files are written owner-only
-(0600), the inventory before the rules, so every step on the way loads too.
+(0600; a new root 0700): the manifest first, then the posture rules, the inventory and the tool rules,
+so every step on the way loads too. The command prints the exact change first; ``--dry-run`` and
+``--check`` stop there.
 """
 
 from __future__ import annotations
@@ -57,7 +65,7 @@ from agentgovern.config import parse_toml
 from agentgovern.decide import cedar
 from agentgovern.decide.policy.annotations import ID_PATTERN
 from agentgovern.decide.policy.load import RULES_SUFFIX, Failed, load
-from agentgovern.decide.policy.manifest import MANIFEST, POSTURES
+from agentgovern.decide.policy.manifest import MANIFEST, POSTURES, ManifestError, parse_manifest
 from agentgovern.decide.policy.root import PolicyRoot, resolve_root
 from agentgovern.decide.policy.split import split
 from agentgovern.decide.policy.tools import TOOLS, ToolsError, declared_tools
@@ -728,15 +736,23 @@ def _check_loads(root: PolicyRoot, files: Mapping[str, bytes], settings: Setting
 
 
 def plan(
-    root: PolicyRoot, entries: Sequence[Entry], *, settings: Settings, posture: str, source: str
+    root: PolicyRoot, entries: Sequence[Entry], *, settings: Settings, posture: str | None, source: str
 ) -> Plan:
-    """What ``policy init`` would write for ``entries``. Reads the root; writes nothing."""
+    """What ``policy init`` would write for ``entries``. Reads the root; writes nothing.
+
+    A root with no ``policy.toml`` gets the scaffold of ``posture`` (the config posture when None)
+    with ``shadow = true``; a root that has one keeps it, whatever ``posture`` says.
+    """
     current = _read_root(root.path)
     files = dict(current or {})
+    notes: list[Line] = []
     if MANIFEST not in files:
-        files.update(_scaffold(posture))
+        files.update(_scaffold(files, posture or settings.posture))
+    elif posture is not None:
+        notes.extend(_posture_note(files[MANIFEST], posture))
     old_entries, parsed = _old_entries(files.get(TOOLS))
     planner = _Planner(files, source)
+    planner.lines.extend(notes)
     for entry in entries:
         planner.tool(entry, old_entries.get(entry.name))
     planner.removed(sorted(set(old_entries) - {e.name for e in entries}))
@@ -760,14 +776,40 @@ def plan(
     return Plan(root, source, writes, tuple(planner.lines), creates_root=current is None)
 
 
-def _scaffold(posture: str) -> dict[str, bytes]:
-    """``policy.toml`` and the posture scaffold for a root that has none (§12), with shadow on (Q28)."""
-    raise AgentgovernError(
-        "command_not_available",
-        what=f"The policy root has no {MANIFEST}, and the {posture} posture scaffold is not built yet",
-        now="Nothing was written",
-        next_step=f"Write {MANIFEST} in the policy root, then run this again",
-    )
+def _scaffold(files: Mapping[str, bytes], posture: str) -> dict[str, bytes]:
+    """``policy.toml`` and ``posture.cedar`` of ``posture`` for a root with no manifest (§12), with
+    ``shadow = true`` (Q28). A file already there with other bytes is the owner's: ``init_conflict``."""
+    from agentgovern.decide.posture import scaffold  # noqa: PLC0415 - posture diff is not needed here
+
+    made = scaffold(posture, shadow=True)
+    for name, data in made.items():
+        if name in files and files[name] != data:
+            raise AgentgovernError(
+                "init_conflict",
+                what=f"The policy root has no {MANIFEST}, and its {name} differs from the {posture} preset",
+                now="Nothing was written",
+                next_step=f"Write {MANIFEST} next to your {name}, or move {name} aside, then run this again",
+            )
+    return made
+
+
+def _posture_note(manifest: bytes, chosen: str) -> list[Line]:
+    """A note when ``--posture`` names another posture than the root's manifest, which is kept."""
+    try:
+        written = parse_manifest(manifest.decode("utf-8")).posture
+    except (UnicodeDecodeError, ManifestError):
+        return []  # the load check reports what is wrong with it
+    if written == chosen:
+        return []
+    shown = "no posture" if written is None else f"posture {written}"
+    return [
+        Line(
+            "note",
+            "",
+            f"the policy root already has {MANIFEST} ({shown}), so --posture {chosen} is not applied; "
+            "agentgovern posture diff compares the rules with a preset",
+        )
+    ]
 
 
 # ---- writing ------------------------------------------------------------------------------------
@@ -800,6 +842,14 @@ def apply(plan: Plan) -> None:
                     next_step="Run the command again to see the current plan",
                 )
     if plan.creates_root and plan.writes:
+        if not path.parent.is_dir():
+            raise AgentgovernError(
+                "store_unwritable",
+                what=f"The policy root {path} cannot be created, because {path.parent} does not exist",
+                now="Nothing was written",
+                next_step="Run agentgovern init in the project first, or name an existing directory "
+                "with --policy",
+            )
         make_private_dir(path)
     for w in plan.writes:
         write_file_atomic(path / w.name, w.new)
@@ -824,7 +874,8 @@ def render(plan: Plan, *, cwd: Path) -> str:
     out += [f"  {w.action} {w.name}" for w in plan.writes]
     for line in plan.lines:
         code = f" ({line.code})" if line.code and line.code not in line.message else ""
-        out.append(f"{line.kind} {line.tool}: {line.message}{code}")
+        who = f" {line.tool}" if line.tool else ""
+        out.append(f"{line.kind}{who}: {line.message}{code}")
     for w in plan.writes:
         old = "/dev/null" if w.old is None else f"a/{root}/{w.name}"
         diff = _diff(
@@ -869,8 +920,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     flag = Path(args.home) if getattr(args, "home", None) else None
     store = resolve_store(flag=flag, env=env, cwd=cwd, home=Path.home()).path
     settings = load_settings(store, env)
-    posture = args.posture or settings.posture
-    if posture not in POSTURES:
+    posture: str | None = args.posture
+    if posture is not None and posture not in POSTURES:
         raise AgentgovernError(
             "config_invalid",
             what=f"The posture {posture!r} is not known",

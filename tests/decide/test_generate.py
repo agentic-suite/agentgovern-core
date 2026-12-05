@@ -17,16 +17,19 @@ from pathlib import Path
 
 import pytest
 
+from agentgovern import builders
 from agentgovern.cli import main
 from agentgovern.config import parse_toml
-from agentgovern.decide import generate
-from agentgovern.decide.engine import Settings
+from agentgovern.decide import generate, posture
+from agentgovern.decide.engine import Engine, Settings
 from agentgovern.decide.generate import Entry, rule_id, rule_text
-from agentgovern.decide.policy.annotations import ID_PATTERN
+from agentgovern.decide.policy.annotations import ID_PATTERN, REASON_CODES
 from agentgovern.decide.policy.check import run_check
 from agentgovern.decide.policy.load import Snapshot, load
+from agentgovern.decide.policy.manifest import POSTURES
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
 from agentgovern.decide.policy.tools import declared_tools
+from agentgovern.decision import Decision, Outcome
 from agentgovern.errors import AgentgovernError, ExitCode, reason
 from agentgovern.tool import DeclarationRefused, declaration_of, govern_tools
 
@@ -42,7 +45,7 @@ schema = "agentgovern.cedar-schema.v1"
 default = "ask"
 shadow = true
 """
-DECLARED = ("drop_customer_table", "lookup_order", "refund", "send_receipt")
+DECLARED = ("close_account", "drop_customer_table", "lookup_order", "refund", "send_receipt")
 
 
 @pytest.fixture
@@ -90,6 +93,7 @@ def test_a_list_and_a_factory_give_the_same_tools(shop: Path) -> None:
     assert [generate.tool_name(t) for t in listed] == [
         "refund",
         "lookup_order",
+        "close_account",
         "drop_customer_table",
         "summarize",
         "send_receipt",
@@ -161,7 +165,7 @@ def test_a_tool_list_that_cannot_be_read_is_tools_unresolved(
 
 def test_each_tool_becomes_an_entry_with_its_declared_classes(shop: Path) -> None:
     entries = {e.name: e for e in _tools()}
-    assert sorted(entries) == ["drop_customer_table", "lookup_order", "refund", "send_receipt", "summarize"]
+    assert sorted(entries) == [*DECLARED[:3], "refund", "send_receipt", "summarize"]
     refund = entries["refund"]
     assert (refund.action_class, refund.data_class, refund.human_gate, refund.credential, refund.source) == (
         "money",
@@ -249,6 +253,7 @@ def test_the_first_run_writes_the_inventory_and_one_rule_per_declared_tool(
         assert rule_text(name) in rules
     assert "summarize" not in rules  # unknown tools get no rule, so the engine denies them
     assert _kinds(plan) == {
+        "close_account": "added",
         "drop_customer_table": "added",
         "lookup_order": "added",
         "refund": "added",
@@ -482,6 +487,130 @@ def test_a_refused_declaration_in_the_code_is_named(shop: Path, tmp_path: Path) 
     assert [(x.tool, x.code) for x in notes] == [("refund", "declaration_unsigned")]
 
 
+# ---- a root with no policy: the posture scaffold (§12, Q28) ---------------------------------------
+
+
+def _plan_new(root: PolicyRoot, *, settings: Settings = SETTINGS, chosen: str | None = None) -> generate.Plan:
+    return generate.plan(root, _tools(), settings=settings, posture=chosen, source=f"{SHOP}:TOOLS")
+
+
+@pytest.mark.parametrize("chosen", POSTURES)
+def test_a_root_with_no_policy_gets_the_posture_scaffold_with_shadow_on(
+    shop: Path, tmp_path: Path, chosen: str
+) -> None:
+    root = PolicyRoot(tmp_path / "policy", "env")
+    plan = _plan_new(root, chosen=chosen)
+    assert [w.name for w in plan.writes] == ["policy.toml", "posture.cedar", "tools.toml", "tools.cedar"]
+    generate.apply(plan)
+    assert root.path.stat().st_mode & 0o777 == 0o700
+    assert all((root.path / w.name).stat().st_mode & 0o777 == 0o600 for w in plan.writes)
+    assert _read(root, "policy.toml") == posture.manifest_text(chosen, shadow=True)
+    assert (root.path / "posture.cedar").read_bytes() == posture.preset_bytes(chosen)
+    snap = load(root, SETTINGS)
+    assert isinstance(snap, Snapshot), getattr(snap, "errors", snap)
+    assert (snap.manifest.posture, snap.manifest.shadow) == (chosen, True)
+    assert all(rule.meta.reason_code in REASON_CODES for rule in snap.rules.values())
+    assert {rule_id(name) for name in DECLARED} <= set(snap.rules)
+    report = run_check(root, SETTINGS, cwd=tmp_path)
+    assert report.exit_code is ExitCode.OK, report.items
+    assert [i.level for i in report.items] == ["note"]  # shadow is read, not acted on (Q28)
+
+
+def test_without_a_chosen_posture_the_config_posture_is_scaffolded(shop: Path, tmp_path: Path) -> None:
+    root = PolicyRoot(tmp_path / "policy", "env")
+    generate.apply(_plan_new(root, settings=Settings(posture="strict")))
+    assert _read(root, "policy.toml") == posture.manifest_text("strict", shadow=True)
+
+
+def test_a_rerun_on_a_scaffolded_root_touches_only_the_tool_files(shop: Path, tmp_path: Path) -> None:
+    root = PolicyRoot(tmp_path / "policy", "env")
+    generate.apply(_plan_new(root))
+    scaffolded = {n: (root.path / n).read_bytes() for n in ("policy.toml", "posture.cedar")}
+    plan = generate.plan(
+        root, _tools("TOOLS_PLUS_ONE"), settings=SETTINGS, posture="strict", source=f"{SHOP}:TOOLS_PLUS_ONE"
+    )
+    assert [w.name for w in plan.writes] == ["tools.toml", "tools.cedar"]
+    (note,) = [x for x in plan.lines if x.kind == "note"]
+    assert note.tool == ""
+    assert "posture balanced" in note.message
+    assert "--posture strict is not applied" in note.message
+    generate.apply(plan)
+    assert {n: (root.path / n).read_bytes() for n in scaffolded} == scaffolded
+
+
+def test_a_different_posture_file_without_a_manifest_is_init_conflict(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path, manifest=None)
+    (root.path / "posture.cedar").write_text("// mine\n", encoding="utf-8")
+    with pytest.raises(AgentgovernError) as caught:
+        _plan_new(root)
+    assert caught.value.reason == "init_conflict"
+    assert "posture.cedar" in caught.value.message
+    assert sorted(p.name for p in root.path.iterdir()) == ["posture.cedar"]
+
+
+def test_the_policy_root_is_created_only_inside_an_existing_directory(shop: Path, tmp_path: Path) -> None:
+    root = PolicyRoot(tmp_path / "no-store" / "policy", "store")
+    plan = _plan_new(root)
+    with pytest.raises(AgentgovernError) as caught:
+        generate.apply(plan)
+    assert caught.value.reason == "store_unwritable"
+    assert "agentgovern init" in caught.value.message
+    assert not (tmp_path / "no-store").exists()
+
+
+# ---- acceptance through the real engine (WBS 3.22) -----------------------------------------------
+
+
+def _decide(root: PolicyRoot, tmp_path: Path, name: str, *, settings: Settings = SETTINGS) -> Decision:
+    """The engine's decision for one call of the fixture tool ``name``, as a builder makes the Action."""
+    tool_obj = next(t for t in sys.modules[SHOP].TOOLS if generate.tool_name(t) == name)
+    engine = Engine(tmp_path / "store", settings=settings, env={POLICY_PATH_ENV: str(root.path)})
+    ctx = builders.context(agent="shop", session_id="s-1")
+    action = builders.action_from_tool_call(
+        {"name": name, "args": {}, "id": "call-1"}, tool=tool_obj, ctx=ctx
+    )
+    return engine.decide(action, ctx)
+
+
+@pytest.mark.parametrize("chosen", POSTURES)
+def test_the_generated_policy_asks_on_money_and_irreversible_allows_reads_and_denies_unknown(
+    shop: Path, tmp_path: Path, chosen: str
+) -> None:
+    root = PolicyRoot(tmp_path / "policy", "env")
+    generate.apply(_plan_new(root, chosen=chosen))  # no hand edits
+    got = {
+        name: (d.outcome, d.reason_code, d.matched_rule)
+        for name in ("refund", "close_account", "send_receipt", "lookup_order", "summarize")
+        for d in [_decide(root, tmp_path, name)]
+    }
+    # tool.money is a critical pair, so gate.money and gate.irreversible both ask; the gate names one.
+    assert got["refund"][0] is Outcome.ASK
+    assert got["refund"][2] in {"gate.money", "gate.irreversible"}
+    assert got["close_account"] == (Outcome.ASK, "irreversible_action", "gate.irreversible")
+    assert got["send_receipt"] == (Outcome.ASK, "human_gate_required", "gate.external_send")
+    assert got["lookup_order"][:2] == (Outcome.ALLOW, "policy_match")
+    assert got["summarize"] == (Outcome.DENY, "unknown_action", "engine.unknown_action")
+    decision = _decide(root, tmp_path, "refund")
+    assert decision.policy is not None
+    assert decision.policy.posture == chosen
+    assert decision.shadow is False  # shadow = true is recorded, not acted on until 0.1.0-M4 (Q28)
+
+
+def test_a_rerun_after_adding_a_tool_decides_the_new_tool_by_its_own_rule(shop: Path, tmp_path: Path) -> None:
+    root = PolicyRoot(tmp_path / "policy", "env")
+    generate.apply(_plan_new(root))
+    entries = _tools("TOOLS_PLUS_ONE")
+    generate.apply(
+        generate.plan(root, entries, settings=SETTINGS, posture=None, source=f"{SHOP}:TOOLS_PLUS_ONE")
+    )
+    tag = next(t for t in sys.modules[SHOP].TOOLS_PLUS_ONE if generate.tool_name(t) == "tag_order")
+    engine = Engine(tmp_path / "store", settings=SETTINGS, env={POLICY_PATH_ENV: str(root.path)})
+    ctx = builders.context(agent="shop", session_id="s-1")
+    action = builders.action_from_tool_call({"name": "tag_order", "args": {}}, tool=tag, ctx=ctx)
+    d = engine.decide(action, ctx)
+    assert (d.outcome, d.matched_rule) == (Outcome.ALLOW, "tools.tag_order")
+
+
 # ---- the command --------------------------------------------------------------------------------
 
 
@@ -509,6 +638,24 @@ def test_the_command_writes_the_policy_and_names_unknown_tools(
     assert out.rstrip().endswith("wrote 2 files")
     assert isinstance(load(cli, SETTINGS), Snapshot)
     assert main(["check", "--policy", str(cli.path)]) == 0
+
+
+def test_in_a_store_with_no_policy_the_command_scaffolds_the_store_root(
+    cli: PolicyRoot, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    argv = ["policy", "init", "--from-tools", f"{SHOP}:TOOLS", "--posture", "strict"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "  create directory " in out
+    assert "  create policy.toml\n  create posture.cedar\n  create tools.toml\n  create tools.cedar\n" in out
+    root = PolicyRoot(store / "policy", "store")
+    snap = load(root, SETTINGS)
+    assert isinstance(snap, Snapshot)
+    assert (snap.source, snap.manifest.posture, snap.manifest.shadow) == ("files", "strict", True)
+    assert main(["check"]) == 0  # the store root, as the engine resolves it
+    assert main([*argv, "--check"]) == 0  # nothing pending after the run
 
 
 def test_check_writes_nothing_and_exits_14_while_anything_is_pending(
