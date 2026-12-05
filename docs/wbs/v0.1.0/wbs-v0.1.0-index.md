@@ -42,7 +42,7 @@ A milestone is **closed** only when all of these hold:
 |---|---|---|---|
 | 0.1.0-M0 | Foundation, shared base & CLI | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-12-01) |
 | 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-11-30) |
-| 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Done except 2.17 owner capture (#244) (2026-12-04) |
+| 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | **Done** (2026-12-04) |
 | 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
 | 0.1.0-M4 | Decide: explanations, shadow mode & signed policy | [Part 3](wbs-v0.1.0-part3-controls-supplychain.md) | Not started |
 | 0.1.0-M6 | Approve: lifecycle, card, answers & channels | [Part 4](wbs-v0.1.0-part4-approve.md) | Not started |
@@ -80,10 +80,11 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 
 ## Progress
 
-0.1.0-M0 done (2026-12-01), 0.1.0-M1 done (2026-11-30), 0.1.0-M2 done except the owner's Claude Code capture (#244) (2026-12-04). 0.1.0-M3 is next.
+0.1.0-M0 done (2026-12-01), 0.1.0-M1 done (2026-11-30), 0.1.0-M2 done (2026-12-04). 0.1.0-M3 is next.
 
 ### Checkpoints
 
+- **2026-12-04 — 0.1.0-M2 done.** #244 closed on `feat-v0.1.0`: the owner's local Claude Code 2.1.337 capture is in the golden corpus (`a710c8a7`; scrubbed, gitleaks and trufflehog clean, no personal paths); the scrub and replay fixes it led to (`d096679e`); M2-CR-SES-7 and M2-CR-SES-9 fixed against the capture transcripts (`f716b056`). Gates: 4436 tests pass, 2 skipped; coverage 97.89%; `ruff`, `mypy --strict`, one-of-each, schema check and `uv lock --check` clean. Claude Code stays fixture-verified, not run live (design Q24). Fork parent link not captured (design §10, [CONFIRM]). Learnings in [docs/articles/learnings.md](../../articles/learnings.md).
 - **2026-12-04 — 0.1.0-M2 done except #244.** All work items but 2.17's one local Claude Code capture (#244, owner) on `feat-v0.1.0`. Gates: 4414 tests pass, 2 skipped; coverage 97.89%; `ruff`, `mypy --strict`, one-of-each, schema check, `uv lock --check` and library caps (import 2.4 ms, 9 base deps) clean; LangGraph range CI green; schema `agentgovern.action.v2` (keyed `args_digest`). Code review: 82 findings, 62 fixed, 9 decided by the owner, 3 deferred to M3/M6, 2 moved to #244 ([codereview-log.md](codereview-log.md#010-m2)). Claude Code is fixture-verified, not run live (design Q24). Carried: 10-minute paced soak to 0.1.0-M15.
 - **2026-11-30 — 0.1.0-M1 done.** All work items and the eight standing gates on `feat-v0.1.0` (head `6af07ccb`). Gates: 2937 tests pass, 1 skipped; every M1 record module ≥ 95% coverage; `ruff`, `mypy --strict`, one-of-each, schema stewardship and `gitleaks` clean; CI green. Code review: 67 findings, 60 fixed and 7 closed by design or documented ([codereview-log.md](codereview-log.md#010-m1)). Open for the owner: M1-CR-VER-18 (raw-bytes reject digest) and the design §3.3 wording on keyed digests. Carried to M2: call `recover_transactions` at writer start; coverage-window and recorder-state call sites need the daemon; `init` does not record `recorder-installed`; authorization wiring into tool-call events.
 - **2026-12-01 — 0.1.0-M0 done.** All 17 work items and the eight standing gates on `feat-v0.1.0` (0.D0 `83878303` … 0.14 `ce89bfe9`; review fixes `cb38bb04`…`ae136253`; head `83d71d32`). Gates: 1200 tests pass; coverage 98.62% (≥ 95%); `ruff` and `mypy --strict` clean; one-of-each check clean; GitHub CI green on Python 3.11–3.13 × Linux/macOS plus lint, types, generated, DCO, secrets and no-network (run 46575134723). Code review: 24 findings, 22 fixed with reproducing tests, 2 left for the owner (M0-CR-11 `args_digest` over unredacted arguments; M0-CR-13 project config may loosen security keys), see [codereview-log.md](codereview-log.md). Issues #179–#201 closed.

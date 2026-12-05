@@ -161,3 +161,18 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
   - a scan result names each path scanned and that tool's own exit code;
   - `trufflehog`'s count of what it scanned is read, not assumed;
   - a scan that scanned nothing is a failure, not a pass.
+
+### L12. The transcript fields held; the code around them did not
+
+- **Expected:** the transcript is not a documented contract, so the allow-listed fields might have drifted (design/intake.md §12).
+- **What happened:**
+  - **Fields held:** every assistant line in the capture transcripts, in both sessions and the subagent, had all eight allow-listed paths with the expected types. Every `uuid` is a UUID, every `timestamp` is ISO 8601 in UTC, and every model is a plain model id. Only field names, types and value shapes were read, never content.
+  - **List not used:** the code did not read through its own allow-list. `ALLOW_LIST` was a constant that nothing used, and the paths were written out again in `extract_turn` (M2-CR-SES-7).
+  - **Any text copied:** it copied any string in `uuid`, `timestamp` or `model`, up to 128 characters. A prompt placed there would have reached a record (M2-CR-SES-9).
+  - **Other usage fields:** the `usage` object also carries fields we never read, such as service tier, speed, cache detail and server tool use.
+- **Evidence:** commit `f716b056`; tests `test_extraction_reads_only_the_allow_list`, `test_text_fields_of_another_shape_are_unknown`, `test_real_model_ids_are_kept`.
+- **What changes:**
+  - extraction reads only through `ALLOW_LIST`;
+  - a `uuid`, `timestamp` or `model` of any other shape, or one the redactor would change, is `unknown` and marks the turn as drifted;
+  - test fixtures now use real-shaped ids.
+- **Does not prove:** shapes for providers we did not capture, such as Bedrock or Vertex model ids. They are allowed by the pattern but were not seen.
