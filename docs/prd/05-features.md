@@ -142,7 +142,7 @@ One deterministic function: `(principal, action, resource, context) → Decision
 | ID | Requirement | Priority | Release |
 |---|---|---|---|
 | DE-10 | Policies are written in Cedar: `permit` and `forbid` with annotations (`@id`, `@reason_code`, `@criticality`, tags) and advice (`human_gate = "required"`). No custom policy language. | must | 0.1.0 |
-| DE-11 | Policy is a versioned, reviewable file set loaded from the repo or `AGENTGOVERN_POLICY_PATH`. A malformed policy refuses to load and `agentgovern check` reports line and column; meanwhile every call is denied. | must | 0.1.0 † |
+| DE-11 | Policy is a versioned, reviewable file set loaded from `AGENTGOVERN_POLICY_PATH`, else from the store's `policy/` directory, outside what the agent can write ([PRD 06](06-security-baseline.md)); with no policy files the `[policy] posture` preset applies. A malformed policy refuses to load and `agentgovern check` reports line and column; meanwhile every call is denied. | must | 0.1.0 † |
 | DE-12 | Every decision records `policy_version` and `policy_hash`. An unreviewed policy change is flagged as an event. | must | 0.1.0 † |
 | DE-13 | Context dimensions: tool category, action class, environment, data class, agent class, session state. The same call scores differently across environments and data classes. | must | 0.1.0 |
 | DE-14 | Mandatory human-gate class: irreversible actions (destructive shell, production infrastructure, external sends) default to `ask`; changing that default is an explicit, logged policy change. | must | 0.1.0 |

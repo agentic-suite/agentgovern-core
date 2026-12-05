@@ -7,7 +7,7 @@
 | Group | Commands |
 |---|---|
 | Setup | `init [--posture] [--enforce] [--mcp-proxy] [--profile] [--pack] [--service] [--set k=v] [--dry-run]`, `uninstall`, `doctor [--explain] [--backup] [--upgrade-state]`, `config explain`, `channels`, `selftest`, `runbook [--section]`, `demo [--purge]` |
-| Decide | `evaluate`, `explain`, `check [--strict]`, `posture diff`, `compile --target`, `test`, `lint`, `pack validate\|test\|list\|info`, `freeze declare\|list\|lift`, `manifest submit\|show\|revoke`, `report manifests`, `policy sign\|verify`, `rules list\|test`, `backtest`, `suggest-policy`, `draft` |
+| Decide | `evaluate`, `explain`, `check [--strict]`, `posture diff`, `compile --target`, `test`, `lint`, `pack validate\|test\|list\|info`, `freeze declare\|list\|lift`, `manifest submit\|show\|revoke`, `report manifests`, `policy init --from-tools\|sign\|verify`, `rules list\|test`, `backtest`, `suggest-policy`, `draft` |
 | Approve | `ask [--exec\|--file\|--spool-dir]`, `approve <id>`, `deny <id> --reason`, `pending`, `checkpoint --ask <id> --wait`, `grant list\|revoke`, `approvers init`, `reload`, `export --request`, `train`, `conformance approvals` |
 | Credentials | `credential ref\|run\|revoke\|scan\|import\|posture` |
 | Supply chain | `lock`, `lock --update`, `lock verify`, `canary plant\|list\|remove` |

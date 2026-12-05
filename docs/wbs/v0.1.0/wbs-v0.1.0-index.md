@@ -65,7 +65,7 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 |---|---|
 | 0.1.0-M0 | 22 (all closed) |
 | 0.1.0-M1 | 24 (all closed) |
-| 0.1.0-M2 | 28 (27 closed; #244 open) |
+| 0.1.0-M2 | 28 (all closed) |
 | 0.1.0-M3 | 22 |
 | 0.1.0-M4 | 11 |
 | 0.1.0-M6 | 27 |

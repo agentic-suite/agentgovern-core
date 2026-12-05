@@ -229,7 +229,7 @@ For each frame, on one worker thread, in this order:
 
 ### 7.4 Decide before M3 (Q1)
 
-M3 builds the Cedar engine. M2 needs a decision on every action anyway. **Recommended:** `decide/engine.py` defines the one `Decider` seam, and M2's only implementation returns `deny` with `policy_unavailable` for every action (DE-11: no policy loaded means every call is denied). This builds no throwaway rule logic that would become a second decision path (I10). The cost is that the 2.22 acceptance "a tool declared `irreversible` asks with no policy written" can only be proven once M3 exists. The WBS moves that one check to M3 (the human-gate default is DE-14, M3 work anyway).
+M3 builds the Cedar engine. M2 needs a decision on every action anyway. **Recommended:** `decide/engine.py` defines the one `Decider` seam, and M2's only implementation returns `deny` with `policy_unavailable` for every action (DE-11: no policy loaded means every call is denied). This builds no throwaway rule logic that would become a second decision path (I10). The cost is that the 2.22 acceptance "a tool declared `irreversible` asks with no policy written" can only be proven once M3 exists. The WBS moves that one check to M3 (the human-gate default is DE-14, M3 work anyway). M3 changes this: with no policy files the `[policy] posture` preset applies ([decide.md](decide.md) Q3).
 
 ### 7.5 Backpressure, soak, M1 carry-overs
 
