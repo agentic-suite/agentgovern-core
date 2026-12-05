@@ -307,14 +307,35 @@ def _map(  # noqa: PLR0913 - one result and everything needed to read it
 ) -> list[Candidate]:
     errors = list(result.diagnostics.errors)
     decision = result.decision.value
-    if errors or decision not in ("Allow", "Deny"):
-        return [_failed(errors, handle, request, on_error)]
     reasons = sorted(result.diagnostics.reasons)
+    if errors or decision not in ("Allow", "Deny"):
+        failed = _failed(errors, handle, request, on_error)
+        if decision != "Deny" or failed.reason_code != "policy_evaluation_error":
+            return [failed]
+        # Cedar skips the erroring rule, but a forbid it names in a Deny did match. It stays a candidate
+        # beside the fault, so a fault that would only ask (on_error = "ask") never loosens it (§4.2).
+        return [
+            failed,
+            *_matched(phase, handle, reasons, decision=decision, request=request, on_error=on_error),
+        ]
     if not reasons:
         if phase == "gate":
             return []
         code = "default_deny" if default is Outcome.DENY else "default_ask"
         return [Candidate(default, code, f"engine.{code}", _risk(request), RuleKind.DEFAULT, request=request)]
+    return _matched(phase, handle, reasons, decision=decision, request=request, on_error=on_error)
+
+
+def _matched(  # noqa: PLR0913 - one result and everything needed to read it
+    phase: Phase,
+    handle: PolicyHandle,
+    reasons: Sequence[str],
+    *,
+    decision: str,
+    request: Request,
+    on_error: failure.OnError,
+) -> list[Candidate]:
+    """One candidate per rule Cedar names in ``reasons``; fail closed when one does not fit."""
     out: list[Candidate] = []
     for rule_id in reasons:
         info = handle.rules.get(rule_id)

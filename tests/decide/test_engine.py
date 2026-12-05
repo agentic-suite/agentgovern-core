@@ -238,6 +238,20 @@ def test_a_forbid_denies(handles: cedar.Handles) -> None:
     assert (d.outcome, d.matched_rule, d.criticality) == (Outcome.DENY, "deny.drop", Criticality.CRITICAL)
 
 
+@pytest.mark.parametrize("on_error", ["deny", "ask"])
+def test_a_rule_that_fails_to_evaluate_never_loosens_a_forbid_that_matched(on_error: failure.OnError) -> None:
+    """M3-CR-ENG-1: the forbid wins, also when the evaluation error would only ask (DE-2, R-1)."""
+    text = OWNER + (
+        '\n@id("allow.audit") @reason_code("policy_match")\n'
+        "permit (principal, action, resource) when { context.risk * 4611686018427387904 > 0 };\n"
+    )
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    d = decide(make_engine(loaded, settings=Settings(on_error=on_error)), make_action("db", "drop"))
+    assert (d.outcome, d.reason_code, d.matched_rule) == (Outcome.DENY, "policy_match", "deny.drop")
+    read = decide(make_engine(loaded, settings=Settings(on_error=on_error)), make_action("fs", "read"))
+    assert (read.outcome.value, read.reason_code) == (on_error, "policy_evaluation_error")
+
+
 @pytest.mark.parametrize(("default", "code"), [(Outcome.DENY, "default_deny"), (Outcome.ASK, "default_ask")])
 def test_no_rule_is_the_manifest_default(handles: cedar.Handles, default: Outcome, code: str) -> None:
     d = decide(make_engine(handles, default=default), make_action("fs", "delete"))

@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from agentgovern.decide import cedar, schema
+from agentgovern.decide import cedar, failure, schema
 from agentgovern.decide.candidate import Request, RuleKind
+from agentgovern.decide.combine import combine
 from agentgovern.decision import Criticality, Outcome
 
 pytestmark = pytest.mark.req("DE-10", "DE-2", "DE-7")
@@ -276,6 +277,40 @@ def test_an_evaluation_error_fails_closed_naming_the_rule() -> None:
     assert outcomes(cands) == [("deny", "deny.overflow", "policy_evaluation_error")]
     asked = cedar.evaluate(loaded, request("fs.read"), default=Outcome.DENY, on_error="ask")
     assert outcomes(asked) == [("ask", "deny.overflow", "policy_evaluation_error")]
+
+
+MATCHED_FORBID_AND_ERROR = """
+@id("deny.drop") @reason_code("irreversible_action") @criticality("critical")
+forbid (principal, action == Agentgovern::Action::"db.drop", resource);
+
+@id("allow.audit") @reason_code("policy_match")
+permit (principal, action, resource) when { context.risk * 3074457345618258603 > 0 };
+"""
+
+
+@pytest.mark.parametrize("on_error", ["deny", "ask"])
+def test_a_forbid_that_matched_is_kept_next_to_an_evaluation_error(on_error: failure.OnError) -> None:
+    """M3-CR-ENG-1: Cedar says Deny for the forbid that matched and an error for another rule. The
+    forbid stays a candidate, so a fault that would only ask never loosens it (DE-2, §5.4)."""
+    owner = MATCHED_FORBID_AND_ERROR
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=owner, gate_text="")
+    cands = cedar.evaluate(loaded, request("db.drop", risk=4), default=Outcome.DENY, on_error=on_error)
+    assert ("deny", "deny.drop", "irreversible_action") in outcomes(cands)
+    assert (on_error, "allow.audit", "policy_evaluation_error") in outcomes(cands)  # the fault stays visible
+    winner = combine(cands)
+    assert (winner.outcome, winner.rule) == (Outcome.DENY, "deny.drop")
+
+
+def test_an_error_next_to_a_satisfied_permit_still_fails_closed_alone() -> None:
+    """An Allow with an error: the erroring rule may be a forbid Cedar skipped, so no permit is kept."""
+    text = (
+        '@id("deny.overflow") @reason_code("policy_match")\n'
+        "forbid (principal, action, resource) when { context.risk * 3074457345618258603 > 0 };\n"
+        '@id("allow.all") @reason_code("policy_match") permit (principal, action, resource);'
+    )
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    cands = cedar.evaluate(loaded, request("fs.read", risk=4), default=Outcome.DENY, on_error="ask")
+    assert outcomes(cands) == [("ask", "deny.overflow", "policy_evaluation_error")]
 
 
 def test_a_request_that_does_not_fit_the_schema_is_engine_unavailable(handles: cedar.Handles) -> None:
