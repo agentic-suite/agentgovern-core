@@ -200,6 +200,8 @@ A reload of a policy that already failed the same way writes no second `policy-l
 
 A policy event the ledger refuses for good (`record_too_large`, `event_invalid`, `event_type_unregistered`) is not kept queued, where it would refuse every later decision. It is dropped, and a `recording-gap` stands in its place: `cause: "policy_event_refused"`, `event` (the type dropped), `reason` (the refusal) and `policy` (`{version, hash}` of the policy it was about). `verify` reports the ledger as incomplete. Any other failure leaves the events queued.
 
+A decision made in another process (a library `decision` frame) names its policy. When the daemon holds another one it reads the files first, so the ledger explains that policy before the decision. When the files changed again before the frame arrived, no event of this ledger explains the policy the decision used; a `recording-gap` with `cause: "policy_not_recorded"` and `policy` (`{version, hash}`) is then written before the decision, once per policy, and `verify` reports the ledger as incomplete.
+
 A reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1.
 
 `agentgovern reload` prints the load errors as `agentgovern check` does, the events written, the posture in force and the version in force. It exits 0 when the policy loads and `config` is `same`; 4 when the policy does not load (`policy_unavailable`), when the events were refused (the `refused` reason), when `config` is `changed` or `unreadable` (`config_ambiguous`), and 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload channel: it reads a changed policy at its next decision.

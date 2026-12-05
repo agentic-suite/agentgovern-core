@@ -27,15 +27,16 @@ version this ledger holds, so a policy changed while nothing ran is a ``policy-c
 decision. While that read fails every decision is refused ``audit_sink_error``; it is tried again
 before the next decision, never between a decision and its record. A decision made in another process
 (a library frame) first lets the loader catch up with the files, so the ledger explains the policy it
-names. The ``reload`` phase (``agentgovern reload``, SIGHUP) reads the policy again whatever its
-fingerprint says and writes the events at once.
+names; when the files changed again before the frame arrived, a ``recording-gap`` names that policy as
+not recorded, so it is never left unexplained. The ``reload`` phase (``agentgovern reload``, SIGHUP)
+reads the policy again whatever its fingerprint says and writes the events at once.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -92,6 +93,10 @@ T_POLICY_CHANGED = f"{_P}policy-changed.v1"
 T_POLICY_FAILED = f"{_P}policy-load-failed.v1"
 #: ``recording-gap`` cause for a policy event the ledger refused for good and that was dropped.
 POLICY_EVENT_REFUSED = "policy_event_refused"
+#: ``recording-gap`` cause for a decision made in another process with a policy this ledger never
+#: recorded a load of (the files changed again before its frame arrived).
+POLICY_NOT_RECORDED = "policy_not_recorded"
+_POLICY_GAPS = frozenset({POLICY_EVENT_REFUSED, POLICY_NOT_RECORDED})
 #: Ledger refusals that the same record always gets again (decide §9.5).
 _PERMANENT = frozenset({"record_too_large", "event_invalid", "event_type_unregistered"})
 
@@ -261,11 +266,7 @@ def last_policy_version(ledger: Ledger) -> PolicyVersion | None:
     """The last good policy version ``ledger`` records: a ``policy-loaded`` policy or a ``policy-changed``
     ``to`` (design/decide.md §10.4). Read backward from the tip, a doubling chunk at a time, so a recent
     load costs little; ``None`` when the ledger has none."""
-    tip = ledger.tip
-    hi = -1 if tip is None else tip.seq
-    step = _POLICY_SCAN
-    while hi >= 0:
-        lo = max(0, hi - step + 1)
+    for lo, hi in _chunks(ledger):
         found: PolicyVersion | None = None
         for line in ledger.sink.read(lo, hi):
             if b'"agentgovern.policy-' not in line:  # most records are not policy events: no parse
@@ -275,8 +276,48 @@ def last_policy_version(ledger: Ledger) -> PolicyVersion | None:
                 found = version
         if found is not None:
             return found
-        hi, step = lo - 1, min(step * 2, _POLICY_SCAN_MAX)
     return None
+
+
+def _chunks(ledger: Ledger) -> Iterator[tuple[int, int]]:
+    """``(lo, hi)`` seq ranges from the tip back to 0, a step that doubles up to the cap."""
+    tip = ledger.tip
+    hi = -1 if tip is None else tip.seq
+    step = _POLICY_SCAN
+    while hi >= 0:
+        lo = max(0, hi - step + 1)
+        yield lo, hi
+        hi, step = lo - 1, min(step * 2, _POLICY_SCAN_MAX)
+
+
+def _ledger_explains(ledger: Ledger, digest: str) -> bool:
+    """Whether a policy event or a policy ``recording-gap`` in ``ledger`` names the policy ``digest``.
+
+    Read backward like :func:`last_policy_version`; only lines that hold the digest are parsed. Asked
+    only for a decision made in another process whose policy this pipeline has not seen."""
+    needle = digest.encode()
+    for lo, hi in _chunks(ledger):
+        for line in ledger.sink.read(lo, hi):
+            if needle in line and _explained(json.loads(line)) == digest:
+                return True
+    return False
+
+
+def _explained(record: Mapping[str, Any]) -> str | None:
+    """The policy hash a record explains: a policy event's, or the one a policy gap names."""
+    body = record.get("payload")
+    if not isinstance(body, Mapping):
+        return None
+    kind = record.get("type")
+    if kind == T_POLICY_FAILED:
+        held: object = body.get("hash")
+        return held if isinstance(held, str) else None
+    if kind == GAP_TYPE:
+        named = body.get("policy") if body.get("cause") in _POLICY_GAPS else None
+        held = named.get("hash") if isinstance(named, Mapping) else None
+        return held if isinstance(held, str) else None
+    found = _policy_version(record)
+    return None if found is None else found.hash
 
 
 def _policy_version(record: Mapping[str, Any]) -> PolicyVersion | None:
@@ -369,6 +410,9 @@ class Pipeline:
         self._config_settings = config_settings
         self._loader: PolicyLoader | None = None
         self._policy_queue: list[EventPayload] = []
+        #: Policy hashes this ledger is known to explain: the seed, and every policy event or policy gap
+        #: written since. A hash not here is looked up in the ledger before a gap is written for it.
+        self._explains: set[str] = set()
         self._policy_loader()  # seeded before the first decision can load (decide §10.4)
 
     # ------------------------------------------------------------------ entry
@@ -838,7 +882,7 @@ class Pipeline:
             raise _FrameError("request_id must be text")
         self._catch_up(decision.policy)
         return self._lib_decision_record(
-            action, decision, c, at=at, stage=stage, request_id=request_id, fresh=False
+            action, decision, c, at=at, stage=stage, request_id=request_id, fresh=False, elsewhere=True
         )
 
     def _lib_decision_record(  # noqa: PLR0913 - one keyword per record field
@@ -851,6 +895,7 @@ class Pipeline:
         stage: str,
         request_id: str | None,
         fresh: bool,
+        elsewhere: bool = False,
     ) -> Reply:
         failed = self._policy_events()
         if failed is not None:
@@ -862,6 +907,16 @@ class Pipeline:
         span = self._decision_span(c, action.id, step, decision, at=at, fresh=fresh)
         if isinstance(span, int):  # this decision is already on record
             return Reply(True, {"decision": decision.model_dump(mode="json"), "seq": span})
+        if elsewhere and decision.policy is not None:
+            try:
+                self._unexplained_gap(decision.policy)
+            except Exception:  # the ledger refused or failed: the decision is not recorded either
+                return Reply(
+                    False,
+                    reason="audit_sink_error",
+                    message="The record could not be written.",
+                    recorded=False,
+                )
         shown = decision.outcome in (Outcome.ALLOW, Outcome.ASK, Outcome.REDACT)
         rec = _Rec(
             T_DECISION if shown else T_DENIED,
@@ -974,10 +1029,13 @@ class Pipeline:
         if not isinstance(source, PolicyLoader):
             return None
         try:
-            source.seed(last_policy_version(self._ledger))
+            last = last_policy_version(self._ledger)
+            source.seed(last)
         except Exception:  # the ledger could not be read: no decision can be placed after its policy
             self._policy_failed = self._unseeded = True
             return None
+        if last is not None:
+            self._explains.add(last.hash)
         self._policy_failed = self._unseeded = False
         self._loader = source
         return source
@@ -1026,8 +1084,14 @@ class Pipeline:
             if exc.reason not in _PERMANENT:
                 raise
             return self._write_one_at_a_time()
+        for event in self._policy_queue:
+            self._note_explained(_event_policy(event))
         self._policy_queue.clear()
         return [r.type for r in batch]
+
+    def _note_explained(self, version: Mapping[str, str] | None) -> None:
+        if version is not None:
+            self._explains.add(version["hash"])
 
     def _write_one_at_a_time(self) -> list[str]:
         """Each queued event alone, oldest first; one refused for good becomes a gap. An event leaves the
@@ -1048,6 +1112,7 @@ class Pipeline:
                     extra["policy"] = version
                 self._gap(now, now, POLICY_EVENT_REFUSED, **extra)
                 record = NewRecord(GAP_TYPE, {})
+            self._note_explained(_event_policy(event))  # by its event, or as missing by its gap
             written.append(record.type)
             self._policy_queue.pop(0)
         return written
@@ -1061,13 +1126,25 @@ class Pipeline:
 
     def _catch_up(self, used: PolicyRef | None) -> None:
         """A decision made in another process names its policy. When this store's loader holds another one
-        it reads the files first, so the ledger explains that policy before the decision (§20)."""
+        it reads the files first, so the ledger explains that policy before the decision (§20). If the
+        files moved on again, the policy may still be unexplained: :meth:`_unexplained_gap` says so."""
         loader = self._policy_loader()
         if loader is None or used is None:
             return
         held = loader.result
         if held is None or held.policy.hash != used.hash:
             loader.current()  # never raises (decide §8)
+
+    def _unexplained_gap(self, used: PolicyRef) -> None:
+        """A ``recording-gap`` before a decision made elsewhere whose policy this ledger has no event for,
+        even after catching up: the files changed again before its frame arrived, so the load it used
+        was never seen here (decide §9.5). Written once per policy; nothing is invented about it."""
+        if used.hash in self._explains or _ledger_explains(self._ledger, used.hash):
+            self._explains.add(used.hash)
+            return
+        now = ts_text(self._guard.now())
+        self._gap(now, now, POLICY_NOT_RECORDED, policy={"version": used.version, "hash": used.hash})
+        self._explains.add(used.hash)
 
     def reload_policy(self) -> Reply:
         """Read the policy again whatever its fingerprint says, and write its events now (``agentgovern

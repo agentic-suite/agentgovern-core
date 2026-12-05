@@ -476,6 +476,84 @@ def test_a_decision_made_elsewhere_is_preceded_by_the_event_for_its_policy(tmp_p
     check_used(records)
 
 
+#: A second same-length edit: the hash changes again (v1 -> v2).
+DEMOTE = (b'@criticality("critical")', b'@criticality("high")    ')
+
+
+def test_a_decision_made_with_a_policy_this_ledger_never_loaded_is_preceded_by_a_gap(tmp_path: Path) -> None:
+    """M3-CR-T49-6: the guard decided with v1, the files moved on to v2 before its frame reached the
+    daemon. Catching up writes v2; v1 is then said to be missing, never left unexplained."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)  # the guard's engine in its own process
+    with policy_rig(store) as r:
+        pre(r, 1)  # the daemon holds v0
+        edit(store, ALLOW_READS)  # v1
+        action = make_action()
+        made = elsewhere.decide(action, action.ctx)  # decided with v1 in the other process
+        edit(store, DEMOTE)  # v2, before the frame reaches the daemon
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        again = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="post"))
+        records = r.records()
+    assert made.policy is not None
+    assert (reply.ok, again.ok) == (True, True)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "recording-gap",  # once: the second decision with v1 is explained by it
+        "decision:deny",
+        "decision:deny",
+    ]
+    gap = next(x for x in records if x["type"] == GAP)["payload"]
+    assert gap["cause"] == "policy_not_recorded"
+    assert gap["policy"] == {"version": made.policy.version, "hash": made.policy.hash}
+    loaded = {x["payload"]["policy"]["hash"] for x in records if x["type"] == LOADED}
+    assert made.policy.hash not in loaded
+    default_registry().validate_payload(GAP, gap)
+
+
+def test_a_decision_with_a_policy_loaded_earlier_needs_no_gap(tmp_path: Path) -> None:
+    """The guard lags: it decided with v1, which this ledger already explained before v2 came."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, ALLOW_READS)  # v1
+        pre(r, 2)  # the daemon loads and records v1
+        action = make_action()
+        made = elsewhere.decide(action, action.ctx)  # v1
+        edit(store, DEMOTE)  # v2
+        pre(r, 3)  # the daemon records v2
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        records = r.records()
+    assert reply.ok
+    assert GAP not in [x["type"] for x in records]
+    check_used(records)
+
+
+def test_a_policy_explained_before_a_restart_needs_no_gap(tmp_path: Path) -> None:
+    """A version recorded by an earlier daemon, not the last one, is found in the ledger."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    with policy_rig(store) as r:
+        pre(r, 1)  # v0
+        made = elsewhere.decide(action, action.ctx)  # the guard decides with v0
+        edit(store, ALLOW_READS)
+        pre(r, 2)  # v1 is the last version on record
+    with policy_rig(store) as r:  # a new daemon process: it knows only the last version
+        edit(store, DEMOTE)  # v2
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        records = r.records()
+    assert reply.ok
+    assert GAP not in [x["type"] for x in records]
+    check_used(records)
+
+
 def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
