@@ -290,6 +290,28 @@ def _cmd_rejects_clear(args: argparse.Namespace) -> int:
     return rejects.cmd_clear(args)
 
 
+def _cmd_check(args: argparse.Namespace) -> int:
+    from agentgovern.decide.policy import check  # noqa: PLC0415
+
+    return check.cmd_check(args)
+
+
+def _cmd_posture_diff(args: argparse.Namespace) -> int:
+    from agentgovern.decide import posture  # noqa: PLC0415
+
+    return posture.cmd_diff(args)
+
+
+def _cmd_policy_init(args: argparse.Namespace) -> int:
+    from agentgovern.decide import generate  # noqa: PLC0415
+
+    return generate.cmd_init(args)
+
+
+_POLICY_ROOT_HELP = "policy root (default: AGENTGOVERN_POLICY_PATH, then <store>/policy)"
+_POSTURES = "strict, balanced, permissive"
+
+
 def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the readable form
     reg = CommandRegistry()
 
@@ -355,8 +377,26 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     # Decide
     add("evaluate", "Decide", "Decide one action.", read=True)
     add("explain", "Decide", "Explain a decision.", read=True)
-    add("check", "Decide", "Check policy files.", read=True)
-    add("posture diff", "Decide", "Compare policy against its posture preset.", read=True)
+    add(
+        "check",
+        "Decide",
+        "Check policy files.",
+        read=True,
+        handler=_cmd_check,
+        options=(("--strict", "strict mode (PRD 19)"),),
+        values=(("--policy", _POLICY_ROOT_HELP, False),),
+    )
+    add(
+        "posture diff",
+        "Decide",
+        "Compare policy against its posture preset.",
+        read=True,
+        handler=_cmd_posture_diff,
+        values=(
+            ("--posture", f"preset to compare against: {_POSTURES} (default: the manifest posture)", False),
+            ("--policy", _POLICY_ROOT_HELP, False),
+        ),
+    )
     add("compile", "Decide", "Compile policy to a harness-native artifact.", writes=True)
     add("test", "Decide", "Run policy tests.", read=True)
     add("lint", "Decide", "Lint policy.", read=True)
@@ -368,7 +408,23 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("manifest submit", "Decide", "Submit a task manifest.", writes=True)
     add("manifest show", "Decide", "Show a task manifest.", read=True)
     add("manifest revoke", "Decide", "Revoke a task manifest.", writes=True)
-    add("policy init", "Decide", "Generate policy from declared tools.", writes=True)
+    add(
+        "policy init",
+        "Decide",
+        "Generate policy from declared tools.",
+        writes=True,
+        handler=_cmd_policy_init,
+        options=(("--check", "write nothing; exit 14 when anything is pending"),),
+        values=(
+            (
+                "--from-tools",
+                "module:object that lists the declared tools (imports and runs that module)",
+                False,
+            ),
+            ("--posture", f"posture of a new scaffold: {_POSTURES}", False),
+            ("--policy", _POLICY_ROOT_HELP, False),
+        ),
+    )
     add("policy sign", "Decide", "Sign a policy change.", writes=True)
     add("policy verify", "Decide", "Verify policy signatures.", read=True)
     add("rules list", "Decide", "List rules.", read=True)

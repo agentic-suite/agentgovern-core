@@ -22,7 +22,6 @@ from agentgovern.action import (
 )
 from agentgovern.canonical import canonical_bytes, decimalize
 from agentgovern.config import Capture, Config
-from agentgovern.decide.engine import NoPolicyDecider
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.pipeline import Reply
@@ -33,6 +32,7 @@ from agentgovern.registry import new_run_context
 from tests.intake.hook_support import (
     FixedDecider,
     Rig,
+    no_policy,
     payload,
     raw_event,
     rig,
@@ -79,7 +79,7 @@ def test_guard_allow_is_recorded_before_the_reply(r: Rig) -> None:
 
 
 def test_guard_deny_answers_a_deny_and_records_denied(tmp_path: Path) -> None:
-    with rig(tmp_path / "s", decider=NoPolicyDecider()) as r:
+    with rig(tmp_path / "s", decider=no_policy()) as r:
         reply = pre(r, tool_raw())
         rec = only(r, "denied.v1")
         assert json.loads(reply.payload["answer"])["deny"] == "policy_unavailable"
@@ -681,7 +681,7 @@ def test_sampled_out_sessions_drop_only_ordinary_records_and_summarise(tmp_path:
 
 
 def test_a_denied_call_is_never_sampled_out(tmp_path: Path) -> None:
-    with rig(tmp_path / "s", config=_sampled_config(), decider=NoPolicyDecider()) as r:
+    with rig(tmp_path / "s", config=_sampled_config(), decider=no_policy()) as r:
         pre(r, tool_raw())
         assert len(r.of_type("denied.v1")) == 1
 

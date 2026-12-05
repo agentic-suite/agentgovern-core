@@ -10,19 +10,18 @@ from pathlib import Path
 import pytest
 
 from agentgovern.config import Capture, Config
-from agentgovern.decide.engine import NoPolicyDecider
 from agentgovern.intake import hookclient
 from agentgovern.intake.claude_code.adapter import ClaudeCodeAdapter
 from agentgovern.service.daemon import configured_adapters
 from tests.intake.claude_code.synthetic import pre_tool
-from tests.intake.hook_support import Daemon
+from tests.intake.hook_support import Daemon, no_policy
 
 pytestmark = pytest.mark.req("IN-8", "IN-12")
 
 
 def test_the_hook_client_is_answered_by_the_daemon_and_the_deny_is_recorded(rt: Path, tmp_path: Path) -> None:
     store = tmp_path / "s"
-    with Daemon(store, decider=NoPolicyDecider(), adapters=None) as d:
+    with Daemon(store, decider=no_policy(), adapters=None) as d:
         out, err = io.StringIO(), io.StringIO()
         code = hookclient.main(
             ["claude_code", "guard", "--store", str(store), "--deadline-ms", "5000"],

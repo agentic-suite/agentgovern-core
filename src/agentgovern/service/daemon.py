@@ -106,7 +106,7 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             ledger=ledger,
             intake=intake,
             adapters=_adapters(adapters, adapters_for, config, local_key(ledger)[0]),
-            decider=decider if decider is not None else default_decider(),
+            decider=decider if decider is not None else default_decider(store),
             tracker=SessionTracker(AgentRegistry(store, wall), wall),
             capture=config.capture,
             guard=guard,
