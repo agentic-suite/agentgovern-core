@@ -640,9 +640,7 @@ def test_the_base_policy_allows_the_probe(make_rig: Callable[[str], Rig]) -> Non
 
 
 #: Rows this matrix found failing, each fixed in its own commit; strict, so a mark must go with its fix.
-KNOWN_GAPS = {
-    "a parse error that names a lone dot": "policy/split.py raises IndexError: engine_unavailable",
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 
 def _rows() -> list[Any]:
@@ -780,10 +778,9 @@ def test_fuzzed_policy_roots_never_allow_when_the_load_fails(tmp_path: Path) -> 
         decisions = [engine.decide(probe(pair), run_context()) for pair in ("fs.read", "fs.write", "db.drop")]
         failed = isinstance(loader.result, load_mod.Failed)
         found["failed" if failed else "loaded"] += 1
-        if failed:  # an owner file is broken: every call is denied, never allowed
+        if failed:  # an owner file is broken: every call is denied policy_unavailable, never allowed
             for d in decisions:
-                assert d.outcome is Outcome.DENY, (i, d)
-                assert d.reason_code in ("policy_unavailable", "engine_unavailable"), (i, d)
+                assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable"), (i, d)
     # Most mutations break the policy, and some leave it valid: the run is not vacuous either way.
     assert found["failed"] > _FUZZ_POLICY_ROOTS // 2
     assert found["loaded"] > 0

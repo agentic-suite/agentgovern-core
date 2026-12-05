@@ -139,8 +139,13 @@ def _candidates(token: str) -> list[str]:
 
 
 def _occurrences(text: str, token: str) -> list[int]:
-    """Offsets of ``token`` in ``text`` outside comments; a word token only on word boundaries."""
+    """Offsets of ``token`` in ``text`` outside comments; a word token only on word boundaries.
+
+    An empty token (the part after the dot of ``.``) occurs nowhere.
+    """
     found: list[int] = []
+    if not token:
+        return found
     for lo, hi in _code_spans(text):
         at = text.find(token, lo, hi)
         while at >= 0:

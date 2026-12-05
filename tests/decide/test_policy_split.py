@@ -140,6 +140,23 @@ def test_locate_ignores_tokens_inside_comments() -> None:
     assert position(stmt.text, locate(stmt, "unexpected token `resource`", _reparse)) == (2, 11)
 
 
+@pytest.mark.parametrize(
+    ("text", "message", "column"),
+    [
+        ('gate.@id("a") @reason_code("policy_match")\npermit (principal, action, resource);', "`.`", 5),
+        ('x. @id("a")\npermit (principal, action, resource);', "`.`", 2),
+    ],
+)
+def test_locate_places_a_token_that_ends_in_a_dot(text: str, message: str, column: int) -> None:
+    """A token such as ``.`` has nothing after its last dot; that empty part is not a spelling to
+    search for (found by the fault-matrix fuzz run, where it raised IndexError)."""
+    (stmt,) = split(text)
+    reason = _reparse(stmt.text)
+    assert reason is not None
+    assert message in reason
+    assert _column(stmt, reason) == column
+
+
 # ---- agreement with Cedar (§9.4: the statement count must equal Cedar's policy count) ----------
 
 
