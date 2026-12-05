@@ -84,6 +84,10 @@ def test_check_is_clean_on_each_preset(name: str, tmp_path: Path) -> None:
     assert f"the {name} preset applies" in render(report, cwd=tmp_path)
 
 
+#: A webhook tool declared ``external_send`` on a pair outside the gate's list (§14, D-31).
+WEBHOOK = call("http.post", kind="declared", action_class="external_send")
+
+
 @pytest.mark.parametrize(
     ("name", "case", "outcome", "rule"),
     [
@@ -102,6 +106,9 @@ def test_check_is_clean_on_each_preset(name: str, tmp_path: Path) -> None:
         ("permissive", call("shell.exec"), Outcome.ALLOW, "permissive.allow_all"),
         ("permissive", call("secrets.read"), Outcome.DENY, "permissive.deny_secret_read"),
         ("permissive", call("email.send"), Outcome.ASK, "gate.external_send"),
+        ("strict", WEBHOOK, Outcome.ASK, "gate.external_send"),
+        ("balanced", WEBHOOK, Outcome.ASK, "gate.external_send"),
+        ("permissive", WEBHOOK, Outcome.ASK, "gate.external_send"),
     ],
 )
 def test_presets_decide_as_the_table_says(

@@ -36,20 +36,21 @@ permit (
 )
 when { context.environment == "prod" || context.environment == "unknown" };
 
-// Sends that leave the organization ask: email, every notification channel, and a tool declared as
-// an external send. D-31: external sends (email, chat, webhooks to outside hosts).
+// Sends that leave the organization ask: email, every notification channel, an external-send tool,
+// and any tool declared with the external_send class, whatever pair it names (a webhook declared on
+// http.post). D-31: external sends (email, chat, webhooks to outside hosts); §14.
 @id("gate.external_send")
 @reason_code("human_gate_required")
 @criticality("high")
-permit (
-  principal,
+permit (principal, action, resource)
+when {
   action in [
     Agentgovern::Action::"email.send",
     Agentgovern::Action::"notify",
     Agentgovern::Action::"tool.external_send"
-  ],
-  resource
-);
+  ] ||
+  context.action_class == "external_send"
+};
 
 // Writing, rotating or deleting a secret asks. D-31: secrets write, rotate and revoke.
 @id("gate.secrets_write")

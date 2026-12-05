@@ -9,7 +9,7 @@ make it stricter, because ``deny`` beats ``ask``.
 * ``gate.prod_infra`` (human_gate_required): cloud create, update, deploy, delete, scale and db
   schema_change, drop, truncate, in ``prod`` or ``unknown`` (Q9).
 * ``gate.external_send`` (human_gate_required): ``email.send``, every ``notify.*``,
-  ``tool.external_send``.
+  ``tool.external_send``, and a declared ``external_send`` class on any pair (§14, D-31).
 * ``gate.secrets_write`` (human_gate_required): ``secrets.write``, ``rotate``, ``delete``.
 * ``gate.iam`` (human_gate_required): ``iam.grant``, ``iam.issue_token``.
 * ``gate.money`` (human_gate_required): every payment write, ``tool.money``, a declared ``money`` class.
