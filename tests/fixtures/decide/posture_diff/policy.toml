@@ -1,0 +1,6 @@
+# The 3.11 posture diff fixture (design/decide.md §13): an owner policy scaffolded from balanced, then
+# edited. tests/decide/test_posture_diff.py compares `agentgovern posture diff` on it with expected.txt.
+version = "2026.12.4"
+posture = "balanced"
+schema = "agentgovern.cedar-schema.v1"
+default = "ask"
