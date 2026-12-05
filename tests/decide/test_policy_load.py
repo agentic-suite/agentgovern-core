@@ -176,7 +176,9 @@ def test_a_missing_store_root_applies_the_posture_preset(tmp_path: Path, posture
     assert snap.policy.packs == [gate_pack(GATE_SHA), preset_pack(posture, preset_sha)]
     assert snap.policy.hash == policy_hash(snap.files, gate=GATE_SHA, schema=SCHEMA_SHA)
     assert snap.default is Outcome(PRESET_DEFAULTS[posture])
-    assert snap.rules == {}  # the preset files are empty until WBS 3.10
+    # The preset's rules are owner rules named after it, read from the shipped file (their content: 3.10).
+    assert all(r.startswith(f"{posture}.") for r in snap.rules)
+    assert {r.file for r in snap.rules.values()} <= {label}
 
 
 def test_an_empty_store_root_or_one_with_only_other_files_applies_the_preset(tmp_path: Path) -> None:
