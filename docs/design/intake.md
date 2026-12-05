@@ -475,7 +475,7 @@ class FrameworkAdapter(Protocol):
 - **Registration:** entry-point group `agentgovern.adapters`. The built-ins register through our own `pyproject.toml`.
 - **At load:** the manifest is validated, capability names come from the fixed set, `tested_versions` parses, and names are unique.
 - **Errors:** a config that names an unknown adapter is a config error (`adapter_unknown`, exit 2). An invalid manifest is `adapter_invalid`.
-- **Policy stays out of adapters:** a duplicate-piece rule bans adapters from importing `decide/`.
+- **Policy stays out of adapters:** adapters hold no policy and no Cedar. From `decide/` the Claude Code adapter imports only the refusal renderer, `decide/refusal.py`, which holds no policy, no policy loading and no Cedar ([decide §15](decide.md#15-refusals-323-bx-4-en-1)). The LangGraph guard also imports the `Decider` seam and `default_decider` from `decide/engine.py`, which loads no policy or Cedar code at import. The duplicate-piece check (`scripts/check_one_of_each.py`) enforces that only `decide/cedar.py` imports the Cedar binding; no check enforces the rest.
 
 ## 18. Conformance runner (2.16, IN-82)
 
