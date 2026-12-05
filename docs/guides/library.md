@@ -2,7 +2,7 @@
 
 Call agentgovern from Python code: decide an action, ask for approval, and record runs and steps. No daemon is needed. Source: `src/agentgovern/sdk.py` and `intake/library.py`. Design: [design/intake.md](../design/intake.md) §13. Requirements: IN-30, BX-11.
 
-> **0.1.0-M2 state.** No policy engine is loaded yet, so the default decider denies every action with `policy_unavailable`, and `ask` resolves `deny` with `human_approval_required`. Both change in M3 and M6. `stop` is not in 0.1.0.
+> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). Until approvals exist (M6), an action the policy would ask about is denied with `human_approval_required`, and `ask` resolves `deny` with the same code. `stop` is not in 0.1.0.
 
 ## Install
 
@@ -19,10 +19,12 @@ The base install has fewer than 15 dependencies. The LangGraph adapter is an ext
 | Name | What it is |
 |---|---|
 | `evaluate(action, ctx=None)` | Decide an action and record the decision. Returns a `Decision`. |
+| `enforce(action, ctx=None)` | Decide like `evaluate`. Returns the `Decision` for `allow` and `redact`, otherwise raises `Refused`. |
+| `Refused` | The one exception `enforce` raises. `str(exc)` is the refusal for the model. |
 | `ask(action, ctx=None, *, expires_in=300)` | Ask for approval. Returns an `ApprovalRequest`. |
 | `trace_agent(name, version=None, *, session_id=None, end_user=None)` | One agent run. |
 | `span(kind, name)` | One step of the run. `kind` is `plan`, `tool`, `retrieval`, `memory` or `approval`. |
-| `aevaluate`, `aask` | Async twins. Same code, run off the event loop. |
+| `aevaluate`, `aenforce`, `aask` | Async twins. Same code, run off the event loop. |
 | `tool`, `govern_tools`, `action_from_tool_call`, `context_from_config`, `context` | See [tool declarations](../reference/tool-declaration.md). |
 
 `import agentgovern` never loads the CLI, the service, `doctor`, the Claude Code or LangGraph adapters, `langgraph` or `langchain_core`.
@@ -43,6 +45,20 @@ if decision.outcome != "allow":
 `evaluate` and `ask` do not raise for a failure on the decide path. Any error becomes a deny, never an allow. When the record cannot be written the reason is `audit_sink_error`. A value that is not an `Action` is a deny with `intake_adapter_failed`.
 
 The context used is, in order: the `ctx` you pass, the innermost `trace_agent`, the action's own context.
+
+## Enforce in a custom loop
+
+`enforce` is for an agent loop you write yourself. It raises `agentgovern.Refused` for every outcome except `allow` and `redact`, failures included, after the decision is recorded:
+
+```python
+try:
+    agentgovern.enforce(action)
+    result = run_the_tool()
+except agentgovern.Refused as exc:
+    result = str(exc)            # hand this to the model as the tool result
+```
+
+`str(exc)` is one line: `agentgovern refused this action (<reason_code>). <message> <hint> retryable=<true|false>`. It never holds the call's arguments or the rule id, so the model can read it and choose another action. `exc.refusal` has the same fields (`code`, `outcome`, `message`, `hint`, `retryable`, `retry_after`, `alternatives`), and `exc.decision` is the full `Decision` for your own logs. `retryable=true` means the same call may succeed later unchanged (`engine_unavailable`, `evaluation_timeout`, `session_store_unavailable`, `rate_limited`). Design: [design/decide.md](../design/decide.md) §15.
 
 ```python
 request = agentgovern.ask(action)
@@ -111,4 +127,4 @@ CI runs `scripts/check_library_caps.py`:
 ## Not in 0.1.0
 
 - `stop` is 0.1.1.
-- A real policy engine arrives in 0.1.0-M3, and human approval in 0.1.0-M6. Until then every `evaluate` is a deny and every `ask` resolves `deny`.
+- Human approval arrives in 0.1.0-M6. Until then an action that would ask is denied and every `ask` resolves `deny`.

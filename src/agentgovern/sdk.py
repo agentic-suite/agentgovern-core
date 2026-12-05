@@ -26,8 +26,8 @@ Rules this module keeps:
   and then frees the ledger, so a normal process exit loses no span.
 * ``stop`` is 0.1.1 (IN-30).
 
-Until the policy engine exists (0.1.0-M3) the decider denies every action with ``policy_unavailable``;
-:func:`configure` injects another decider, for tests.
+The decider is the store's policy engine, one per store (``decide.engine.default_decider``, design/decide.md
+§16); :func:`configure` injects another decider, for tests.
 """
 
 from __future__ import annotations

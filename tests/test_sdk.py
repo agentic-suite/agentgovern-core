@@ -78,7 +78,7 @@ def test_evaluate_decides_and_records_the_decision(store: Path) -> None:
     assert rows[0]["ctx"]["session_id"] == "s1"
 
 
-def test_the_default_decider_denies_everything_until_the_engine_exists(tmp_path: Path) -> None:
+def test_the_default_decider_is_the_store_engine_and_denies_without_a_policy(tmp_path: Path) -> None:
     sdk.configure(store=tmp_path / "store")
     try:
         decision = agentgovern.evaluate(make_action())

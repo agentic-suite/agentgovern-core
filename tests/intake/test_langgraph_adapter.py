@@ -18,7 +18,7 @@ from langgraph.types import Command
 from agentgovern.builders import context_from_config
 from agentgovern.clock import SystemClock, TimeGuard
 from agentgovern.context import RunContext
-from agentgovern.decide.engine import default_decider
+from agentgovern.decide.engine import Engine, default_decider
 from agentgovern.decision import Outcome
 from agentgovern.intake.contract import AdapterManifest
 from agentgovern.intake.langgraph import adapter as lg
@@ -156,9 +156,10 @@ def test_refusals_return_an_error_message_and_never_run_the_tool(outcome: Outcom
     assert [d[1].outcome for d in rec.decisions] == [outcome]
 
 
-def test_the_default_decider_denies_everything_until_policy_exists() -> None:
+def test_the_default_decider_is_the_store_engine_and_denies_without_a_policy() -> None:
     counter = Counter()
     guard = lg.LangGraphGuard(recorder=MemoryRecorder(), versions=OK_VERSIONS)
+    assert isinstance(guard._decider, Engine)
     assert type(guard._decider) is type(default_decider())
     out = run_call(guard, make_tools(counter), tool_call("lookup", "c1", order_id="o"))
     assert counter.calls == 0

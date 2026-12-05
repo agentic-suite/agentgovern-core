@@ -2,7 +2,7 @@
 
 Put every tool call of a LangGraph agent through agentgovern by swapping one node. Source: `src/agentgovern/langgraph.py` and `intake/langgraph/` (`toolnode.py`, `adapter.py`, `recorder.py`). Design: [design/intake.md](../design/intake.md) §16. Requirements: IN-31, BX-6.
 
-> **0.1.0-M2 state.** No policy engine is loaded yet, so the default decider denies every call with `policy_unavailable`. A governed node therefore refuses every tool call until the Cedar engine arrives in M3, unless you pass your own `Decider` to the guard (see [Use your own guard](#use-your-own-guard)). The record, the crash resume and the version check work today.
+> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). You can pass your own `Decider` to the guard (see [Use your own guard](#use-your-own-guard)). Until approvals exist (M6), an action the policy would ask about is denied with `human_approval_required` after the pause.
 
 ## Install
 
@@ -65,20 +65,20 @@ Parallel calls and calls inside subgraphs each pass through the guard.
 1. Build the Action and the RunContext from the call and the run config.
 2. If the installed LangGraph is outside the tested range, deny with `adapter_degraded` (below).
 3. Read the record for this call. If the call already has a result, deny with `already_executed`. If it started and has no result, deny with `outcome_unknown`. Neither runs the tool again (see [Crash resume](#crash-resume)).
-4. Ask the decider and record the decision before anything runs.
-5. **Allow:** record `tool.started`, run the tool, record `tool.result`, and return the result.
+4. Ask the decider and record the decision before anything runs. A decider that raises is a deny with `engine_unavailable`.
+5. **Allow, redact:** record `tool.started`, run the tool, record `tool.result`, and return the result. Output scrubbing for `redact` is 0.1.1.
 6. **Deny, rate limit, stop:** return an error `ToolMessage` and do not run the tool.
 7. **Ask:** pause the graph with `interrupt()`. The payload is `{"agentgovern": {"request_id", "action_digest", "card"}}`. On resume the resume value is never read: it is only a pointer. The answer is read from the approval stage by `request_id` and must match `action_digest`. Until the approval stage exists in M6, nothing is found and the call is denied with `human_approval_required`.
 
 Any error in agentgovern's own code is a deny with `intake_adapter_failed`. A failure to open or write the record is a deny with `audit_sink_error`. The tool is never called after an error. The guard opens the store's ledger in your process and writes to it directly.
 
-A refusal is a `ToolMessage` with `status="error"`:
+A refusal is a `ToolMessage` with `status="error"`. Its content is the one line the model reads:
 
 ```
-Refused by agentgovern (<reason_code>). <one sentence from the reason registry>
+agentgovern refused this action (<reason_code>). <message> <hint> retryable=<true|false>
 ```
 
-It never contains the call's arguments. The graph keeps running and the model sees the refusal. Nothing is raised. The reason codes are in [reason-codes.md](../reference/reason-codes.md).
+The message and the hint come from a template per reason code. The content never holds the call's arguments or the rule that matched. `retryable=true` means the same call may succeed later unchanged; otherwise the model should choose another action. The message's `artifact` holds the same refusal as a dict (`code`, `outcome`, `message`, `hint`, `retryable`, `retry_after`, `alternatives`) for your code; LangChain does not send `artifact` to the model. The graph keeps running and nothing is raised. Design: [design/decide.md](../design/decide.md) §15. The reason codes are in [reason-codes.md](../reference/reason-codes.md).
 
 If the tool itself raises, the guard records `tool.result` with `ok: false` and the exception's type name, then re-raises, so your own `handle_tool_errors` setting applies as before. If the tool pauses the graph with its own `interrupt()` (`GraphBubbleUp`), the guard records the result as `is_interrupt: true` and re-raises it untouched. On resume that tool may run again.
 
