@@ -9,7 +9,9 @@ closes the window.
 the events of that engine's policy loader. ``agentgovern reload`` (:func:`cmd_reload`) sends the
 ``reload`` phase over the daemon socket; SIGHUP queues the same reload. Either reads the policy again on
 the worker, whatever its stat fingerprint says, and writes the events at once; the reply says which
-policy is in force, or where it fails to load.
+policy is in force, or where it fails to load. Reload reads policy files only in 0.1.0: when the config's
+``[policy]`` or ``[vocabulary]`` no longer has the digest of the settings in force, the command says a
+restart applies it and exits 4.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import os
 import secrets
 import signal
 import threading
@@ -26,7 +29,7 @@ from typing import Any
 
 from agentgovern.clock import Clock, SystemClock, TimeGuard
 from agentgovern.config import Config
-from agentgovern.decide.engine import Decider, default_decider
+from agentgovern.decide.engine import Decider, Settings, default_decider, load_settings
 from agentgovern.doctor import HIGH_WATER_FILE
 from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
 from agentgovern.intake.pipeline import FALLBACK_TYPES, RELOAD_PHASE, Pipeline, PolicyOpener
@@ -128,7 +131,7 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
         for participant in participants:  # before the first append, lock held (M1 carry-over)
             recover_transactions(ledger, participant)
         intake = open_intake(store, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
-        chosen, policy = _decider(store, decider)
+        chosen, policy, settings = _decider(store, decider)
         pipeline = Pipeline(
             ledger=ledger,
             intake=intake,
@@ -139,6 +142,7 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             guard=guard,
             home=home,
             policy=policy,
+            config_settings=settings,
         )
         service = IntakeService(
             pipeline,
@@ -189,13 +193,16 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
     return 0
 
 
-def _decider(store: Path, given: Decider | None) -> tuple[Decider, PolicyOpener | None]:
-    """The decider to serve, and the policy source whose events the daemon writes: the store's engine and
-    its loader, unless a decider was injected (it reads no policy files)."""
+def _decider(
+    store: Path, given: Decider | None
+) -> tuple[Decider, PolicyOpener | None, Callable[[], Settings] | None]:
+    """The decider to serve, the policy source whose events the daemon writes, and how a reload reads
+    the config's ``[policy]`` and ``[vocabulary]`` now: the store's engine, its loader and the engine's
+    own settings reader, unless a decider was injected (it reads no policy files)."""
     if given is not None:
-        return given, None
+        return given, None, None
     engine = default_decider(store)
-    return engine, engine.policy_source
+    return engine, engine.policy_source, functools.partial(load_settings, engine.store or store, os.environ)
 
 
 # ---- forced policy reload (design/decide.md §9.5, Q13) ------------------------------------------
@@ -285,7 +292,9 @@ def _refused(reply: Mapping[str, Any]) -> AgentgovernError:
 
 
 def _show_reload(body: Mapping[str, Any]) -> int:
-    """Print what the daemon reports, one fact per line; a policy that does not load fails closed."""
+    """Print what the daemon reports, one fact per line, the posture in force always; then fail closed
+    when the policy does not load, when its events are not on record, or when the config's ``[policy]``
+    or ``[vocabulary]`` is not what the daemon decides with (reload reads policy files only in 0.1.0)."""
     if body.get("reloaded") is not True:
         print("the daemon decides with no policy files; nothing was reloaded")
         return ExitCode.OK
@@ -299,17 +308,67 @@ def _show_reload(body: Mapping[str, Any]) -> int:
         if line is not None:
             where += f":{line}:{error.get('column') or 1}"
         print(f"{where}: error {error.get('code')}: {error.get('message')}")
+    refused = body.get("refused")
     names = [str(t).removeprefix("agentgovern.").removesuffix(".v1") for t in body.get("events") or []]
     quiet = "the policy did not change" if loaded else "this failure is already recorded"
-    print("written: " + (", ".join(names) if names else f"nothing; {quiet}"))
+    if isinstance(refused, str):
+        print(f"written: nothing; the ledger refused the policy events ({refused}), so they stay queued")
+    else:
+        print("written: " + (", ".join(names) if names else f"nothing; {quiet}"))
+    policy = body.get("policy") or {}
+    posture = str(policy.get("posture") or "unknown")
+    print(f"posture in force: {posture}")
     if loaded:
-        policy = body.get("policy") or {}
         print(f"{root}: policy {policy.get('version')} ({policy.get('hash')}) is in force")
-        return ExitCode.OK
-    code = _registered(body.get("code"), "policy_unavailable")
-    raise AgentgovernError(
-        code,
-        what=f"The daemon read the policy in {root} again and it does not load",
-        now=f"Every call is denied {code} until a good load",
-        next_step="Fix the places named above; agentgovern check shows the same errors",
+    config = body.get("config")
+    if config in _CONFIG_LINES:
+        print(f"config: {_CONFIG_LINES[config]}")
+    if not loaded:
+        code = _registered(body.get("code"), "policy_unavailable")
+        raise AgentgovernError(
+            code,
+            what=f"The daemon read the policy in {root} again and it does not load",
+            now=f"Every call is denied {code} until a good load",
+            next_step="Fix the places named above; agentgovern check shows the same errors",
+        )
+    if isinstance(refused, str):
+        raise AgentgovernError(
+            _registered(refused, "audit_sink_error"),
+            what="The daemon read the policy again but the ledger refused its policy events",
+            now="They stay queued, and every decision is denied until the ledger takes them",
+            next_step="Run agentgovern doctor to see why the ledger refuses writes",
+        )
+    if config in _CONFIG_LINES:
+        raise _settings_not_in_force(config == "changed", posture)
+    return ExitCode.OK
+
+
+#: What ``agentgovern reload`` prints when the config's settings are not the ones in force.
+_CONFIG_LINES = {
+    "changed": (
+        "the [policy] or [vocabulary] settings changed after the daemon started; a restart applies them"
+    ),
+    "unreadable": "the config cannot be read now; the daemon keeps the settings it started with",
+}
+
+
+def _settings_not_in_force(changed: bool, posture: str) -> AgentgovernError:
+    """The config's ``[policy]`` or ``[vocabulary]`` is not what the daemon decides with (owner decision
+    2026-12-04: exit 4, restart). No registered reason code says "restart needed"; ``config_ambiguous``
+    (the config file and the running daemon disagree) is the closest, so it is used with exit 4."""
+    kept = (
+        "The daemon read its policy files again and still decides with the settings it started with "
+        f"(posture {posture})"
+    )
+    if changed:
+        what = "The [policy] or [vocabulary] settings in the config changed after the daemon started"
+        next_step = "Restart the daemon to apply them; agentgovern reload reads policy files only"
+    else:
+        what = (
+            "The config cannot be read now, so the daemon cannot tell whether its [policy] or [vocabulary] "
+            "settings changed"
+        )
+        next_step = "Fix the config (agentgovern doctor shows the error), then restart the daemon"
+    return AgentgovernError(
+        "config_ambiguous", what=what, now=kept, next_step=next_step, code=ExitCode.FAIL_CLOSED
     )

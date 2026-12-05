@@ -21,17 +21,19 @@ import agentgovern
 from agentgovern import cli, sdk
 from agentgovern.config import Config
 from agentgovern.decide import engine as engine_mod
-from agentgovern.decide.engine import default_decider
+from agentgovern.decide.engine import Settings, default_decider
 from agentgovern.decide.policy.load import PolicyLoader
-from agentgovern.errors import ExitCode
+from agentgovern.errors import AgentgovernError, ExitCode
+from agentgovern.intake import pipeline as pipeline_mod
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
+from agentgovern.intake.pipeline import Pipeline
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.layout import ensure_store
 from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
-from tests.intake.hook_support import Daemon, FakeHook, payload, tool_raw, wait_for
+from tests.intake.hook_support import Daemon, FakeHook, FixedDecider, payload, rig, tool_raw, wait_for
 from tests.intake.test_policy_events import (
     ALLOW_READS,
     BREAK,
@@ -294,6 +296,48 @@ def test_agentgovern_reload_of_a_malformed_policy_names_the_place_and_fails_clos
     assert sequence(d.records())[-1] == "policy-load-failed"
 
 
+RELOADED = {
+    "reloaded": True,
+    "loaded": True,
+    "root": "/p",
+    "events": [],
+    "policy": {"version": "1", "hash": "sha256:ab", "posture": "balanced", "packs": []},
+}
+
+
+def test_reload_whose_events_the_ledger_refused_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
+    """M3-CR-T49-2: the policy loads but its events are not on record: not a success."""
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload({**RELOADED, "refused": "store_full"})
+    out = capsys.readouterr().out
+    assert raised.value.reason == "store_full"
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert "written: nothing; the ledger refused the policy events (store_full)" in out
+    assert "/p: policy 1 (sha256:ab) is in force" in out
+
+
+def test_reload_prints_the_load_errors_when_the_events_were_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = {
+        **RELOADED,
+        "loaded": False,
+        "refused": "audit_sink_error",
+        "code": "policy_unavailable",
+        "errors": [
+            {"code": "policy_invalid", "file": "rules.cedar", "line": 9, "column": 2, "message": "bad"},
+            {"code": "policy_invalid", "file": None, "line": None, "column": None, "message": "3 more"},
+        ],
+    }
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload(body)
+    out = capsys.readouterr().out
+    assert raised.value.reason == "policy_unavailable"  # every call is denied: that comes first
+    assert "/p/rules.cedar:9:2: error policy_invalid: bad" in out
+    assert "/p: error policy_invalid: 3 more" in out
+    assert "written: nothing; the ledger refused the policy events (audit_sink_error)" in out
+
+
 def test_agentgovern_reload_dry_run_sends_nothing(
     rt: Path, tmp_path: Path, fresh: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -307,11 +351,217 @@ def test_agentgovern_reload_dry_run_sends_nothing(
     assert sequence(d.records()) == ["policy-loaded", "decision:allow"]
 
 
+def test_agentgovern_reload_with_a_changed_policy_config_says_to_restart_and_fails_closed(
+    rt: Path,
+    tmp_path: Path,
+    fresh: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M3-CR-T49-3, owner decision 2026-12-04: reload reads policy files only in 0.1.0; a changed
+    ``[policy]`` or ``[vocabulary]`` needs a restart, and reload says so instead of exiting 0."""
+    monkeypatch.chdir(tmp_path)  # no project store above the cwd: the store's config is the one read
+    store = tmp_path / "store"
+    ensure_store(store)
+    config = store / "config.toml"
+    config.write_text('[policy]\nposture = "permissive"\n')
+    config.chmod(0o600)
+    with Daemon(store) as d:
+        pre(d, 1)
+        same = cli.main(["reload"])
+        first = capsys.readouterr()
+        config.write_text('[policy]\nposture = "strict"\n')  # the owner tightens the posture
+        changed = cli.main(["reload"])
+        second = capsys.readouterr()
+        pre(d, 2)
+    assert same == ExitCode.OK, first.err
+    assert "posture in force: permissive" in first.out
+    assert changed == ExitCode.FAIL_CLOSED
+    assert "posture in force: permissive" in second.out  # the running daemon's, not the file's
+    assert "restart the daemon" in second.err.lower()
+    assert "[policy] or [vocabulary]" in second.err
+    assert len([s for s in second.err.strip().split(". ") if s]) == 3  # what, now, next (X-9)
+    used = [x["payload"]["decision"]["policy"]["posture"] for x in decisions(d.records())]
+    assert used == ["permissive", "permissive"]
+
+
+def test_the_reload_reply_says_whether_the_config_settings_changed(tmp_path: Path) -> None:
+    """The daemon compares a digest of the config's [policy] and [vocabulary] with its loader's settings."""
+    store = policy_store(tmp_path)
+    engine = engine_for(store)  # decides with Settings(): balanced, deny, unknown
+    reads: list[Settings | Exception] = [Settings(), Settings(posture="strict"), RuntimeError("bad toml")]
+
+    def now() -> Settings:
+        read = reads.pop(0)
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    with rig(store, decider=engine) as r:
+        r.pipeline = Pipeline(
+            ledger=r.ledger,
+            intake=r.intake,
+            adapters=AdapterRegistry({"fake_hook": r.hook}),
+            decider=engine,
+            tracker=r.tracker,
+            capture=r.config.capture,
+            guard=r.guard,
+            policy=engine.policy_source,
+            config_settings=now,
+        )
+        states = [r.pipeline.handle("reload", {}).payload["config"] for _ in range(3)]
+    assert states == ["same", "changed", "unreadable"]
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [("changed", "changed after the daemon started"), ("unreadable", "cannot be read now")],
+)
+def test_reload_with_config_settings_not_in_force_fails_closed(
+    capsys: pytest.CaptureFixture[str], state: str, said: str
+) -> None:
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload({**RELOADED, "config": state})
+    out = capsys.readouterr().out
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert said in raised.value.message
+    assert "posture in force: balanced" in out
+    assert "/p: policy 1 (sha256:ab) is in force" in out
+
+
+def test_reload_of_a_failed_policy_also_names_a_changed_config(capsys: pytest.CaptureFixture[str]) -> None:
+    body = {**RELOADED, "loaded": False, "code": "policy_unavailable", "errors": [], "config": "changed"}
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload(body)
+    out = capsys.readouterr().out
+    assert raised.value.reason == "policy_unavailable"
+    assert "posture in force: balanced" in out
+    assert "config: the [policy] or [vocabulary] settings changed after the daemon started" in out
+
+
+def test_reload_help_says_it_reloads_policy_only(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["reload", "--help"])
+    assert "Reload policy in the running daemon." in capsys.readouterr().out
+
+
 def test_agentgovern_reload_with_no_daemon_fails_closed(rt: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["reload"]) == ExitCode.FAIL_CLOSED
     err = capsys.readouterr().err
     assert "No daemon answered" in err
     assert "Nothing was reloaded" in err
+
+
+def test_agentgovern_reload_on_a_daemon_that_could_not_read_its_ledger_fails_closed(
+    rt: Path, tmp_path: Path, fresh: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """M3-CR-T49-4 through the socket: the daemon cannot read the last policy version, so it refuses to
+    reload (and to decide) with ``audit_sink_error``; the command says so and exits 4."""
+
+    def unreadable(_ledger: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(pipeline_mod, "last_policy_version", unreadable)
+    _, d = started(tmp_path)
+    with d:
+        code = cli.main(["reload"])
+    err = capsys.readouterr().err
+    assert code == ExitCode.FAIL_CLOSED
+    assert "The daemon did not reload its policy: The last policy version could not be read" in err
+    assert sequence(d.records()) == []
+
+
+def test_agentgovern_reload_of_a_daemon_with_no_policy_files_changes_nothing(
+    rt: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = tmp_path / "store"
+    with Daemon(store, decider=FixedDecider()):
+        code = cli.main(["reload"])
+    assert code == ExitCode.OK
+    assert "the daemon decides with no policy files; nothing was reloaded" in capsys.readouterr().out
+
+
+def test_agentgovern_reload_with_an_unusable_socket_path_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / ("d" * 120)))  # too long for AF_UNIX
+    assert cli.main(["reload"]) == ExitCode.FAIL_CLOSED
+    err = capsys.readouterr().err
+    assert "The daemon socket cannot be used" in err
+    assert "Nothing was reloaded" in err
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason", "said"),
+    [
+        ({"ok": False, "error": {"reason": "audit_sink_error", "message": "m"}}, "audit_sink_error", ": m"),
+        ({"ok": False, "error": {"reason": "no_such_code", "message": "m"}}, "engine_unavailable", ": m"),
+        ({"ok": False, "error": "text"}, "engine_unavailable", ": no reason given"),
+        ({"ok": True, "payload": "text"}, "engine_unavailable", ": no reason given"),
+    ],
+)
+def test_a_reload_reply_that_is_not_a_reload_fails_closed_with_a_registered_reason(
+    rt: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], reason: str, said: str
+) -> None:
+    monkeypatch.setattr(daemon, "request", lambda *_args: reply)
+    args = cli.build_parser().parse_args(["reload"])
+    with pytest.raises(AgentgovernError) as raised:
+        daemon.cmd_reload(args)
+    assert raised.value.reason == reason
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert f"The daemon did not reload its policy{said}" in str(raised.value)
+
+
+def test_a_reload_error_that_is_not_an_object_is_skipped(capsys: pytest.CaptureFixture[str]) -> None:
+    body = {
+        **RELOADED,
+        "errors": ["junk", {"code": "policy_invalid", "file": None, "line": None, "message": "x"}],
+    }
+    assert daemon._show_reload(body) == ExitCode.OK
+    out = capsys.readouterr().out
+    assert "junk" not in out
+    assert "/p: error policy_invalid: x" in out
+
+
+def test_a_sighup_before_the_service_exists_or_on_a_stopped_worker_is_dropped() -> None:
+    """The signal has no caller: before the service exists the first decision reads the policy anyway,
+    and a worker that cannot take the reload leaves it to the next reload or decision."""
+
+    frames: list[dict[str, Any]] = []
+
+    class Stopped:
+        def submit(self, frame: dict[str, Any]) -> Any:
+            frames.append(frame)
+            raise RuntimeError("the worker stopped")
+
+    daemon._reload_on_worker([])
+    stopped: Any = Stopped()
+    daemon._reload_on_worker([stopped])
+    assert [f["phase"] for f in frames] == ["reload"]
+
+
+def test_a_daemon_that_fails_before_it_serves_releases_the_store(tmp_path: Path) -> None:
+    """A failure before the intake opens (here a participant's pending changes cannot be read) puts the
+    signal handlers back and closes the ledger, so the next start can take the store."""
+
+    class Unreadable:
+        def prepare(self, tx_id: str, /, *args: Any, **kwargs: Any) -> None: ...
+        def finalize(self, tx_id: str) -> None: ...
+        def abort(self, tx_id: str) -> None: ...
+
+        def pending(self) -> Any:
+            raise OSError(5, "Input/output error")
+
+    store = policy_store(tmp_path)
+    ensure_store(store)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with pytest.raises(OSError, match="Input/output error"):
+            daemon.serve(store, Config(), participants=[Unreadable()])
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    assert Daemon(store).records() is not None  # the ledger lock was released
 
 
 # ---- library mode with the daemon holding the store ---------------------------------------------

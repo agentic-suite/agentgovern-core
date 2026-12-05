@@ -23,10 +23,14 @@ import pytest
 import agentgovern
 from agentgovern import sdk
 from agentgovern.action import Action
+from agentgovern.config import Config
 from agentgovern.decide.engine import Engine, PolicySource, Settings, default_decider
 from agentgovern.decide.policy import load as load_mod
 from agentgovern.decide.policy.load import PolicyLoader
+from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decision import Outcome
+from agentgovern.errors import AgentgovernError
+from agentgovern.intake import pipeline as pipeline_mod
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
 from agentgovern.intake.registry import AdapterRegistry
@@ -42,7 +46,10 @@ LOADED = "agentgovern.policy-loaded.v1"
 FAILED = "agentgovern.policy-load-failed.v1"
 CHANGED = "agentgovern.policy-changed.v1"
 POLICY_TYPES = (LOADED, FAILED, CHANGED)
+GAP = "agentgovern.recording-gap.v1"
 DECISION_TYPES = ("agentgovern.decision.evaluated.v1", "agentgovern.denied.v1")
+#: A 64 KiB record ceiling (4 x max_record_bytes): a load error list of a few hundred rules is above it.
+SMALL = Config.model_validate({"capture": {"max_record_bytes": 16_384}})
 #: Flips the read rule from allow to deny; the same length, so an in-place edit keeps the file's size.
 ALLOW_READS = (b"permit (principal, action in", b"forbid (principal, action in")
 #: A parse error at rules.cedar:9.
@@ -92,11 +99,11 @@ def engine_for(store: Path) -> Engine:
 
 
 def sequence(records: list[dict[str, Any]]) -> list[str]:
-    """Policy events and decisions in ledger order, short names."""
+    """Policy events, recording gaps and decisions in ledger order, short names."""
     out = []
     for r in records:
         t = r["type"]
-        if t in POLICY_TYPES:
+        if t in (*POLICY_TYPES, GAP):
             out.append(t.removeprefix("agentgovern.").removesuffix(".v1"))
         elif t in DECISION_TYPES:
             out.append("decision:" + r["payload"]["decision"]["outcome"])
@@ -148,10 +155,10 @@ def with_policy(r: Rig, opener: Callable[[], PolicySource | None]) -> None:
 
 
 @contextmanager
-def policy_rig(store: Path, engine: Engine | None = None) -> Iterator[Rig]:
+def policy_rig(store: Path, engine: Engine | None = None, config: Config | None = None) -> Iterator[Rig]:
     """The daemon's pipeline on ``store`` with a real engine and its policy loader."""
     chosen = engine or engine_for(store)
-    with rig(store, decider=chosen) as r:
+    with rig(store, decider=chosen, config=config) as r:
         with_policy(r, chosen.policy_source)
         yield r
 
@@ -278,6 +285,33 @@ def test_a_slow_policy_read_is_not_counted_in_the_decision_budget(
     assert found == ["policy_match", "policy_match"]
 
 
+def test_the_pipeline_reads_the_policy_before_it_asks_the_decider(tmp_path: Path) -> None:
+    """M3-CR-T49-7: the read happens outside the decision (decide §8.3): when the decider is asked, the
+    loader already holds the policy that decision uses, also right after an edit."""
+    store = policy_store(tmp_path)
+    engine = engine_for(store)
+    opened = engine.policy_source()
+    assert isinstance(opened, PolicyLoader)
+    source: PolicyLoader = opened
+    held: list[str | None] = []
+
+    class Spy:
+        def decide(self, action: Action, ctx: Any) -> Any:
+            now = source.result
+            held.append(None if now is None else now.policy.hash)
+            return engine.decide(action, ctx)
+
+    with rig(store, decider=Spy()) as r:
+        with_policy(r, engine.policy_source)
+        pre(r, 1)
+        edit(store, ALLOW_READS)
+        pre(r, 2)
+        records = r.records()
+    used = [d["payload"]["decision"]["policy"]["hash"] for d in decisions(records)]
+    assert len(set(used)) == 2
+    assert held == used
+
+
 def test_the_last_version_is_found_behind_many_records(tmp_path: Path) -> None:
     store = policy_store(tmp_path)
     with policy_rig(store) as r:
@@ -357,6 +391,41 @@ def test_a_decider_with_no_policy_files_has_nothing_to_reload(tmp_path: Path) ->
     assert plain.payload == none.payload == fixed.payload == {"reloaded": False}
 
 
+@pytest.mark.parametrize("fails", [2, 1000])
+def test_a_failed_read_of_the_last_policy_version_refuses_decisions_until_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int
+) -> None:
+    """M3-CR-T49-4: the engine still decides, so an unseeded loader must not let a decision be recorded
+    with no policy event before it, and a late seed must not drop the events that decision used."""
+    store = policy_store(tmp_path)
+    real = pipeline_mod.last_policy_version
+    calls = {"n": 0}
+
+    def flaky(ledger: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] <= fails:
+            raise OSError(5, "Input/output error")  # a failed read of an old ledger segment
+        return real(ledger)
+
+    monkeypatch.setattr(pipeline_mod, "last_policy_version", flaky)
+    with policy_rig(store) as r:
+        replies = [pre(r, n) for n in (1, 2, 3)]
+        reload = r.pipeline.handle("reload", {})
+        records = r.records()
+    answers = [json.loads(x.payload["answer"] or "{}").get("deny") for x in replies]
+    if fails == 2:  # at construction and before the first decision: only that decision is refused
+        assert [x.recorded for x in replies] == [False, True, True]
+        assert answers == ["audit_sink_error", None, None]
+        assert sequence(records) == ["policy-loaded", "decision:allow", "decision:allow"]
+        assert reload.ok
+    else:
+        assert [x.recorded for x in replies] == [False, False, False]
+        assert answers == ["audit_sink_error"] * 3
+        assert sequence(records) == []
+        assert (reload.ok, reload.reason) == (False, "audit_sink_error")
+    check_used(records)
+
+
 def test_a_policy_that_cannot_be_opened_is_engine_unavailable_and_is_tried_again(tmp_path: Path) -> None:
     store = policy_store(tmp_path)
     engine = engine_for(store)
@@ -434,8 +503,245 @@ def test_a_decision_made_elsewhere_is_preceded_by_the_event_for_its_policy(tmp_p
     check_used(records)
 
 
-def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
+#: A second same-length edit: the hash changes again (v1 -> v2).
+DEMOTE = (b'@criticality("critical")', b'@criticality("high")    ')
+
+
+def test_a_decision_made_with_a_policy_this_ledger_never_loaded_is_preceded_by_a_gap(tmp_path: Path) -> None:
+    """M3-CR-T49-6: the guard decided with v1, the files moved on to v2 before its frame reached the
+    daemon. Catching up writes v2; v1 is then said to be missing, never left unexplained."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)  # the guard's engine in its own process
+    with policy_rig(store) as r:
+        pre(r, 1)  # the daemon holds v0
+        edit(store, ALLOW_READS)  # v1
+        action = make_action()
+        made = elsewhere.decide(action, action.ctx)  # decided with v1 in the other process
+        edit(store, DEMOTE)  # v2, before the frame reaches the daemon
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        again = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="post"))
+        records = r.records()
+    assert made.policy is not None
+    assert (reply.ok, again.ok) == (True, True)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "recording-gap",  # once: the second decision with v1 is explained by it
+        "decision:deny",
+        "decision:deny",
+    ]
+    gap = next(x for x in records if x["type"] == GAP)["payload"]
+    assert gap["cause"] == "policy_not_recorded"
+    assert gap["policy"] == {"version": made.policy.version, "hash": made.policy.hash}
+    loaded = {x["payload"]["policy"]["hash"] for x in records if x["type"] == LOADED}
+    assert made.policy.hash not in loaded
+    default_registry().validate_payload(GAP, gap)
+
+
+def test_a_decision_with_a_policy_loaded_earlier_needs_no_gap(tmp_path: Path) -> None:
+    """The guard lags: it decided with v1, which this ledger already explained before v2 came."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, ALLOW_READS)  # v1
+        pre(r, 2)  # the daemon loads and records v1
+        action = make_action()
+        made = elsewhere.decide(action, action.ctx)  # v1
+        edit(store, DEMOTE)  # v2
+        pre(r, 3)  # the daemon records v2
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        records = r.records()
+    assert reply.ok
+    assert GAP not in [x["type"] for x in records]
+    check_used(records)
+
+
+def test_a_policy_explained_before_a_restart_needs_no_gap(tmp_path: Path) -> None:
+    """A version recorded by an earlier daemon, not the last one, is found in the ledger."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    with policy_rig(store) as r:
+        pre(r, 1)  # v0
+        made = elsewhere.decide(action, action.ctx)  # the guard decides with v0
+        edit(store, ALLOW_READS)
+        pre(r, 2)  # v1 is the last version on record
+    with policy_rig(store) as r:  # a new daemon process: it knows only the last version
+        edit(store, DEMOTE)  # v2
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        records = r.records()
+    assert reply.ok
+    assert GAP not in [x["type"] for x in records]
+    check_used(records)
+
+
+def test_a_policy_said_missing_before_a_restart_gets_no_second_gap(tmp_path: Path) -> None:
+    """The gap is on record: a new daemon finds it in the ledger and writes no second one."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    with policy_rig(store) as r:
+        pre(r, 1)  # v0
+        edit(store, ALLOW_READS)  # v1
+        made = elsewhere.decide(action, action.ctx)
+        edit(store, DEMOTE)  # v2
+        decided = made.model_dump(mode="json")
+        assert r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre")).ok
+    with policy_rig(store) as r:  # a new daemon process
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="post"))
+        records = r.records()
+    assert reply.ok
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "recording-gap",
+        "decision:deny",
+        "policy-loaded",  # the new daemon's load of v2: the version it was seeded with
+        "decision:deny",  # v1 again: the gap on record explains it
+    ]
+
+
+def test_a_decision_made_while_the_policy_failed_is_explained_by_the_failure_on_record(
+    tmp_path: Path,
+) -> None:
+    """A guard decided while the files did not load; the daemon recorded that failure, then restarted
+    with the files fixed. The failure it finds in the ledger explains the decision: no gap."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        made = elsewhere.decide(action, action.ctx)  # fail closed, with the failed files' digest
+        r.pipeline.handle("reload", {})  # the daemon records the same failure
+    edit(store, (BREAK[1], BREAK[0]))  # fixed again
+    with policy_rig(store) as r:  # a new daemon process: it knows only the last good version
+        decided = made.model_dump(mode="json")
+        reply = r.pipeline.handle("pre", library_frame("decision", action, decision=decided, stage="pre"))
+        records = r.records()
+    assert made.policy is not None
+    assert made.policy.version == "unavailable"
+    assert reply.ok
+    assert GAP not in [x["type"] for x in records]
+    assert sequence(records)[-1] == "decision:deny"
+    check_used(records)
+
+
+def test_a_gap_that_cannot_be_written_refuses_the_decision_and_the_next_try_writes_both(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, ALLOW_READS)
+        made = elsewhere.decide(action, action.ctx)
+        edit(store, DEMOTE)
+        frame = library_frame("decision", action, decision=made.model_dump(mode="json"), stage="pre")
+
+        def disk_full(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(r.ledger, "append_reserved", disk_full)
+        refused = r.pipeline.handle("pre", frame)
+        monkeypatch.undo()
+        reply = r.pipeline.handle("pre", frame)
+        records = r.records()
+    assert (refused.ok, refused.reason, refused.recorded) == (False, "audit_sink_error", False)
+    assert reply.ok
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "recording-gap",
+        "decision:deny",
+    ]
+
+
+@pytest.mark.parametrize("failing", ["policy events", "decision record"])
+def test_a_library_decision_the_ledger_cannot_take_is_refused_and_written_once_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)
+    action = make_action()
+    made = elsewhere.decide(action, action.ctx)
+    frame = library_frame("decision", action, decision=made.model_dump(mode="json"), stage="pre")
+    with policy_rig(store) as r:
+        target = r.ledger if failing == "policy events" else r.intake
+        name = "append_batch" if failing == "policy events" else "append"
+
+        def disk_full(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(target, name, disk_full)
+        refused = r.pipeline.handle("pre", frame)
+        monkeypatch.undo()
+        reply = r.pipeline.handle("pre", frame)
+        records = r.records()
+    assert (refused.ok, refused.reason) == (False, "audit_sink_error")
+    assert reply.ok
+    assert sequence(records) == ["policy-loaded", "decision:allow"]
+    check_used(records)
+
+
+def test_the_last_good_version_is_found_behind_a_load_failure(tmp_path: Path) -> None:
+    """A failure at the tip is no version: a restart is seeded with the last policy that loaded."""
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        r.pipeline.handle("reload", {})
+        found = last_policy_version(r.ledger)
+        records = r.records()
+    assert sequence(records) == ["policy-loaded", "decision:allow", "policy-load-failed"]
+    good = policy_records(records)[0]["payload"]["policy"]
+    assert found is not None
+    assert (found.version, found.hash) == (good["version"], good["hash"])
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": LOADED, "payload": None},
+        {"type": LOADED, "payload": {"policy": {"version": 1, "hash": None}}},
+        {"type": CHANGED, "payload": {"to": "v1"}},
+        {"type": FAILED, "payload": {"hash": 5}},
+        {"type": GAP, "payload": {"cause": "spool_overflow", "policy": {"hash": "sha256:ab"}}},
+        {"type": GAP, "payload": {"cause": "policy_not_recorded", "policy": "sha256:ab"}},
+        {"type": "agentgovern.denied.v1", "payload": {"decision": {"policy": {"hash": "sha256:ab"}}}},
+    ],
+    ids=["no-payload", "not-text", "no-to", "failed-not-text", "other-gap", "gap-no-policy", "decision"],
+)
+def test_a_record_that_names_no_policy_in_the_expected_place_explains_none(record: dict[str, Any]) -> None:
+    """The ledger is read line by line (a tampered or foreign line included): only a policy event or a
+    policy gap, in the shape its schema gives, explains a policy."""
+    assert pipeline_mod._explained(record) is None
+    assert pipeline_mod._policy_version(record) is None
+
+
+#: Failures that pass: the next record may be taken, so the events stay queued.
+TRANSIENT = (
+    OSError("disk full"),
+    AgentgovernError(
+        "store_full", what="The store is full", now="Nothing was written", next_step="Free space"
+    ),
+)
+
+
+@pytest.mark.parametrize("failure", TRANSIENT, ids=["oserror", "store_full"])
+def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     store = policy_store(tmp_path)
     with policy_rig(store) as r:
@@ -445,7 +751,7 @@ def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
         def flaky(records: Any) -> Any:
             calls["n"] += 1
             if calls["n"] == 1:
-                raise OSError("disk full")
+                raise failure
             return real(records)
 
         monkeypatch.setattr(r.ledger, "append_batch", flaky)
@@ -456,6 +762,162 @@ def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
         pre(r, 2)
         records = r.records()
     assert sequence(records) == ["policy-loaded", "decision:allow"]  # once: not lost, not twice
+
+
+def add_bad_rules(store: Path, n: int) -> bytes:
+    """Append ``n`` rules with no annotations (two load errors each); returns the bytes before."""
+    path = store / "policy" / "rules.cedar"
+    before = path.read_bytes()
+    path.write_bytes(before + b"\n" + b"permit (principal, action, resource);\n" * n)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    return before
+
+
+def restore_rules(store: Path, data: bytes) -> None:
+    path = store / "policy" / "rules.cedar"
+    path.write_bytes(data)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+
+def test_a_load_with_many_errors_writes_a_bounded_failure_and_later_decisions_are_recorded(
+    tmp_path: Path,
+) -> None:
+    """M3-CR-T49-2: an event listing every error is above the ledger ceiling and would block the queue."""
+    store = policy_store(tmp_path)
+    with policy_rig(store, config=SMALL) as r:
+        pre(r, 1)
+        good = add_bad_rules(store, 400)
+        full = load_mod.load(PolicyRoot(store / "policy", "store"), Settings())
+        denied = pre(r, 2)
+        reloaded = r.pipeline.handle("reload", {})
+        restore_rules(store, good)
+        allowed = pre(r, 3)
+        records = r.records()
+    assert denied.recorded
+    assert json.loads(denied.payload["answer"])["deny"] == "policy_unavailable"
+    assert allowed.recorded
+    assert allowed.payload["answer"] == ""  # an allow: the fixed policy decides again
+    assert isinstance(full, load_mod.Failed)
+    total = len(full.errors)
+    listed = load_mod.EVENT_ERRORS
+    assert total > listed
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "policy-loaded",
+        "decision:allow",
+    ]
+    errors = policy_records(records)[1]["payload"]["errors"]
+    assert errors[:listed] == [e.model_dump(mode="json") for e in full.errors[:listed]]
+    (summary,) = errors[listed:]  # every error left out has one code here
+    assert summary["code"] == "policy_invalid"
+    assert summary["file"] is None
+    assert summary["message"].startswith(f"{total - listed} more policy_invalid errors are not listed")
+    assert f"({total} errors in all)" in summary["message"]
+    # the reload reply is bounded the same way, so it fits a socket frame
+    assert reloaded.ok
+    assert reloaded.payload["errors"] == errors
+    check_events(records)
+    check_used(records)
+
+
+def test_a_policy_event_the_ledger_refuses_for_good_becomes_a_gap_and_decisions_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3-CR-T49-2: a refusal that the same record always gets (too large, invalid) is not kept queued."""
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        real = r.ledger.append_batch
+
+        def refuse_loaded(records: Any) -> Any:
+            if any(x.type == LOADED for x in records):
+                raise AgentgovernError(
+                    "record_too_large", what="Too large", now="Nothing was written", next_step="Cut it"
+                )
+            return real(records)
+
+        monkeypatch.setattr(r.ledger, "append_batch", refuse_loaded)
+        first = pre(r, 1)
+        second = pre(r, 2)
+        records = r.records()
+    assert (first.recorded, second.recorded) == (True, True)
+    assert sequence(records) == ["recording-gap", "decision:allow", "decision:allow"]
+    gap = next(x for x in records if x["type"] == GAP)["payload"]
+    used = decisions(records)[0]["payload"]["decision"]["policy"]
+    assert gap["cause"] == "policy_event_refused"
+    assert (gap["event"], gap["reason"]) == (LOADED, "record_too_large")
+    assert gap["policy"] == {"version": used["version"], "hash": used["hash"]}
+    default_registry().validate_payload(GAP, gap)
+
+
+@pytest.mark.parametrize("failure", TRANSIENT, ids=["oserror", "store_full"])
+def test_a_transient_refusal_in_a_refused_batch_keeps_the_rest_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """After a permanent refusal each event is written alone; a transient failure there loses nothing."""
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        r.pipeline.handle("reload", {})  # the failure is written
+        edit(store, (BREAK[1], BREAK[0]))
+        edit(store, ALLOW_READS)  # loaded and changed are queued together
+        real = r.ledger.append_batch
+        calls = {"n": 0}
+
+        def batch_too_large_then_disk_full(records: Any) -> Any:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise AgentgovernError(
+                    "record_too_large", what="Too large", now="Nothing was written", next_step="Cut it"
+                )
+            if calls["n"] == 3:
+                raise failure  # the second event alone: transient
+            return real(records)
+
+        monkeypatch.setattr(r.ledger, "append_batch", batch_too_large_then_disk_full)
+        refused = pre(r, 2)
+        monkeypatch.undo()
+        pre(r, 3)
+        records = r.records()
+    assert refused.recorded is False
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "policy-loaded",  # written alone before the disk filled
+        "policy-changed",  # kept queued, written once with the next record
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_reload_returns_the_load_errors_even_when_the_events_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit_unseen(store, BREAK)
+
+        def disk_full(records: Any) -> Any:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(r.ledger, "append_batch", disk_full)
+        reply = r.pipeline.handle("reload", {})
+        monkeypatch.undo()
+        pre(r, 2)
+        records = r.records()
+    assert reply.ok, reply
+    assert (reply.payload["loaded"], reply.payload["code"]) == (False, "policy_unavailable")
+    assert [(e["file"], e["line"]) for e in reply.payload["errors"]] == [("rules.cedar", 9)]
+    assert (reply.payload["events"], reply.payload["refused"]) == ([], "audit_sink_error")
+    # the events stayed queued and went with the next record
+    assert sequence(records) == ["policy-loaded", "decision:allow", "policy-load-failed", "decision:deny"]
 
 
 def test_the_resulting_ledger_verifies(tmp_path: Path) -> None:
