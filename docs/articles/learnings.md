@@ -176,3 +176,71 @@ The owner ran one scripted Claude Code 2.1.337 session with recording hooks in a
   - a `uuid`, `timestamp` or `model` of any other shape, or one the redactor would change, is `unknown` and marks the turn as drifted;
   - test fixtures now use real-shaped ids.
 - **Does not prove:** shapes for providers we did not capture, such as Bedrock or Vertex model ids. They are allowed by the pattern but were not seen.
+
+## 2026-12-05 — 0.1.0-M3 decide and its code review (#279)
+
+Six independent reviews of the decide code, plus findings made while merging. 49 findings: 3 critical, 9 high, 19 medium, 18 low. All 49 fixed, each with a test that failed first. Full list: [codereview-log.md](../wbs/v0.1.0/codereview-log.md#010-m3).
+
+### L13. A shell line has more than one reading
+
+- **Expected:** after M2's fixes (L1), the shell splitter would find every command in a line.
+- **What happened:** the three critical findings were ways to hide a command from the policy. In each, the dispatcher read the line one way and the shell another:
+  - a `#` after an escaped blank, a CR or a line continuation started a comment for the dispatcher, but not for bash or zsh;
+  - inside `$'...'`, `\'` does not end the quote, but the dispatcher ended it there;
+  - the heredoc delimiter was matched by a prefix (`EOF` of `EOF+x`), so lines the shell runs were read as heredoc body.
+
+  Two high findings came from shells that disagree with each other. `&>` is one redirect in bash but "background, then redirect" in dash. And the fd in `2>/dev/null` became the command word.
+- **Evidence:** M3-CR-REF-1 to REF-5; commits `ff3e874d`, `8d5c3d7c`, `5355c127`, `41dfdc3d`, `faae9092`.
+- **What changes:** where shells read a form differently, the dispatcher keeps the segments of every reading (`&>`) or refuses the line (`$'...'` with a backslash, a delimiter it cannot match exactly, `<<` inside `(( ))`). A refused line is `unknown.unknown`, and decide denies it.
+- **Does not prove:** that no other form is read differently. Each new form is a gap until a test names it.
+
+### L14. A budget measured after the fact timed work that happens once
+
+- **Expected:** a 50 ms evaluation budget (Q17) only catches pathological policies; a normal decision takes about 1 ms.
+- **What happened:** CI failed twice on a cold first decision, denied `evaluation_timeout` when it should ask. The first time, loading and parsing the policy was inside the budget (run 47489213906, five test legs). The second time, opening a fresh store's registry, which creates the SQLite file, was inside it (run 47494284359, the no-network and macOS 3.11 jobs). Locally both fit in 50 ms; slow CI disks did not.
+- **Evidence:** commits `2c3f71ea`, `6b239c99`; tests `test_loading_the_policy_is_not_counted_against_the_budget`, `test_opening_the_session_store_is_not_counted_against_the_budget`.
+- **What changes:** loading settings and policy, and opening the session store, the request builder and Cedar, are timed as loading, outside the budget. A failure there still denies.
+- **Does not prove:** that no real decision times out on a loaded machine. The macOS bench legs counted 3 to 9 `evaluation_timeout` decisions in 21,570, over every pass, the 84-pair stress pass included (`tests/results/bench/`).
+
+### L15. A rule that never matches is a silent allow
+
+- **Expected:** if the policy loads, every rule in it applies.
+- **What happened:** several rules loaded cleanly and then never matched:
+  - once `policy init` declared a tool, its calls became `DeclaredTool::"x"`, so an owner forbid on `Tool::"x"` stopped matching, and the generated permit allowed the call (T49-1);
+  - a rule on `Tool::"DropTables"` never matches, because intake normalizes tool names (LEAD-8);
+  - a lone CR ended a `//` comment for Cedar but not for the splitter, which hid a forbid from the evaluated rules (POL-1);
+  - a dangling symlink named `deny.cedar` was skipped without an error (POL-2);
+  - `gate.self_protect` did not cover `fs.copy` (LEAD-3).
+- **Evidence:** commits `7b4a3904`, `d25117a0`, `a88a98c9`, `dfdfe66c`, `6b3f9dab`.
+- **What changes:**
+  - Owner decision: declared calls stay `Tool::"x"`, with `DeclaredTool::"x"` as parent, so rules on either keep matching.
+  - A comparison that can never be true (`== DeclaredTool`) does not load.
+  - `check` names a `Tool` id that no call can carry.
+  - A policy file that is not a regular file denies every call.
+- **Does not prove:** that every never-matching form is caught. Cedar validation catches type errors, not rules that are always false.
+
+### L16. A native parser crash is not an exception
+
+- **Expected:** a malformed policy is `policy_unavailable`: decide denies and `check` names the line.
+- **What happened:** deeply nested policy text overflowed the stack of Cedar's Rust parser, which killed the process (SIGSEGV) inside `decide` and inside `check`. A rule with 64 or more chained `||` terms parsed, then failed the binding's JSON rebuild with a bare `ValueError`, so every call was `engine_unavailable`.
+- **Evidence:** M3-CR-ENG-2, ENG-4; commits `16db7a93`, `62f45030`; the subprocess tests crash with exit -11 when the limits are switched off.
+- **What changes:** nesting and depth are checked before Cedar sees the text (32 brackets, 128 levels, and the rebuild depth), and a rule over a limit is refused with its line.
+- **Does not prove:** safety on thread stacks under 512 KiB, which the limits were not measured on.
+
+### L17. Tests that cannot fail
+
+- **Expected:** a passing test means the behaviour it names holds.
+- **What happened:** four tests passed whatever the code did:
+  - the preset helper never checked the outcome, so a decision denied `evaluation_timeout` passed as "decided by the preset";
+  - the `default_decider` thread test passed with its lock removed;
+  - the pipeline's pre-decision policy read could be deleted and nothing failed;
+  - G3 gave the engine the oracle's own default instead of loading the shipped preset.
+- **Evidence:** commits `c8bf25c5`, `a09c1c79`, `888d50a7`, `a2fab352`. Each fix was proven by making the old code fail the new test.
+- **What changes:** a test of a guard is checked by removing the guard. A helper that says "decided" must check the outcome and that the reason is not a failure code.
+
+### L18. A scan inside a chained command did not stop the commit
+
+- **Expected:** `scan && commit` commits only when both scanners exit 0.
+- **What happened:** the scanners ran inside `bash -c '...'`, and the last command in that script was `echo`, so the script exited 0 even though `trufflehog` exited 183. The commit and push went ahead before anyone read the result. The hit was an old, made-up example URL already in an M1 row of the review log, not a new secret. But the gate did not work.
+- **Evidence:** the commands of the 2026-12-05 session (not committed); the URL is in the M1 section of `docs/wbs/v0.1.0/codereview-log.md`, added in `46ed3077`.
+- **What changes:** each scanner's exit code is tested on its own (`[ $G -eq 0 ] && [ $T -eq 0 ]`) before `git commit` runs. A wrapper's exit code is never taken as a scanner's.
