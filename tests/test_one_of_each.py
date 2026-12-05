@@ -325,3 +325,25 @@ def test_hashlib_new_sha256_outside_its_homes_fails(tmp_path: Path, body: str) -
 
 def test_hashlib_new_other_algorithm_passes(tmp_path: Path) -> None:
     assert _bad(tmp_path, "import hashlib\nh = hashlib.new('sha512')\n") == []
+
+
+# --- 0.1.0-M3: the Cedar binding has one home (design/decide.md §5.5, hazard 5) ------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import cedarpy\n",
+        "import cedarpy.pst\n",
+        "from cedarpy import is_authorized\n",
+        "def f() -> None:\n    import cedarpy\n",
+    ],
+)
+def test_cedarpy_import_outside_decide_cedar_fails(tmp_path: Path, body: str) -> None:
+    out = _bad(tmp_path, body, name="decide/engine.py")
+    assert len(out) == 1, out
+    assert "cedarpy imported outside decide/cedar.py" in out[0]
+
+
+def test_cedarpy_import_in_decide_cedar_is_fine(tmp_path: Path) -> None:
+    assert _bad(tmp_path, "def f() -> None:\n    import cedarpy\n", name="decide/cedar.py") == []

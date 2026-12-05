@@ -7,7 +7,7 @@ Checks, in a fresh interpreter each time:
 * ``import agentgovern`` takes under 200 ms (median of N runs, default 20, of the cumulative time
   ``python -X importtime`` reports for ``agentgovern``);
 * ``import agentgovern`` loads none of the heavy modules: the CLI, the local service, ``doctor``, the
-  Claude Code and LangGraph adapters, ``langgraph`` and ``langchain_core``;
+  Claude Code and LangGraph adapters, ``langgraph``, ``langchain_core`` and the Cedar binding ``cedarpy``;
 * ``pip install agentgovern-core`` pulls in fewer than 15 distributions, counted transitively and
   excluding itself (Q25). Counted from the installed metadata with no extra selected, so the dev tools of
   the test environment do not count; run it in a ``--no-dev`` environment for the real install.
@@ -39,6 +39,7 @@ FORBIDDEN = (
     "agentgovern.langgraph",
     "langgraph",
     "langchain_core",
+    "cedarpy",  # imported lazily by decide/cedar.py, on the first decision (design/decide.md §5.5)
 )
 _IMPORT_LINE = re.compile(r"import time:\s+\d+ \|\s+(\d+) \| agentgovern$")
 

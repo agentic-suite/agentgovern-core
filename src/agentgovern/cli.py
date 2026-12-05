@@ -765,7 +765,10 @@ def manpage() -> str:
 
 
 def generated_assets() -> dict[str, str]:
-    """Files committed to the repo that are generated from the registries."""
+    """Files committed to the repo that are generated from the registries and the vocabulary."""
+    from agentgovern.action import load_vocabulary  # noqa: PLC0415
+    from agentgovern.decide import schema  # noqa: PLC0415
+
     return {
         "share/completions/agentgovern.bash": completion("bash"),
         "share/completions/_agentgovern": completion("zsh"),
@@ -773,6 +776,7 @@ def generated_assets() -> dict[str, str]:
         "share/man/man1/agentgovern.1": manpage(),
         "docs/reference/exit-codes.md": exit_code_doc(),
         "docs/reference/reason-codes.md": reason_code_doc(),
+        "src/agentgovern/" + "/".join(schema.SCHEMA_PATH): schema.render_base(load_vocabulary()),
     }
 
 

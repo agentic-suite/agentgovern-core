@@ -11,6 +11,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.14"
 dynamic = ["version"]
 dependencies = [
+    "cedarpy>=4.12.2,<4.13",
     "cryptography>=43,<48",
     "packaging>=24",
     "pydantic>=2.7,<3",

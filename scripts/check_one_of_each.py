@@ -30,6 +30,7 @@ CLASS_HOMES: dict[str, str] = {
 }
 
 TOMLLIB_HOME = "config.py"
+CEDARPY_HOME = "decide/cedar.py"  # the one module that imports the Cedar binding (design decide 5.5)
 CLOCK_HOME = "clock.py"
 CANONICAL_HOME = "canonical.py"
 EXIT_HOME = "cli.py"
@@ -98,20 +99,31 @@ def _tail2(name: str) -> str:
     return ".".join(name.split(".")[-2:])
 
 
+def _imported_roots(node: ast.AST) -> set[str]:
+    """Top-level package names an import statement imports (absolute imports only)."""
+    if isinstance(node, ast.Import):
+        return {a.name.split(".")[0] for a in node.names}
+    if isinstance(node, ast.ImportFrom) and node.level == 0:
+        return {(node.module or "").split(".")[0]}
+    return set()
+
+
+#: Packages that only one module may import: package -> its home.
+IMPORT_HOMES: dict[str, str] = {"tomllib": TOMLLIB_HOME, "cedarpy": CEDARPY_HOME}
+
+
 def _check_declarations(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
-    """Class definitions and tomllib imports."""
+    """Class definitions, and imports of a package that has one home (tomllib, cedarpy)."""
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             home = CLASS_HOMES.get(node.name)
             if home is not None and rel != home:
                 yield node.lineno, f"class {node.name} defined outside {home}"
-        elif isinstance(node, ast.Import):
-            if rel != TOMLLIB_HOME and any(a.name.split(".")[0] == "tomllib" for a in node.names):
-                yield node.lineno, f"tomllib imported outside {TOMLLIB_HOME}"
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if rel != TOMLLIB_HOME and module.split(".")[0] == "tomllib":
-                yield node.lineno, f"tomllib imported outside {TOMLLIB_HOME}"
+            continue
+        for root in sorted(_imported_roots(node)):
+            home = IMPORT_HOMES.get(root)
+            if home is not None and rel != home:
+                yield node.lineno, f"{root} imported outside {home}"
 
 
 def _aliases(tree: ast.AST) -> dict[str, str]:
