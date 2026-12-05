@@ -41,7 +41,9 @@ __all__ = [
     "AgentRegistry",
     "agent_id_for",
     "derive_agent_id",
+    "lookup",
     "new_run_context",
+    "registry_db",
 ]
 
 AGENT_ID_PATTERN = r"^[a-zA-Z0-9_.:-]{1,128}$"
@@ -49,6 +51,9 @@ _AGENT_ID = re.compile(AGENT_ID_PATTERN, re.ASCII)
 _CLASS = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$", re.ASCII)
 
 AgentStatus = Literal["probation", "classified", "retired"]
+#: How long :func:`lookup` waits for a locked database: well inside the 50 ms decide
+#: budget, so a locked registry is ``session_store_unavailable``, not a timeout (design/decide.md §8).
+LOOKUP_TIMEOUT_S = 0.02
 
 
 def _invalid(what: str) -> AgentgovernError:
@@ -167,6 +172,49 @@ def _unwritable(path: Path, why: str) -> AgentgovernError:
     )
 
 
+def registry_db(store: Path) -> Path:
+    """Where the registry database of ``store`` lives. Pure: touches no file."""
+    return store_subpath(store, "registry") / "registry.db"
+
+
+def _decode_entry(path: Path, text: str) -> AgentEntry:
+    try:
+        entry = AgentEntry.model_validate_json(text)
+    except ValueError as exc:
+        raise _unwritable(path, "a stored entry is not valid") from exc
+    assert isinstance(entry, AgentEntry)  # noqa: S101 - narrows model_validate's Any
+    return entry
+
+
+def lookup(store: Path, agent_id: str, *, timeout: float = LOOKUP_TIMEOUT_S) -> AgentEntry | None:
+    """One entry for the decision path (design/decide.md §6.4): read only, never waits long.
+
+    Unlike :meth:`AgentRegistry.get` it creates, initializes and locks nothing: no store or table is
+    made, no write lock is taken, and a registry removed or replaced is not silently rebuilt. A
+    missing, linked, loose, locked, corrupt or foreign database raises within ``timeout`` seconds.
+    """
+    path = registry_db(store)
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise _unwritable(path, exc.strerror or "it cannot be read") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise _unwritable(path, "it is a link or not a regular file")
+    if stat.S_IMODE(info.st_mode) != FILE_MODE:
+        raise _loose(path, stat.S_IMODE(info.st_mode))
+    _check_sidecars(path)
+    uri = f"{path.absolute().as_uri()}?mode=rw"  # no "c": SQLite never creates it here
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+        try:
+            row = con.execute("SELECT doc FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        raise _unwritable(path, exc.__class__.__name__) from exc
+    return None if row is None else _decode_entry(path, row[0])
+
+
 class AgentRegistry:
     """SQLite-backed agent registry. Each call opens its own connection, so it is thread safe."""
 
@@ -174,7 +222,7 @@ class AgentRegistry:
         self._clock: Clock = clock if clock is not None else SystemClock()
         ensure_store(store_path)
         ensure_dir(store_path, "registry")
-        self._path = store_subpath(store_path, "registry") / "registry.db"
+        self._path = registry_db(store_path)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -221,12 +269,7 @@ class AgentRegistry:
                 con.close()
 
     def _decode(self, text: str) -> AgentEntry:
-        try:
-            entry = AgentEntry.model_validate_json(text)
-        except ValueError as exc:
-            raise _unwritable(self._path, "a stored entry is not valid") from exc
-        assert isinstance(entry, AgentEntry)  # noqa: S101 - narrows model_validate's Any
-        return entry
+        return _decode_entry(self._path, text)
 
     @staticmethod
     def _store(con: sqlite3.Connection, entry: AgentEntry) -> None:

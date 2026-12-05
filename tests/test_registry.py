@@ -23,7 +23,9 @@ from agentgovern.registry import (
     AgentRegistry,
     agent_id_for,
     derive_agent_id,
+    lookup,
     new_run_context,
+    registry_db,
 )
 
 pytestmark = pytest.mark.req("IN-9", "IN-9a")
@@ -353,3 +355,102 @@ def test_sqlite_failure_is_store_unwritable(tmp_path: Path, monkeypatch: pytest.
     assert err.value.reason == "store_unwritable"
     with pytest.raises(AgentgovernError):
         AgentRegistry(tmp_path, FakeClock(T0))
+
+
+# ---- read-only lookup for the decision path (design/decide.md §6.4, §8.4) ----------------------
+
+
+def _db(store: Path) -> Path:
+    return store / "registry" / "registry.db"
+
+
+def test_registry_db_is_where_the_registry_writes(tmp_path: Path) -> None:
+    assert registry_db(tmp_path / "store") == _db(tmp_path / "store")
+    assert not (tmp_path / "store").exists()  # pure: nothing is made
+
+
+def test_lookup_makes_nothing_in_a_store_without_a_registry(tmp_path: Path) -> None:
+    with pytest.raises(AgentgovernError) as err:
+        lookup(tmp_path / "store", "a")
+    assert err.value.reason == "store_unwritable"
+    assert not (tmp_path / "store").exists()
+
+
+def test_lookup_reads_while_a_writer_holds_the_write_lock(tmp_path: Path) -> None:
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    reg.get_or_create("a", harness="raw")
+    reg.set_class("a", "support")
+    writer = sqlite3.connect(_db(tmp_path), isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")  # get() would wait for this lock; a decision must not
+        found = lookup(tmp_path, "a")
+        missing = lookup(tmp_path, "nobody")
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+    assert found is not None
+    assert (found.agent_class, found.status) == ("support", "classified")
+    assert missing is None
+
+
+def test_lookup_never_creates_a_missing_database(tmp_path: Path) -> None:
+    AgentRegistry(tmp_path, FakeClock(T0))
+    for name in ("", "-wal", "-shm"):
+        _db(tmp_path).with_name(f"registry.db{name}").unlink(missing_ok=True)
+    with pytest.raises(AgentgovernError) as err:
+        lookup(tmp_path, "a")
+    assert err.value.reason == "store_unwritable"
+    assert not _db(tmp_path).exists()
+
+
+def test_lookup_fails_fast_on_a_locked_database(tmp_path: Path) -> None:
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    reg.get_or_create("a", harness="raw")
+    holder = sqlite3.connect(_db(tmp_path), isolation_level=None)
+    try:
+        holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        holder.execute("UPDATE agents SET doc = doc")
+        with pytest.raises(AgentgovernError) as err:
+            lookup(tmp_path, "a", timeout=0.01)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert err.value.reason == "store_unwritable"
+
+
+@pytest.mark.parametrize("damage", ["garbage", "no_table", "bad_doc"])
+def test_lookup_refuses_a_corrupt_or_foreign_database(tmp_path: Path, damage: str) -> None:
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    reg.get_or_create("a", harness="raw")
+    if damage == "garbage":
+        for name in ("-wal", "-shm"):
+            _db(tmp_path).with_name(f"registry.db{name}").unlink(missing_ok=True)
+        _db(tmp_path).write_bytes(b"this is not a database" * 64)
+    else:
+        con = sqlite3.connect(_db(tmp_path), isolation_level=None)
+        try:
+            if damage == "no_table":
+                con.execute("DROP TABLE agents")
+            else:
+                con.execute("UPDATE agents SET doc = '{\"agent_id\": 7}'")
+        finally:
+            con.close()
+    with pytest.raises(AgentgovernError) as err:
+        lookup(tmp_path, "a")
+    assert err.value.reason == "store_unwritable"
+
+
+def test_lookup_refuses_a_loose_or_linked_database(tmp_path: Path) -> None:
+    AgentRegistry(tmp_path, FakeClock(T0))
+    _db(tmp_path).chmod(0o644)
+    with pytest.raises(AgentgovernError) as loose:
+        lookup(tmp_path, "a")
+    assert loose.value.reason == "store_mode_loose"
+    _db(tmp_path).chmod(0o600)
+    real = tmp_path / "elsewhere.db"
+    _db(tmp_path).rename(real)
+    _db(tmp_path).symlink_to(real)
+    with pytest.raises(AgentgovernError) as linked:
+        lookup(tmp_path, "a")
+    assert linked.value.reason == "store_unwritable"
