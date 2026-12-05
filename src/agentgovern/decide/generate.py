@@ -30,10 +30,12 @@
 **Re-runs** never change an existing rule. A new tool gets its entry in ``tools.toml`` and its rule
 appended to ``tools.cedar``; so does a tool that was ``unknown`` and now has a declaration, since no
 rule could name it before. A reclassified tool gets its entry updated (the classes come from the code)
-and the rule it would now get is shown, not written. Two changes are held instead of written, and stay
-pending: a reclassification that lowers risk needs a signed policy change (D-84, signing is 0.1.0-M4),
-and a tool that lost its declaration keeps its entry, because taking it out of the schema would refuse
-the rule that names it. ``--check`` writes nothing and exits 14 when anything is pending (Q28).
+and the rule it would now get is shown, not written. Three changes are held instead of written, and
+stay pending: a reclassification that lowers risk needs a signed policy change (D-84, signing is
+0.1.0-M4); a tool that lost its declaration keeps its entry, because taking it out of the schema would
+refuse the rule that names it; and a tool that a rule names as ``Agentgovern::Tool::"<name>"`` is not
+declared, because its calls would then be its ``DeclaredTool`` and that rule would stop matching them
+(M3-CR-T49-1). ``--check`` writes nothing and exits 14 when anything is pending (Q28).
 
 **Safety.** Before anything is written, the files as they would be after the change are loaded the way
 the engine loads them (:func:`agentgovern.decide.policy.load.load`). A change after which the policy
@@ -60,16 +62,18 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
+from agentgovern.action import normalize_tool_name
 from agentgovern.canonical import bytes_digest
 from agentgovern.config import parse_toml
 from agentgovern.decide import cedar
 from agentgovern.decide.policy.annotations import ID_PATTERN
+from agentgovern.decide.policy.check import tool_references
 from agentgovern.decide.policy.load import RULES_SUFFIX, Failed, load
 from agentgovern.decide.policy.manifest import MANIFEST, POSTURES, ManifestError, parse_manifest
 from agentgovern.decide.policy.root import PolicyRoot, resolve_root
-from agentgovern.decide.policy.split import split
+from agentgovern.decide.policy.split import Statement, split
 from agentgovern.decide.policy.tools import TOOLS, ToolsError, declared_tools
-from agentgovern.decide.schema import DECLARED_TOOL, quote
+from agentgovern.decide.schema import DECLARED_TOOL, TOOL, quote
 from agentgovern.errors import AgentgovernError, ExitCode, resolve
 from agentgovern.layout import is_safe_identifier, make_private_dir, resolve_store, write_file_atomic
 from agentgovern.redact import redact_text
@@ -368,12 +372,11 @@ def rule_text(name: str) -> str:
     )
 
 
-def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
-    """Every rule id in the root's ``.cedar`` files: ``id -> (file, rule text)``, first one wins.
+def _parsed_rules(files: Mapping[str, bytes]) -> Iterator[tuple[str, Statement, Mapping[str, Any]]]:
+    """Each rule in the root's ``.cedar`` files, in file order: file, statement and Cedar's JSON form.
 
     Each statement is parsed alone, so one broken rule hides no other; the load check reports it.
     """
-    found: dict[str, tuple[str, str]] = {}
     for name in sorted(files):
         if not name.endswith(RULES_SUFFIX):
             continue
@@ -387,9 +390,33 @@ def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
             except cedar.CedarLoadError:
                 continue
             for policy in doc.get("staticPolicies", {}).values():
-                rid = (policy.get("annotations") or {}).get("id")
-                if isinstance(rid, str):
-                    found.setdefault(rid, (name, stmt.text))
+                yield name, stmt, policy
+
+
+def _rule_id_of(policy: Mapping[str, Any]) -> str | None:
+    rid = (policy.get("annotations") or {}).get("id")
+    return rid if isinstance(rid, str) else None
+
+
+def _rules_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str]]:
+    """Every rule id in the root's ``.cedar`` files: ``id -> (file, rule text)``, first one wins."""
+    found: dict[str, tuple[str, str]] = {}
+    for name, stmt, policy in _parsed_rules(files):
+        rid = _rule_id_of(policy)
+        if rid is not None:
+            found.setdefault(rid, (name, stmt.text))
+    return found
+
+
+def _plain_tools_in(files: Mapping[str, bytes]) -> dict[str, tuple[str, str, str]]:
+    """Per normalized tool name (IN-2), the first rule that names that tool's plain ``Tool`` entity:
+    ``(rule, file:line:column, the id as the rule writes it)``. Read from Cedar's JSON of each rule."""
+    found: dict[str, tuple[str, str, str]] = {}
+    for name, stmt, policy in _parsed_rules(files):
+        rid = _rule_id_of(policy)
+        label = "a rule" if rid is None else f"rule {rid}"
+        for tool in sorted(tool_references(policy)[0]):
+            found.setdefault(normalize_tool_name(tool), (label, f"{name}:{stmt.line}:{stmt.column}", tool))
     return found
 
 
@@ -533,10 +560,33 @@ class _Planner:
     def __init__(self, files: Mapping[str, bytes], source: str) -> None:
         self.source = source
         self.rules = _rules_in(files)
+        self.plain_tools = _plain_tools_in(files)
         self.lines: list[Line] = []
         self.updates: dict[str, Entry] = {}
         self.additions: list[Entry] = []
         self.new_rules: list[str] = []
+
+    def named_as_tool(self, entry: Entry) -> Line | None:
+        """The hold for a tool this run would declare while a rule names its plain ``Tool`` (§6.3).
+
+        Once the tool is in the inventory a call that carries its declaration is its ``DeclaredTool``,
+        so that rule would stop matching it without a word: an owner's deny would no longer apply
+        (M3-CR-T49-1). The tool stays out of the inventory until the rule no longer names its ``Tool``.
+        """
+        found = self.plain_tools.get(normalize_tool_name(entry.name))
+        if found is None:
+            return None
+        rule, where, tool = found
+        plain, typed = f"{TOOL}::{quote(tool)}", f"{DECLARED_TOOL}::{quote(entry.name)}"
+        return Line(
+            "held",
+            entry.name,
+            f"is not declared in {TOOLS}: {rule} ({where}) names {plain}, and the calls of a declared "
+            f"tool are {typed}, so that rule would stop matching them; take {plain} out of the rule, run "
+            f"this again, then name {typed} in it",
+            pending=True,
+            exit=ExitCode.LINT_FINDINGS,
+        )
 
     def add_rule(self, kind: Kind, entry: Entry, message: str) -> None:
         rid = rule_id(entry.name)
@@ -550,6 +600,11 @@ class _Planner:
 
     def tool(self, entry: Entry, before: Entry | None) -> None:
         rid = rule_id(entry.name)
+        if entry.declared and (before is None or not before.declared):  # it would join the schema
+            held = self.named_as_tool(entry)
+            if held is not None:
+                self.lines.append(held)
+                return
         if before is None:
             self.additions.append(entry)
             if entry.declared:

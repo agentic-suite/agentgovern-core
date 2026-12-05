@@ -121,7 +121,7 @@ Line kinds:
 | `declared` | a tool that was `unknown` now has a declaration: its entry is updated and its rule appended | yes | |
 | `reclassified` | a declared tool's classes changed and risk did not go down: its entry is updated; its rule is not changed | entry only | |
 | `refused` | a declared tool's classes changed and risk went down (`declaration_unsigned`) | no | yes |
-| `held` | a declared tool has no declaration now | no | yes |
+| `held` | a declared tool has no declaration now; or a tool would be declared while a rule names it as `Agentgovern::Tool` | no | yes |
 | `removed` | a tool in `tools.toml` is not in the list any more: its entry and rule stay | no | no |
 | `unknown` | a tool with no declaration | listed with `unknown` | |
 | `note` | a declaration in the code was refused for lowering risk; or `--posture` differs from the root's manifest | no | no |
@@ -135,6 +135,7 @@ A re-run never changes an existing rule, so you can edit `tools.cedar` freely.
 - **A reclassified tool** gets its entry updated (the classes come from the code). Its rule is not written over: when the rule it would now get differs from the one in the file, or there is none, that rule is shown as a diff, not written.
 - **A change that lowers risk** (for example `money` to `write`) is not written. It needs a signed policy change (D-84; signing is 0.1.0-M4), so the line says `refused … (declaration_unsigned)` and `tools.toml` keeps the old classes. The run exits 4.
 - **A tool that lost its declaration** keeps its entry, because taking it out of the schema would refuse the rule that names it. Every call to it is already denied (`unknown_action`). The line says to remove the rule and the entry by hand, or declare the tool again. The run exits 14.
+- **A tool that a rule names as `Agentgovern::Tool::"<name>"`** is not declared, new or first declared alike. Once a tool is in `tools.toml`, a call that carries its declaration is `Agentgovern::DeclaredTool::"<name>"`, so a rule that names its `Tool` (by `==`, `in`, in a set or in a condition, in any spelling the name normalizes to) would stop matching it, and an owner's `forbid` would no longer apply. The line names the rule and its place, and says to take `Tool` out of the rule, run the command again, then name `DeclaredTool` in it. Its entry and its rule are not written, the other tools are, and the run exits 14 until the rule changes. `agentgovern check` reports a rule that names a declared tool only as `Tool` as a finding (exit 14).
 - **A tool no longer in the list** keeps its entry and its rule. It is named, and not pending.
 
 Changes to `tools.toml` are made in place: the tables that changed are replaced and new ones appended; comments and the rest of the file stay as written. A `tools.toml` that is not in the form this command writes (one `[tools.<name>]` table per tool) is refused with `policy_invalid`, and nothing is written.
@@ -153,7 +154,7 @@ Changes to `tools.toml` are made in place: the tables that changed are replaced 
 | 0 | written, or nothing to change; with `--check`, nothing pending |
 | 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, or `tools.toml` cannot be read or is not in this command's form. `init_conflict`: a file changed during the run, the root is not a directory, or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
 | 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
-| 14 `LINT_FINDINGS` | a tool lost its declaration and is held; with `--check`, anything pending (a file would change, or a change is held) |
+| 14 `LINT_FINDINGS` | a tool is held: it lost its declaration, or a rule names it as `Agentgovern::Tool`; with `--check`, anything pending (a file would change, or a change is held) |
 
 When there are several, the worst wins (see [exit codes](exit-codes.md)). Nothing is written in any case that exits 2.
 

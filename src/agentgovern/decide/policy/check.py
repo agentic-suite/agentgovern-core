@@ -18,7 +18,9 @@ Exit codes (PRD 19 §2, Q24):
 * 14 (LINT_FINDINGS): findings. A golden decision that tightened or now names another rule; a folder
   in the policy root that holds policy files (only top-level files are read in 0.1.0); a golden path
   that does not exist or replays nothing; a folder in the golden folder that holds ``*.json`` files
-  (only the files directly in it are replayed).
+  (only the files directly in it are replayed); a rule that names ``Agentgovern::Tool::"x"`` but not
+  ``Agentgovern::DeclaredTool::"x"`` for a tool ``x`` in ``tools.toml``, so it does not match the calls
+  that carry x's declaration (§6.3, M3-CR-T49-1).
 
 ``--strict`` also counts the other entries of the policy root that the loader ignores as findings;
 without it they are notes. ``shadow = true`` is always a note (Q28).
@@ -33,17 +35,21 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
+from agentgovern.action import normalize_tool_name
 from agentgovern.canonical import sorted_json
 from agentgovern.decide.policy.load import Failed, Rule, Snapshot, load
 from agentgovern.decide.policy.manifest import MANIFEST
 from agentgovern.decide.policy.root import PolicyRoot, resolve_root
+from agentgovern.decide.policy.tools import TOOLS
+from agentgovern.decide.schema import DECLARED_TOOL, TOOL, quote
 from agentgovern.decision import Outcome
 from agentgovern.errors import ExitCode, resolve
+from agentgovern.redact import redact_text
 
 if TYPE_CHECKING:
     from agentgovern.decide.engine import Settings
@@ -146,8 +152,62 @@ def run_check(  # noqa: PLR0913 - one keyword per seam a test may inject
     items = _load_items(result) + _extras(root, result, strict=strict)
     if isinstance(result, Snapshot):
         items += _manifest_notes(result)
+        items += _plain_tool_rules(result)
         items += _golden(result, cwd=cwd, replay=replay, settings=settings)
     return Report(root, result, tuple(items))
+
+
+def tool_references(policy: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """The ``Tool`` ids and the ``DeclaredTool`` ids a rule names, read from Cedar's JSON form of it.
+
+    Every place counts: the scope (``==``, ``in``, ``is ... in``) and the conditions (a literal, a
+    set, ``contains``), with Cedar's own reading of escapes. Annotations are text, so they are skipped.
+    """
+    tools: set[str] = set()
+    declared: set[str] = set()
+    stack: list[object] = [value for key, value in policy.items() if key != "annotations"]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            kind, uid = node.get("type"), node.get("id")
+            if isinstance(uid, str) and kind == TOOL:
+                tools.add(uid)
+            elif isinstance(uid, str) and kind == DECLARED_TOOL:
+                declared.add(uid)
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return frozenset(tools), frozenset(declared)
+
+
+def _plain_tool_rules(snap: Snapshot) -> list[Item]:
+    """A finding per owner rule that names a declared tool only as ``Tool`` (§6.3, M3-CR-T49-1).
+
+    A call that carries the declaration of a tool in ``tools.toml`` is that tool's ``DeclaredTool``,
+    so a rule that names its ``Tool`` (in any spelling the tool name normalizes to, IN-2) and not its
+    ``DeclaredTool`` does not match it.
+    """
+    if not snap.declared:
+        return []
+    index = {normalize_tool_name(name): name for name in snap.declared}
+    items: list[Item] = []
+    for rule in sorted(snap.rules.values(), key=lambda r: (r.file, r.line, r.column)):
+        tools, declared = tool_references(rule.parsed)
+        for tool in sorted(tools):
+            name = index.get(normalize_tool_name(tool))
+            if name is None or name in declared:
+                continue
+            plain, typed = f"{TOOL}::{quote(tool)}", f"{DECLARED_TOOL}::{quote(name)}"
+            message = (
+                f"rule {rule.id} names {plain}, but {quote(name)} is declared in {TOOLS}, so a call that "
+                f"carries its declaration is {typed} and this rule does not match it; name {typed} too, "
+                f"for example when {{ resource == {plain} || resource == {typed} }}"
+            )
+            where = (rule.file, rule.line, rule.column)
+            items.append(
+                Item("finding", "policy_findings", redact_text(message), *where, ExitCode.LINT_FINDINGS)
+            )
+    return items
 
 
 def _load_items(result: Loaded) -> list[Item]:

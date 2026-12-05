@@ -414,6 +414,95 @@ def test_a_tool_that_lost_its_declaration_is_held(shop: Path, tmp_path: Path) ->
     assert isinstance(load(root, SETTINGS), Snapshot)  # removing it from the enum would break the load
 
 
+#: An owner rule that names the plain Tool entity of lookup_order, in each form Cedar accepts.
+_TOOL_RULES = {
+    "scope ==": 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_order");',
+    "scope in": 'forbid (principal, action, resource in Agentgovern::Tool::"lookup_order");',
+    "is in": (
+        'forbid (principal, action, resource is Agentgovern::Tool in Agentgovern::Tool::"lookup_order");'
+    ),
+    "when ==": 'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup_order" };',
+    "when in set": (
+        "forbid (principal, action, resource) when "
+        '{ resource in [Agentgovern::Tool::"other", Agentgovern::Tool::"lookup_order"] };'
+    ),
+    "unless !=": (
+        'forbid (principal, action, resource) unless { resource != Agentgovern::Tool::"lookup_order" };'
+    ),
+    "escaped id": 'forbid (principal, action, resource == Agentgovern::Tool::"lookup\\u{5f}order");',
+}
+
+
+def _owner_rule(root: PolicyRoot, rule: str) -> None:
+    (root.path / "owner.cedar").write_text(
+        f'// The owner blocks one tool.\n@id("deny.lookup_order") @reason_code("policy_match")\n{rule}\n',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("form", sorted(_TOOL_RULES))
+def test_a_new_tool_an_owner_rule_names_as_tool_is_held(shop: Path, tmp_path: Path, form: str) -> None:
+    """M3-CR-T49-1: once declared, a call is DeclaredTool, so a rule naming its Tool would stop matching."""
+    root = _root(tmp_path)
+    _owner_rule(root, _TOOL_RULES[form])
+    entries = _tools()
+    assert _decide(root, tmp_path, "lookup_order").outcome is Outcome.DENY
+    plan = _run(root, entries)
+    assert _kinds(plan)["lookup_order"] == "held"
+    (line,) = [x for x in plan.lines if x.tool == "lookup_order"]
+    assert line.pending
+    assert line.exit is ExitCode.LINT_FINDINGS
+    assert plan.exit_code is ExitCode.LINT_FINDINGS
+    assert "rule deny.lookup_order (owner.cedar:2:1)" in line.message
+    assert 'Agentgovern::DeclaredTool::"lookup_order"' in line.message
+    assert "lookup_order" not in parse_toml(_read(root, "tools.toml"))["tools"]  # not declared
+    assert rule_text("lookup_order") not in _read(root, "tools.cedar")
+    assert rule_text("refund") in _read(root, "tools.cedar")  # the other tools still go in
+    d = _decide(root, tmp_path, "lookup_order")
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "deny.lookup_order")  # the owner's deny holds
+    again = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert again.writes == ()
+    assert again.pending  # --check keeps exiting 14 until the owner changes the rule
+
+
+def test_a_rule_naming_another_spelling_of_the_tool_holds_it_too(shop: Path, tmp_path: Path) -> None:
+    """A call's tool name is compared in normalized form (IN-2), so any spelling of it is the tool."""
+    root = _root(tmp_path)
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"LOOKUP_ORDER");')
+    plan = _run(root, _tools())
+    assert _kinds(plan)["lookup_order"] == "held"
+    assert 'names Agentgovern::Tool::"LOOKUP_ORDER"' in next(
+        x.message for x in plan.lines if x.kind == "held"
+    )
+
+
+def test_a_tool_an_owner_rule_names_as_tool_is_not_declared_on_a_rerun(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _run(root, _tools())  # summarize is listed as unknown
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"summarize");')
+    before = {p.name: p.read_bytes() for p in root.path.iterdir()}
+    plan = _run(root, _tools("DECLARED"))
+    assert _kinds(plan) == {"summarize": "held"}
+    assert plan.exit_code is ExitCode.LINT_FINDINGS
+    assert {p.name: p.read_bytes() for p in root.path.iterdir()} == before
+    snap = load(root, SETTINGS)
+    assert isinstance(snap, Snapshot)
+    assert "summarize" not in snap.declared
+
+
+def test_a_rule_that_names_another_tool_holds_nothing(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_orders");')
+    (root.path / "tagged.cedar").write_text(
+        '@id("allow.tagged") @reason_code("policy_match") @type("Agentgovern::Tool") @id2("lookup_order")\n'
+        "permit (principal, action, resource);\n",
+        encoding="utf-8",
+    )
+    plan = _run(root, _tools())
+    assert _kinds(plan)["lookup_order"] == "added"
+    assert not any(line.pending for line in plan.lines)
+
+
 def test_a_tool_gone_from_the_list_is_named_and_kept(shop: Path, tmp_path: Path) -> None:
     root = _root(tmp_path)
     _run(root, _tools())
@@ -694,6 +783,23 @@ def test_a_held_change_is_pending_and_a_lowering_fails_closed(
     assert out.rstrip().endswith("wrote 0 files; 1 held (see above)")
     assert _main(cli, spec=f"{SHOP}:UNDECLARED") == ExitCode.LINT_FINDINGS  # held: a finding
     assert "held drop_customer_table: has no declaration now" in capsys.readouterr().out
+
+
+def test_a_tool_an_owner_rule_names_as_tool_is_held_by_the_command_and_found_by_check(
+    cli: PolicyRoot, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _owner_rule(cli, _TOOL_RULES["scope =="])
+    assert _main(cli) == ExitCode.LINT_FINDINGS
+    out = capsys.readouterr().out
+    assert "held lookup_order: is not declared in tools.toml: rule deny.lookup_order (owner.cedar:2:1)" in out
+    assert out.rstrip().endswith("wrote 2 files; 1 held (see above)")
+    assert _main(cli, "--check") == ExitCode.LINT_FINDINGS
+    assert main(["check", "--policy", str(cli.path)]) == 0  # lookup_order is not declared, so it is clean
+    with (cli.path / "tools.toml").open("a", encoding="utf-8") as f:  # declared by hand
+        f.write('\n[tools.lookup_order]\naction_class = "read"\n')
+    capsys.readouterr()
+    assert main(["check", "--policy", str(cli.path)]) == ExitCode.LINT_FINDINGS
+    assert "owner.cedar:2:1: finding policy_findings: rule deny.lookup_order names" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
