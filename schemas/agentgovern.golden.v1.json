@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "GoldenAgent": {
+      "additionalProperties": false,
+      "description": "The agent's session state: its registry class and status, and whether the run is a subagent.",
+      "properties": {
+        "agent_class": {
+          "default": "unknown",
+          "minLength": 1,
+          "title": "Agent Class",
+          "type": "string"
+        },
+        "status": {
+          "default": "unknown",
+          "enum": [
+            "probation",
+            "classified",
+            "retired",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "subagent": {
+          "default": false,
+          "title": "Subagent",
+          "type": "boolean"
+        }
+      },
+      "title": "GoldenAgent",
+      "type": "object"
+    },
+    "GoldenCall": {
+      "additionalProperties": false,
+      "description": "One tool call, as the harness or the builder's code makes it.\n\nA claude_code call is a harness tool: it takes no declaration, annotations or data_class.\ndata_class needs a declaration. command and args.command are never both given.",
+      "properties": {
+        "annotations": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "enum": [
+                  "readOnlyHint",
+                  "destructiveHint",
+                  "idempotentHint",
+                  "openWorldHint"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "MCP tool annotation hints.",
+          "title": "Annotations"
+        },
+        "args": {
+          "additionalProperties": true,
+          "description": "The tool's arguments.",
+          "title": "Args",
+          "type": "object"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The shell command; short for args.command.",
+          "title": "Command"
+        },
+        "data_class": {
+          "anyOf": [
+            {
+              "enum": [
+                "public",
+                "internal",
+                "customer",
+                "secret"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The declared data class.",
+          "title": "Data Class"
+        },
+        "declaration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoldenDeclaration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "enum": [
+                "dev",
+                "test",
+                "staging",
+                "prod",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "[policy] environment for this call; without it the settings decide.",
+          "title": "Environment"
+        },
+        "harness": {
+          "default": "raw",
+          "description": "claude_code: a PreToolUse hook call to a Claude Code tool. langgraph or raw: a call built by agentgovern.builders.action_from_tool_call.",
+          "enum": [
+            "claude_code",
+            "langgraph",
+            "raw"
+          ],
+          "title": "Harness",
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "GoldenCall",
+      "type": "object"
+    },
+    "GoldenCase": {
+      "additionalProperties": false,
+      "description": "One golden case. expect is written by record_golden, and every case needs it to be checked.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/GoldenAgent"
+        },
+        "call": {
+          "$ref": "#/$defs/GoldenCall"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoldenExpect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "call"
+      ],
+      "title": "GoldenCase",
+      "type": "object"
+    },
+    "GoldenDeclaration": {
+      "additionalProperties": false,
+      "description": "A builder declaration, as @agentgovern.tool(...) makes it (design/intake.md §14).",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The canonical domain.verb the tool performs.",
+          "title": "Action"
+        },
+        "action_class": {
+          "enum": [
+            "read",
+            "write",
+            "external_send",
+            "irreversible",
+            "money"
+          ],
+          "title": "Action Class",
+          "type": "string"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The credential reference name.",
+          "title": "Credential"
+        },
+        "human_gate": {
+          "default": "default",
+          "enum": [
+            "required",
+            "default"
+          ],
+          "title": "Human Gate",
+          "type": "string"
+        },
+        "source": {
+          "const": "builder",
+          "default": "builder",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_class"
+      ],
+      "title": "GoldenDeclaration",
+      "type": "object"
+    },
+    "GoldenExpect": {
+      "additionalProperties": false,
+      "description": "The decision the case must keep. These three fields are compared.",
+      "properties": {
+        "matched_rule": {
+          "minLength": 1,
+          "title": "Matched Rule",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "reason_code": {
+          "minLength": 1,
+          "title": "Reason Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "reason_code",
+        "matched_rule"
+      ],
+      "title": "GoldenExpect",
+      "type": "object"
+    },
+    "Outcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "ask",
+        "rate_limit",
+        "redact",
+        "stop"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    }
+  },
+  "$id": "agentgovern.golden.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A golden decision file (design/decide.md §17.1). Case names are unique within a file.",
+  "properties": {
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/GoldenCase"
+      },
+      "minItems": 1,
+      "title": "Cases",
+      "type": "array"
+    },
+    "format": {
+      "const": "agentgovern.golden.v1",
+      "title": "Format",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "cases"
+  ],
+  "title": "GoldenFile",
+  "type": "object"
+}
