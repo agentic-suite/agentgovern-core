@@ -10,8 +10,8 @@ A tool whose ``action_class`` is ``"unknown"`` has no declaration, so it is not 
 other names join the schema as the ``DeclaredTool`` enum (Q12) through
 :func:`agentgovern.decide.schema.composed_text`; Cedar then refuses a rule that names a tool not in
 it. ``source`` says where the declaration came from (``builder`` when the entry has none): a call is
-the inventory's ``DeclaredTool`` only when its declaration has that source, so an MCP tool cannot take
-the name of a tool the owner's code declared (M3-CR-CTX-2). The other keys of an entry belong to the
+in the inventory's ``DeclaredTool`` only when its declaration has that source, so an MCP tool cannot
+take the name of a tool the owner's code declared (M3-CR-CTX-2). The other keys of an entry belong to the
 generator and are not read here.
 """
 

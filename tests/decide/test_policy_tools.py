@@ -35,7 +35,7 @@ action_class = "unknown"
 """
 REFUND_RULE = """
 @id("tools.refund") @reason_code("policy_match")
-permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
 """
 
 

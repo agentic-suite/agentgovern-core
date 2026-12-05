@@ -8,8 +8,9 @@ one action group per domain and one action per (domain, verb) pair, each in its 
 
 The schema is one ``namespace`` block (Cedar refuses a second block of the same namespace) and names
 no ``DeclaredTool`` type: :func:`compose` adds it only when tools are declared (§6.3, Q12), because
-an empty ``enum []`` does not parse. The composed text is what Cedar loads and what the policy hash
-covers (§10.1).
+an empty ``enum []`` does not parse. Every request's resource is a ``Tool``; a call that is a declared
+tool's is also a member of its ``DeclaredTool``. The composed text is what Cedar loads and what the
+policy hash covers (§10.1).
 """
 
 from __future__ import annotations
@@ -27,14 +28,16 @@ SCHEMA_PATH = ("data", "policy", "schema.cedarschema")
 COPY_PATH = ("schemas", f"{SCHEMA_NAME}.cedarschema")
 
 NAMESPACE = "Agentgovern"
-#: Entity types of a request (§5.3). Agents and tools carry no attributes, so no entity store is needed.
+#: Entity types of a request (§5.3). Agents and tools carry no attributes. A request's resource is a
+#: ``Tool``; a declared tool's call is a ``Tool`` in a ``DeclaredTool`` (the one entity a request adds).
 AGENT = f"{NAMESPACE}::Agent"
 TOOL = f"{NAMESPACE}::Tool"
 DECLARED_TOOL = f"{NAMESPACE}::DeclaredTool"
 ACTION = f"{NAMESPACE}::Action"
 
 _TOOL_LINE = "  entity Tool;"
-_RESOURCE = "resource: [Tool]"
+#: The base's Tool entity, composed: a tool's call may be a member of its DeclaredTool (§6.3).
+_MEMBER_LINE = "  entity Tool in [DeclaredTool];"
 
 _HEADER = (
     f"// {SCHEMA_NAME}\n// Generated from data/vocabulary.toml by `make generate`. Do not edit by hand.\n"
@@ -43,7 +46,7 @@ _HEADER = (
 _TYPES = """\
 namespace Agentgovern {
   entity Agent;  // id = agent_id
-  entity Tool;  // id = resource.tool (harness, MCP or undeclared tool)
+  entity Tool;  // id = resource.tool, for every call (harness, MCP or declared tool)
   type Session = {
     is_subagent: Bool,
     agent_status: String,  // probation | classified | retired | unknown
@@ -127,19 +130,22 @@ def compose(base: str, declared_tools: Iterable[str]) -> str:
 
     The names are sorted and de-duplicated, so the text (and the policy hash over it) does not depend
     on their order. They keep the inventory's spelling, which is what rules name; the request builder
-    finds a call's entry by the normalized tool name. ``DeclaredTool`` joins every action's resource
-    list next to ``Tool``. With no names, ``base`` is returned unchanged. ``ValueError`` for a name
-    that is not non-empty text, two names that normalize alike, or a base this function cannot extend.
+    finds a call's entry by the normalized tool name. ``Tool`` becomes ``Tool in [DeclaredTool]``, and
+    every action's resource list stays ``[Tool]``: a request's resource is always the call's ``Tool``,
+    in its ``DeclaredTool`` when it is the inventory's tool, so a rule on ``Tool::"x"`` keeps matching
+    x once x is declared and the generated rules name ``resource in DeclaredTool::"x"`` (M3-CR-T49-1).
+    With no names, ``base`` is returned unchanged. ``ValueError`` for a name that is not non-empty
+    text, two names that normalize alike, or a base with no ``Tool`` entity.
     """
     names = _tool_names(declared_tools)
     if not names:
         return base
     lines = base.split("\n")
     at = next((i for i, line in enumerate(lines) if line.startswith(_TOOL_LINE)), None)
-    if at is None or _RESOURCE not in base:
-        raise ValueError("the base schema has no Tool entity or no action that applies to it")
-    # The base's own resource lists, before the quoted names join: a name is never rewritten.
-    lines = [line.replace(_RESOURCE, "resource: [Tool, DeclaredTool]") for line in lines]
+    if at is None:
+        raise ValueError("the base schema has no Tool entity")
+    # Only the base's own Tool line changes, before the quoted names join: a name is never rewritten.
+    lines[at] = _MEMBER_LINE + lines[at][len(_TOOL_LINE) :]
     lines.insert(at + 1, f"  entity DeclaredTool enum [{', '.join(quote(n) for n in names)}];")
     return "\n".join(lines)
 

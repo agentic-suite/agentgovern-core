@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from agentgovern.action import Action
 from agentgovern.context import RunContext
@@ -46,13 +46,16 @@ class SessionState:
 class Request:
     """One Cedar request: one distinct ``domain.verb`` pair of an action (§5.3).
 
-    ``context`` holds the §6.2 attributes and nothing else: never arguments, prompts or output (DE-5).
+    ``resource`` is the ``Agentgovern::Tool`` id, the call's tool. ``declared_tool`` is the inventory's
+    name for it when the call is that declared tool: the Tool is then a member of
+    ``Agentgovern::DeclaredTool::"<declared_tool>"`` (§6.3, Q12). ``context`` holds the §6.2 attributes
+    and nothing else: never arguments, prompts or output (DE-5).
     """
 
     principal: str
     pair: str
     resource: str
-    resource_type: Literal["Tool", "DeclaredTool"] = "Tool"
+    declared_tool: str | None = None
     context: Mapping[str, Any] = field(default_factory=dict)
 
 

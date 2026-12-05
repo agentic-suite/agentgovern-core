@@ -59,7 +59,7 @@ digest = "sha256:…"
 
 Keys, in this order: `action_class`, `data_class`, `human_gate`, `credential` (only when declared), `action` (the declared `domain.verb`, only when declared), `source`, `digest`. A tool with no declaration and no MCP annotations is listed with `action_class = "unknown"`.
 
-The engine's loader reads only `action_class`. Every name whose class is not `"unknown"` joins the Cedar schema as a `DeclaredTool` (see [Cedar schema](cedar-schema.md#declared-tools)). The other keys are for the owner and for re-runs.
+The engine's loader reads only `action_class`. Every name whose class is not `"unknown"` joins the Cedar schema as a `DeclaredTool`, and a call to that tool is its `Tool` as a member of its `DeclaredTool` (see [Cedar schema](cedar-schema.md#declared-tools)). The other keys are for the owner and for re-runs.
 
 ### `tools.cedar`
 
@@ -67,8 +67,10 @@ One rule per declared tool, under a comment header:
 
 ```cedar
 @id("tools.refund") @reason_code("policy_match")
-permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
 ```
+
+- The rule names the tool's `DeclaredTool` with `in`. A call to the tool is still its `Agentgovern::Tool`, a member of its `DeclaredTool`, so a rule you wrote on `Agentgovern::Tool::"refund"` (a `forbid`, say) keeps matching it after this command declares it. `resource == Agentgovern::DeclaredTool::"refund"` would match no call, so the policy refuses it (`policy_invalid`) and says to write `in`.
 
 - The rule id is `tools.<name>` when that is a valid rule id (`[a-z0-9][a-z0-9._-]{0,63}`). Otherwise it is `tools.` plus the name in lower case, with any other character as `_`, cut to fit, then `-` and the first 8 hex digits of the SHA-256 of the exact name. For example, `Refund` gets `tools.refund-` and 8 hex digits. The id is stable and differs for every name; two names that would still get one id are refused (`tools_unresolved`).
 - The rules have their own file and their own id prefix, apart from the posture's `<preset>.<name>` rules.
@@ -121,7 +123,7 @@ Line kinds:
 | `declared` | a tool that was `unknown` now has a declaration: its entry is updated and its rule appended | yes | |
 | `reclassified` | a declared tool's classes changed and risk did not go down: its entry is updated; its rule is not changed | entry only | |
 | `refused` | a declared tool's classes changed and risk went down (`declaration_unsigned`) | no | yes |
-| `held` | a declared tool has no declaration now; or a tool would be declared while a rule names it as `Agentgovern::Tool` | no | yes |
+| `held` | a declared tool has no declaration now | no | yes |
 | `removed` | a tool in `tools.toml` is not in the list any more: its entry and rule stay | no | no |
 | `unknown` | a tool with no declaration | listed with `unknown` | |
 | `note` | a declaration in the code was refused for lowering risk; or `--posture` differs from the root's manifest | no | no |
@@ -135,7 +137,7 @@ A re-run never changes an existing rule, so you can edit `tools.cedar` freely.
 - **A reclassified tool** gets its entry updated (the classes come from the code). Its rule is not written over: when the rule it would now get differs from the one in the file, or there is none, that rule is shown as a diff, not written.
 - **A change that lowers risk** (for example `money` to `write`) is not written. It needs a signed policy change (D-84; signing is 0.1.0-M4), so the line says `refused … (declaration_unsigned)` and `tools.toml` keeps the old classes. The run exits 4.
 - **A tool that lost its declaration** keeps its entry, because taking it out of the schema would refuse the rule that names it. Every call to it is already denied (`unknown_action`). The line says to remove the rule and the entry by hand, or declare the tool again. The run exits 14.
-- **A tool that a rule names as `Agentgovern::Tool::"<name>"`** is not declared, new or first declared alike. Once a tool is in `tools.toml`, a call that carries its declaration is `Agentgovern::DeclaredTool::"<name>"`, so a rule that names its `Tool` (by `==`, `in`, in a set or in a condition, in any spelling the name normalizes to) would stop matching it, and an owner's `forbid` would no longer apply. The line names the rule and its place, and says to take `Tool` out of the rule, run the command again, then name `DeclaredTool` in it. Its entry and its rule are not written, the other tools are, and the run exits 14 until the rule changes. `agentgovern check` reports a rule that names a declared tool only as `Tool` as a finding (exit 14).
+- **A tool that a rule names as `Agentgovern::Tool::"<name>"`** is declared like any other, new or first declared alike. A call to it stays its `Tool` once it is in `tools.toml`, so that rule keeps matching it, and an owner's `forbid` on it still denies it next to the generated `permit`.
 - **A tool no longer in the list** keeps its entry and its rule. It is named, and not pending.
 - **A run that stopped early** (a crash or Ctrl-C after `tools.toml` was written and before `tools.cedar`) is finished by the next run: it writes the rules the stopped run owed, as `added … an earlier run stopped before writing its rule`, for each tool `tools.toml` still declares and no rule with its id exists. A rule you removed after a complete run is not written again. When the next run holds that tool's change (`refused` or `held`), its rule stays owed until the hold clears.
 
@@ -156,7 +158,7 @@ Changes to `tools.toml` are made in place: the tables that changed are replaced 
 | 0 | written, or nothing to change; with `--check`, nothing pending |
 | 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, `tools.toml` cannot be read or is not in this command's form, or `.policy-init-pending.json` is not the list this command writes. `init_conflict`: a file changed during the run, the root is not a directory (or is a link to nothing), or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
 | 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read, or a policy file in it is not a regular file (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
-| 14 `LINT_FINDINGS` | a tool is held: it lost its declaration, or a rule names it as `Agentgovern::Tool`; with `--check`, anything pending (a file would change, or a change is held) |
+| 14 `LINT_FINDINGS` | a tool is held: it lost its declaration; with `--check`, anything pending (a file would change, or a change is held) |
 
 When there are several, the worst wins (see [exit codes](exit-codes.md)). Nothing is written in any case that exits 2.
 

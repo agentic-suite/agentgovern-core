@@ -3,8 +3,8 @@
 Each attribute has one source and one value when the source is missing. The context matches the
 base schema exactly (a mismatch is ``engine_unavailable``), holds no argument text (DE-5), takes the
 agent class from the registry only (Q10), the environment from owner code or ``[policy] environment``
-(Q9), ``action_class`` from a declaration only (Q11), and names a ``DeclaredTool`` only for a declared
-tool in the inventory (Q12).
+(Q9), ``action_class`` from a declaration only (Q11), and puts the call's ``Tool`` in a ``DeclaredTool``
+only for a declared tool in the inventory (Q12).
 """
 
 from __future__ import annotations
@@ -168,12 +168,8 @@ def test_a_request_evaluates_cleanly_against_the_schema() -> None:
 
 def test_principal_pair_resource_and_harness() -> None:
     got = request(harness_action("shell.exec", tool="bash", target="git"))
-    assert (got.principal, got.pair, got.resource, got.resource_type) == (
-        "agent-a",
-        "shell.exec",
-        "bash",
-        "Tool",
-    )
+    assert (got.principal, got.pair, got.resource) == ("agent-a", "shell.exec", "bash")
+    assert got.declared_tool is None
     assert got.context["harness"] == "claude_code"
     assert got.context["tool_category"] == "shell"
 
@@ -283,21 +279,25 @@ def test_target_is_the_short_target_else_unknown() -> None:
 # ---- declared tools (§6.3, Q12) ---------------------------------------------------------------------
 
 
-def test_a_declared_tool_in_the_inventory_is_a_declared_tool_entity() -> None:
+def test_a_declared_tool_in_the_inventory_is_a_tool_in_its_declared_tool() -> None:
+    """M3-CR-T49-1: the resource is always the call's Tool, so a rule on ``Tool::"refund"`` matches it;
+    the inventory's tool is also in its ``DeclaredTool``, which the generated rules name."""
+
     @declare(action_class="money")
     def refund() -> None: ...
 
     action = declared_action(refund, "refund")
-    inventory = Snap(declared=frozenset({"refund"}))
-    assert request(action, snapshot=inventory).resource_type == "DeclaredTool"
-    assert request(action, snapshot=Snap()).resource_type == "Tool"  # declared in code, not in tools.toml
+    got = request(action, snapshot=Snap(declared=frozenset({"refund"})))
+    assert (got.resource, got.declared_tool) == ("refund", "refund")
+    plain = request(action, snapshot=Snap())  # declared in code, not in tools.toml
+    assert (plain.resource, plain.declared_tool) == ("refund", None)
 
 
 def test_an_undeclared_call_never_borrows_an_inventory_name() -> None:
     """A harness tool or MCP tool named like an inventory tool stays a plain Tool."""
     inventory = Snap(declared=frozenset({"bash", "refund"}))
-    assert request(harness_action("shell.exec", tool="bash"), snapshot=inventory).resource_type == "Tool"
-    assert request(harness_action("tool.money", tool="refund"), snapshot=inventory).resource_type == "Tool"
+    assert request(harness_action("shell.exec", tool="bash"), snapshot=inventory).declared_tool is None
+    assert request(harness_action("tool.money", tool="refund"), snapshot=inventory).declared_tool is None
 
 
 #: An MCP server's write tool: the server chose its name and its hints (design/intake.md Q17).
@@ -319,16 +319,16 @@ def test_an_mcp_tool_never_borrows_a_builder_tool_of_the_inventory(sources: dict
     inventory = Snap(declared=frozenset({"lookup_order"}), declared_sources=sources)
     mcp, owned = _mcp_and_builder("lookup_order")
     assert mcp.resource.attributes["declaration"]["source"] == "mcp_annotation"
-    assert request(mcp, snapshot=inventory).resource_type == "Tool"
-    assert request(owned, snapshot=inventory).resource_type == "DeclaredTool"
+    assert request(mcp, snapshot=inventory).declared_tool is None
+    assert request(owned, snapshot=inventory).declared_tool == "lookup_order"
 
 
 def test_an_mcp_tool_of_the_inventory_is_a_declared_tool_for_an_mcp_call_only() -> None:
     sources = {"send_receipt": "mcp_annotation"}
     inventory = Snap(declared=frozenset({"send_receipt"}), declared_sources=sources)
     mcp, owned = _mcp_and_builder("send_receipt")
-    assert request(mcp, snapshot=inventory).resource_type == "DeclaredTool"
-    assert request(owned, snapshot=inventory).resource_type == "Tool"
+    assert request(mcp, snapshot=inventory).declared_tool == "send_receipt"
+    assert request(owned, snapshot=inventory).declared_tool is None
 
 
 def test_an_inventory_name_matches_the_call_in_its_normalized_form() -> None:
@@ -341,9 +341,9 @@ def test_an_inventory_name_matches_the_call_in_its_normalized_form() -> None:
     action = declared_action(drop, "DropTables")
     assert action.resource.tool == "droptables"
     got = request(action, snapshot=Snap(declared=frozenset({"DropTables"})))
-    assert (got.resource_type, got.resource) == ("DeclaredTool", "DropTables")
+    assert (got.resource, got.declared_tool) == ("droptables", "DropTables")
     plain = request(harness_action(tool="DropTables"), snapshot=Snap(declared=frozenset({"DropTables"})))
-    assert (plain.resource_type, plain.resource) == ("Tool", "DropTables")  # no declaration: as before
+    assert (plain.resource, plain.declared_tool) == ("DropTables", None)  # no declaration: as before
 
 
 def _store_with_inventory(tmp_path: Path, tools: str, rules: str) -> Path:
@@ -370,9 +370,9 @@ def test_the_loader_keeps_the_inventory_sources_so_an_mcp_tool_cannot_borrow_a_p
         '[tools.lookup_order]\naction_class = "read"\nsource = "builder"\n\n'
         '[tools.send_receipt]\naction_class = "write"\nsource = "mcp_annotation"\n',
         '@id("tools.lookup_order") @reason_code("policy_match")\n'
-        'permit (principal, action, resource == Agentgovern::DeclaredTool::"lookup_order");\n'
+        'permit (principal, action, resource in Agentgovern::DeclaredTool::"lookup_order");\n'
         '@id("tools.send_receipt") @reason_code("policy_match")\n'
-        'permit (principal, action, resource == Agentgovern::DeclaredTool::"send_receipt");\n',
+        'permit (principal, action, resource in Agentgovern::DeclaredTool::"send_receipt");\n',
     )
     engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
     mcp, owned = _mcp_and_builder("lookup_order")
@@ -668,7 +668,7 @@ def test_an_owner_forbid_on_a_declared_tool_spelled_with_capitals_fires(tmp_path
         '[tools.DropTables]\naction_class = "write"\n',
         '@id("owner.allow_rest") @reason_code("policy_match")\npermit (principal, action, resource);\n'
         '@id("owner.never_drop") @reason_code("policy_match")\n'
-        'forbid (principal, action, resource == Agentgovern::DeclaredTool::"DropTables");\n',
+        'forbid (principal, action, resource in Agentgovern::DeclaredTool::"DropTables");\n',
     )
     engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
 

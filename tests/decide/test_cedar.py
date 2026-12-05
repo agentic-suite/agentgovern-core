@@ -536,6 +536,78 @@ def test_a_request_that_does_not_fit_the_schema_is_engine_unavailable(handles: c
     }
 
 
+# ---- declared tools: the call's Tool in its DeclaredTool (§6.3, Q12) --------------------------------
+
+#: An owner forbid on a plain Tool, and the rules ``policy init`` writes for two declared tools.
+DECLARED_OWNER = """
+@id("deny.refund") @reason_code("policy_match")
+forbid (principal, action, resource == Agentgovern::Tool::"refund");
+
+@id("tools.refund") @reason_code("policy_match")
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
+
+@id("tools.lookup") @reason_code("policy_match")
+permit (principal, action, resource in Agentgovern::DeclaredTool::"lookup");
+"""
+
+
+@pytest.fixture
+def declared() -> cedar.Handles:
+    return cedar.load_handles(
+        schema_text=schema.composed_text(["lookup", "refund"]), owner_text=DECLARED_OWNER, gate_text=""
+    )
+
+
+def _call(tool: str, declared_tool: str | None) -> Request:
+    return Request(
+        principal="agent-1",
+        pair="tool.read",
+        resource=tool,
+        declared_tool=declared_tool,
+        context=context("tool.read", declared=True, action_class="read"),
+    )
+
+
+def test_a_declared_call_is_its_tool_in_its_declared_tool(declared: cedar.Handles) -> None:
+    """M3-CR-T49-1: the owner's forbid on ``Tool::"refund"`` matches the declared refund call next to the
+    generated permit; a rule on a DeclaredTool matches only a call that is in it."""
+    assert outcomes(cedar.evaluate(declared, _call("refund", "refund"), default=Outcome.DENY)) == [
+        ("deny", "deny.refund", "policy_match")
+    ]
+    assert outcomes(cedar.evaluate(declared, _call("lookup", "lookup"), default=Outcome.DENY)) == [
+        ("allow", "tools.lookup", "policy_match")
+    ]
+    assert outcomes(cedar.evaluate(declared, _call("lookup", None), default=Outcome.DENY)) == [
+        ("deny", "engine.default_deny", "default_deny")
+    ]
+
+
+def test_a_declared_tool_the_schema_does_not_have_fails_closed(
+    declared: cedar.Handles, handles: cedar.Handles
+) -> None:
+    """The request builder names only inventory tools; anything else is our bug, never an allow."""
+    for loaded, name in ((declared, "other"), (handles, "refund")):
+        cands = cedar.evaluate(loaded, _call("refund", name), default=Outcome.DENY)
+        assert {(c.outcome.value, c.reason_code) for c in cands} == {("deny", "engine_unavailable")}
+
+
+def test_a_declared_tools_entities_are_built_once(declared: cedar.Handles) -> None:
+    for _ in range(3):
+        cedar.evaluate(declared, _call("lookup", "lookup"), default=Outcome.DENY)
+    assert list(declared.members) == [("lookup", "lookup")]
+    assert declared.members[("lookup", "lookup")] is not declared.entities
+
+
+def test_the_declared_tool_entities_kept_are_bounded(
+    declared: cedar.Handles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cedar, "MAX_MEMBERS", 1)
+    for tool in ("lookup", "Lookup", "LOOKUP"):
+        cands = cedar.evaluate(declared, _call(tool, "lookup"), default=Outcome.DENY)
+        assert outcomes(cands) == [("allow", "tools.lookup", "policy_match")]
+    assert list(declared.members) == [("lookup", "lookup")]
+
+
 def test_odd_entity_ids_are_passed_as_data(handles: cedar.Handles) -> None:
     odd = Request(principal='a"b\nc', pair="fs.read", resource="mcp__x\u0000y", context=context("fs.read"))
     assert outcomes(cedar.evaluate(handles, odd, default=Outcome.DENY)) == [

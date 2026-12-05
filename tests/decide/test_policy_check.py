@@ -203,7 +203,7 @@ def test_a_folder_of_policy_files_is_a_finding(tmp_path: Path) -> None:
     ]
 
 
-# ---- a rule naming a declared tool as Tool (M3-CR-T49-1) ------------------------------------------
+# ---- declared tools: a rule on Tool keeps matching, a rule equal to a DeclaredTool never does --------
 
 _DECLARED = '[tools.lookup_order]\naction_class = "read"\nsource = "builder"\n'
 
@@ -221,41 +221,87 @@ def _tool_rule(root: PolicyRoot, rule: str) -> None:
         'forbid (principal, action, resource == Agentgovern::Tool::"lookup_order");',
         'forbid (principal, action, resource in Agentgovern::Tool::"lookup_order");',
         'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup\\u{5f}order" };',
-        'forbid (principal, action, resource) when { resource in [Agentgovern::Tool::"LOOKUP_ORDER"] };',
+        'forbid (principal, action, resource in Agentgovern::DeclaredTool::"lookup_order");',
+        "forbid (principal, action, resource) "
+        'unless { !(resource in Agentgovern::DeclaredTool::"lookup_order") };',
     ],
 )
-def test_a_rule_naming_a_declared_tool_only_as_tool_is_a_finding(tmp_path: Path, rule: str) -> None:
-    """A call that carries the tool's declaration is its DeclaredTool, so such a rule does not match it."""
+def test_a_rule_naming_a_declared_tool_as_tool_or_by_membership_is_clean(tmp_path: Path, rule: str) -> None:
+    """M3-CR-T49-1: a declared tool's call is its Tool, in its DeclaredTool: both kinds of rule match it."""
+    root = _project(GOOD, tmp_path)
+    _tool_rule(root, rule)
+    report, _ = _check(root, tmp_path)
+    assert report.exit_code is ExitCode.OK, report.items
+
+
+#: Rules that compare with a DeclaredTool, the column of that DeclaredTool, and the fix the error names.
+#: No request's resource is a DeclaredTool, so each would never match.
+_EQUAL_TO_DECLARED = {
+    "scope ==": (
+        'forbid (principal, action, resource == Agentgovern::DeclaredTool::"lookup_order");',
+        40,
+        'resource in Agentgovern::DeclaredTool::"lookup_order"',
+    ),
+    "when ==": (
+        "forbid (principal, action, resource) "
+        'when { resource == Agentgovern::DeclaredTool::"lookup_order" };',
+        57,
+        'resource in Agentgovern::DeclaredTool::"lookup_order"',
+    ),
+    "unless !=": (
+        "forbid (principal, action, resource) "
+        'unless { Agentgovern::DeclaredTool::"lookup_order" != resource };',
+        47,
+        '!(resource in Agentgovern::DeclaredTool::"lookup_order")',
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_EQUAL_TO_DECLARED))
+def test_a_rule_equal_to_a_declared_tool_is_refused_and_told_to_use_in(tmp_path: Path, form: str) -> None:
+    """X-9: what is wrong, what it means now, and the rule to write instead."""
+    rule, column, fix = _EQUAL_TO_DECLARED[form]
     root = _project(GOOD, tmp_path)
     _tool_rule(root, rule)
     report, lines = _check(root, tmp_path)
-    assert report.exit_code is ExitCode.LINT_FINDINGS
-    (item,) = [i for i in report.items if i.level == "finding"]
-    assert (item.code, item.file, item.line, item.column) == ("policy_findings", "owner.cedar", 2, 1)
-    assert item.message.startswith("rule deny.lookup_order names Agentgovern::Tool::")
-    assert '"lookup_order" is declared in tools.toml' in item.message
-    assert 'name Agentgovern::DeclaredTool::"lookup_order" too' in item.message
-    assert lines[0].startswith(
-        ".agentgovern/policy/owner.cedar:2:1: finding policy_findings: rule deny.lookup_order"
+    assert report.exit_code is ExitCode.USAGE
+    (item,) = report.items
+    assert (item.level, item.code, item.file, item.line, item.column) == (
+        "error",
+        "policy_invalid",
+        "owner.cedar",
+        3,
+        column,  # at the DeclaredTool it compares with
     )
-
-
-def test_a_rule_naming_both_entities_of_a_declared_tool_is_clean(tmp_path: Path) -> None:
-    root = _project(GOOD, tmp_path)
-    _tool_rule(
-        root,
-        'forbid (principal, action, resource) when { resource == Agentgovern::Tool::"lookup_order" '
-        '|| resource == Agentgovern::DeclaredTool::"lookup_order" };',
+    assert item.message == (
+        'rule deny.lookup_order compares with Agentgovern::DeclaredTool::"lookup_order", which no request\'s '
+        "resource is: a call to a declared tool is its Agentgovern::Tool, a member of its "
+        "Agentgovern::DeclaredTool. The rule would never match, so the policy does not load. "
+        f"Write {fix} instead."
     )
-    report, _ = _check(root, tmp_path)
-    assert report.exit_code is ExitCode.OK, report.items
+    assert lines[0].startswith(f".agentgovern/policy/owner.cedar:3:{column}: error policy_invalid: rule deny")
 
 
-def test_a_rule_naming_an_undeclared_tool_as_tool_is_clean(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("rule", "column"),
+    [
+        ("forbid (principal, action, resource is Agentgovern::DeclaredTool);", 40),
+        ("forbid (principal, action, resource) when { resource is Agentgovern::DeclaredTool };", 57),
+    ],
+)
+def test_a_rule_testing_for_the_declared_tool_type_is_refused(tmp_path: Path, rule: str, column: int) -> None:
     root = _project(GOOD, tmp_path)
-    _tool_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"summarize");')
+    _tool_rule(root, rule)
     report, _ = _check(root, tmp_path)
-    assert report.exit_code is ExitCode.OK, report.items
+    assert report.exit_code is ExitCode.USAGE
+    (item,) = report.items
+    assert (item.code, item.line, item.column) == ("policy_invalid", 3, column)
+    assert item.message.startswith(
+        "rule deny.lookup_order tests for Agentgovern::DeclaredTool, which no request's resource is: "
+    )
+    assert item.message.endswith(
+        'Write resource in Agentgovern::DeclaredTool::"<name>" for each declared tool it means instead.'
+    )
 
 
 # ---- golden replay (Q24) --------------------------------------------------------------------------

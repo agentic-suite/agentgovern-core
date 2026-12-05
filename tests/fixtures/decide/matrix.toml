@@ -30,7 +30,7 @@ shell = { target = "make", path_scope = "none" }
 
 # Kind `declared`: a builder declaration (source builder) with this action class and `action` = the pair
 # (for tool.<class> pairs the class is the pair's own). The tool is in the declared-tool inventory, so the
-# request names it as a DeclaredTool. Pairs not listed declare `write`.
+# request's Tool is in its DeclaredTool. Pairs not listed declare `write`.
 [declared_class]
 read = [
     "fs.read", "fs.list", "fs.stat", "git.read", "db.query", "search.web", "search.code", "search.docs",

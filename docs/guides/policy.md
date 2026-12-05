@@ -100,6 +100,18 @@ Do not write the "everything else asks" rule as a catch-all `@human_gate` permit
 
 Every rule is validated against the [Cedar schema](../reference/cedar-schema.md) when the policy loads: a misspelled attribute, an unknown action or a tool that is not declared refuses the load. The schema check runs only once every file parses and every annotation is good, so a schema error can show up after you fix the annotation errors.
 
+To name one tool, use its `Tool` or, once `tools.toml` declares it, its `DeclaredTool`:
+
+```cedar
+// every call to refund, declared or not; still matches after policy init declares it
+forbid (principal, action, resource == Agentgovern::Tool::"refund");
+
+// only the calls that carry the declaration tools.toml records for refund
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
+```
+
+Write `in` for a `DeclaredTool`, never `==`: a call is its `Tool`, a member of its `DeclaredTool`, so `resource == Agentgovern::DeclaredTool::"refund"` would never match. The load refuses it (`policy_invalid`) and says to write `in` (see [declared tools](../reference/cedar-schema.md#declared-tools)).
+
 ## When the policy does not load
 
 A policy that does not load denies every call with `policy_unavailable`: a typo never opens the gate. Run `agentgovern check` to see why:

@@ -83,7 +83,7 @@ permit (principal, action in [Agentgovern::Action::"cloud", Agentgovern::Action:
 when { context.agent_class == "ops" && context.session.agent_status == "classified" };
 
 @id("allow.refund_tool") @reason_code("policy_match")
-permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
 
 @id("deny.probation_writes") @reason_code("agent_probation") @criticality("high")
 forbid (principal, action, resource)
@@ -159,7 +159,7 @@ cedarpy = "4.12.2"
 cedar = "4.12.0"
 vocabulary = "sha256:a49ec1075f32fd140a4ee2ac8a2a66747c5da46d3e5c6b71c0e44522fca3c5fd"
 config = "sha256:ebc4f39db13b96f1153ec26e9cb4783944ce1ec0e23a1f97bd0db96d3866b4f2"
-policy = "sha256:de7d30c7d41c3a1a938ac3f348e57231a7c0dc84ad10b7dde35e9229c8c15ded"
+policy = "sha256:e51bfb4b1cd3033e009a360e0d209ac9fcb97511f643f274725f35316119b1a0"
 seed = "agentgovern.decide.determinism.v1"
 count = 10000
-digest = "sha256:0e80cf09fef8b976cd8a731f5843e93ad38b92808a06fec4abda62f89ebfaa07"
+digest = "sha256:287fdeb33ae9eede1baa359d1f7a53d51312fc03eb15de3b5850d8685ce913ff"

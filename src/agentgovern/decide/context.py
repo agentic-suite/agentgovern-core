@@ -3,9 +3,9 @@
 :func:`open_builder` is the seam the engine opens once per store. The engine picks the known pairs (the
 action's pair and every shell segment); the builder gives each one its request:
 
-* principal: ``RunContext.agent_id``; action: the pair; resource: the tool, as ``DeclaredTool`` only
-  when the name is in the declared-tool inventory and the call carries a declaration from the source
-  the inventory records for it (§6.3, Q12);
+* principal: ``RunContext.agent_id``; action: the pair; resource: the call's ``Tool``. It is a member of
+  the inventory's ``DeclaredTool`` only when the name is in the declared-tool inventory and the call
+  carries a declaration from the source the inventory records for it (§6.3, Q12);
 * context: exactly the attributes of ``type Context`` in the base schema (:data:`CONTEXT_ATTRIBUTES`),
   each from one source, with a fixed value when the source is missing or holds something else.
 
@@ -324,12 +324,11 @@ class ContextBuilder:
             "harness": ctx.harness.name.value,
             "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
         }
-        inventory_name = _inventory_name(tool, declaration, snapshot)
         return Request(
             principal=ctx.agent_id,
             pair=pair,
-            resource=tool if inventory_name is None else inventory_name,
-            resource_type="Tool" if inventory_name is None else "DeclaredTool",
+            resource=tool,  # always the call's Tool, so a rule on Tool::"x" matches x declared or not
+            declared_tool=_inventory_name(tool, declaration, snapshot),
             context={name: values[name] for name in CONTEXT_ATTRIBUTES},
         )
 

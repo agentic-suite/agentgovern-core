@@ -21,10 +21,10 @@ Everything is in the `Agentgovern` namespace.
 | Entity | Id | Attributes |
 |---|---|---|
 | `Agentgovern::Agent` | `RunContext.agent_id` | none |
-| `Agentgovern::Tool` | the tool name of the call (a harness tool, an MCP tool, or an undeclared tool) | none |
-| `Agentgovern::DeclaredTool` | a declared tool's name; only when the policy root has a `tools.toml` (see [Declared tools](#declared-tools)) | none |
+| `Agentgovern::Tool` | the tool name of the call, `resource.tool`, as intake normalized it (IN-2). Every call's resource is its `Tool`: a harness tool, an MCP tool, a declared or an undeclared tool | none |
+| `Agentgovern::DeclaredTool` | a tool's name as `tools.toml` spells it; only when the policy root has a `tools.toml` that declares tools. A call to that tool is its `Tool` as a member of this `DeclaredTool` (see [Declared tools](#declared-tools)) | none |
 
-Agents and tools carry no attributes, so the engine passes no entity data. Every dimension a rule reads is in `context`.
+Agents and tools carry no attributes. The only entity data a request carries is a declared tool's membership: its `Tool` in its `DeclaredTool`. Every dimension a rule reads is in `context`.
 
 ## Actions
 
@@ -32,7 +32,7 @@ One action per vocabulary pair (`domain.verb`, from `data/vocabulary.toml`), eac
 
 `fs`, `shell`, `http`, `db`, `git`, `email`, `cloud`, `secrets`, `iam`, `payment`, `approval`, `search`, `notify`, `tool`.
 
-Every action applies to `principal: [Agent]`, `resource: [Tool]` (plus `DeclaredTool` when tools are declared) and `context: Context`.
+Every action applies to `principal: [Agent]`, `resource: [Tool]` and `context: Context`, with or without declared tools.
 
 A rule can name one action or a whole group:
 
@@ -85,31 +85,38 @@ Worked out from the text of `target` alone: no filesystem access, symbolic links
 
 | Value | When |
 |---|---|
-| `store` | the path is inside the store, or inside the policy root (`AGENTGOVERN_POLICY_PATH`, or the root the loader resolved). Compared ignoring case and Unicode form, so another spelling of the same directory on macOS is still caught |
-| `project` | the path is inside `RunContext.project`, compared exactly |
+| `store` | the target is inside the store or the policy root (`AGENTGOVERN_POLICY_PATH`, or the root the loader resolved), or holds one of them, since moving or deleting a parent changes them too. Compared ignoring case and Unicode form, so another spelling of the same directory on macOS is still caught. A target that could be the store is `store` too: one that starts with `~` and could lead into it, one whose redaction placeholder could hide it (a placeholder that can hide a whole path, such as a credential value, always could), and a bare name that is the store, or holds it, as a file in the project |
+| `project` | the path is inside `RunContext.project`, compared exactly. A project of `/` (a hook frame with no working directory) holds no path |
 | `outside` | any other path |
 | `none` | the target has no `/` (a command word, a host, a tool name) |
-| `unknown` | the target holds a redaction placeholder, or starts with `~` |
+| `unknown` | text alone cannot place the target, and it could not be the store: it starts with `~`, or holds a redaction placeholder |
 
-A relative path is read against the project. The shipped `gate.self_protect` rule denies file writes, moves, deletes and mode changes with `path_scope == "store"`.
+A relative path is read against the project. The shipped `gate.self_protect` rule denies every file verb that changes its target (`fs.write`, `fs.append`, `fs.copy`, `fs.move`, `fs.chmod`, `fs.delete`) when `path_scope == "store"`, so a file tool cannot change the store or the policy root. A shell command's target is its command word, so the rule does not catch a shell command that writes there.
 
 ## Declared tools
 
-When the policy root has a `tools.toml`, the loader reads one `[tools.<name>]` table per tool and keeps the names whose `action_class` is not `"unknown"`. It reads no other key. It then adds them to the schema, inside the same namespace block:
+When the policy root has a `tools.toml`, the loader reads one `[tools.<name>]` table per tool and keeps the names whose `action_class` is not `"unknown"`. It reads no other key. It then adds them to the schema, inside the same namespace block, and makes `Tool` a member of `DeclaredTool`:
 
 ```cedarschema
+entity Tool in [DeclaredTool];
 entity DeclaredTool enum ["lookup_order", "refund", "send_receipt"];
 ```
 
-and adds `DeclaredTool` to every action's resource list (`resource: [Tool, DeclaredTool]`). The names are sorted and de-duplicated. With no declared names, `DeclaredTool` is left out of the schema.
+The names are sorted and de-duplicated, as `tools.toml` spells them. Two names that normalize alike (`Refund` and `refund`) refuse the load. Every action's resource list stays `[Tool]`. With no declared names, `DeclaredTool` is left out of the schema.
 
-A rule can then name one declared tool:
+A call's resource is always its `Tool`. When the call is the declared tool (its normalized name matches a `tools.toml` entry, and it carries a declaration from the source that entry records), that `Tool` is also a member of the tool's `DeclaredTool`. So:
 
-```cedar
-permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");
-```
+- A rule on the declared tool names its `DeclaredTool` with `in`. It matches only the calls that carry that tool's declaration, so an MCP tool or a harness tool with the same name does not get it:
 
-A rule that names a tool missing from `tools.toml` refuses the load, with the rule named. A call uses `DeclaredTool` as its resource only when it carries a declaration and its name is in `tools.toml`; any other call uses `Tool`, and its classes still reach the rules through `context`.
+  ```cedar
+  permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");
+  ```
+
+- A rule on `Agentgovern::Tool::"refund"` matches every call to `refund`, declared or not, and keeps matching it after the tool is declared. A `forbid` you wrote on a tool's `Tool` still denies it after `agentgovern policy init --from-tools` declares it.
+- A rule that names a tool missing from `tools.toml` (`DeclaredTool::"refnud"`) refuses the load, with the rule named.
+- No call is a `DeclaredTool`, so `resource == Agentgovern::DeclaredTool::"refund"`, `!=` or `is Agentgovern::DeclaredTool`, in the scope or in a condition, would never match. Each refuses the load (`policy_invalid`), and the error says what to write instead: `resource in Agentgovern::DeclaredTool::"refund"`, or `!(resource in …)` for `!=`.
+
+A call that is not a declared tool's is a `Tool` with no `DeclaredTool`; its classes still reach the rules through `context`.
 
 `agentgovern policy init --from-tools` writes `tools.toml` and one rule per declared tool: see [policy init](policy-init.md).
 
