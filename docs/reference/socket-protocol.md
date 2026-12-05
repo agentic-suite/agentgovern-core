@@ -192,6 +192,7 @@ The reload runs on the daemon's worker, between two frames, and its events are w
 | `policy` | `{version, hash, posture, packs}` of the policy in force, or of the files that failed |
 | `code`, `errors` | when `loaded` is `false`: the deny reason, and the load errors (`file`, `line`, `column`, `code`, `message`), listed as the `policy-load-failed` event lists them (below) |
 | `refused` | only when the ledger did not take the events: the reason (`audit_sink_error`, `store_full`, ...). The events stay queued and go with the next record |
+| `config` | the daemon only: `same` when the config's `[policy]` and `[vocabulary]` have the digest of the settings in force, `changed` when they differ (a restart applies them), `unreadable` when the config cannot be read |
 
 A reload of a policy that already failed the same way writes no second `policy-load-failed`. When the queue is full the reply is `engine_unavailable` (`busy`) and nothing is reloaded. When the policy source cannot be opened the reply is `engine_unavailable`. When the events cannot be written the reply still says what was read, with `refused` set.
 
@@ -199,4 +200,6 @@ A reload of a policy that already failed the same way writes no second `policy-l
 
 A policy event the ledger refuses for good (`record_too_large`, `event_invalid`, `event_type_unregistered`) is not kept queued, where it would refuse every later decision. It is dropped, and a `recording-gap` stands in its place: `cause: "policy_event_refused"`, `event` (the type dropped), `reason` (the refusal) and `policy` (`{version, hash}` of the policy it was about). `verify` reports the ledger as incomplete. Any other failure leaves the events queued.
 
-`agentgovern reload` prints the load errors as `agentgovern check` does, the events written and the version in force. It exits 0 when the policy loads, 4 (`policy_unavailable`) when it does not, and 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload channel: it reads a changed policy at its next decision.
+A reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1.
+
+`agentgovern reload` prints the load errors as `agentgovern check` does, the events written, the posture in force and the version in force. It exits 0 when the policy loads and `config` is `same`; 4 when the policy does not load (`policy_unavailable`), when the events were refused (the `refused` reason), when `config` is `changed` or `unreadable` (`config_ambiguous`), and 4 (`daemon_unreachable`) when no daemon answers. A library process (the SDK or the LangGraph guard writing its own ledger) has no reload channel: it reads a changed policy at its next decision.

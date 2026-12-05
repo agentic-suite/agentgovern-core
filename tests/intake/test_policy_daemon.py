@@ -21,17 +21,18 @@ import agentgovern
 from agentgovern import cli, sdk
 from agentgovern.config import Config
 from agentgovern.decide import engine as engine_mod
-from agentgovern.decide.engine import default_decider
+from agentgovern.decide.engine import Settings, default_decider
 from agentgovern.decide.policy.load import PolicyLoader
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.intake.langgraph.recorder import LedgerRecorder
+from agentgovern.intake.pipeline import Pipeline
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.layout import ensure_store
 from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
-from tests.intake.hook_support import Daemon, FakeHook, payload, tool_raw, wait_for
+from tests.intake.hook_support import Daemon, FakeHook, payload, rig, tool_raw, wait_for
 from tests.intake.test_policy_events import (
     ALLOW_READS,
     BREAK,
@@ -347,6 +348,100 @@ def test_agentgovern_reload_dry_run_sends_nothing(
     assert code == ExitCode.OK
     assert "nothing was sent" in capsys.readouterr().out
     assert sequence(d.records()) == ["policy-loaded", "decision:allow"]
+
+
+def test_agentgovern_reload_with_a_changed_policy_config_says_to_restart_and_fails_closed(
+    rt: Path,
+    tmp_path: Path,
+    fresh: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M3-CR-T49-3, owner decision 2026-12-04: reload reads policy files only in 0.1.0; a changed
+    ``[policy]`` or ``[vocabulary]`` needs a restart, and reload says so instead of exiting 0."""
+    monkeypatch.chdir(tmp_path)  # no project store above the cwd: the store's config is the one read
+    store = tmp_path / "store"
+    ensure_store(store)
+    config = store / "config.toml"
+    config.write_text('[policy]\nposture = "permissive"\n')
+    config.chmod(0o600)
+    with Daemon(store) as d:
+        pre(d, 1)
+        same = cli.main(["reload"])
+        first = capsys.readouterr()
+        config.write_text('[policy]\nposture = "strict"\n')  # the owner tightens the posture
+        changed = cli.main(["reload"])
+        second = capsys.readouterr()
+        pre(d, 2)
+    assert same == ExitCode.OK, first.err
+    assert "posture in force: permissive" in first.out
+    assert changed == ExitCode.FAIL_CLOSED
+    assert "posture in force: permissive" in second.out  # the running daemon's, not the file's
+    assert "restart the daemon" in second.err.lower()
+    assert "[policy] or [vocabulary]" in second.err
+    assert len([s for s in second.err.strip().split(". ") if s]) == 3  # what, now, next (X-9)
+    used = [x["payload"]["decision"]["policy"]["posture"] for x in decisions(d.records())]
+    assert used == ["permissive", "permissive"]
+
+
+def test_the_reload_reply_says_whether_the_config_settings_changed(tmp_path: Path) -> None:
+    """The daemon compares a digest of the config's [policy] and [vocabulary] with its loader's settings."""
+    store = policy_store(tmp_path)
+    engine = engine_for(store)  # decides with Settings(): balanced, deny, unknown
+    reads: list[Settings | Exception] = [Settings(), Settings(posture="strict"), RuntimeError("bad toml")]
+
+    def now() -> Settings:
+        read = reads.pop(0)
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    with rig(store, decider=engine) as r:
+        r.pipeline = Pipeline(
+            ledger=r.ledger,
+            intake=r.intake,
+            adapters=AdapterRegistry({"fake_hook": r.hook}),
+            decider=engine,
+            tracker=r.tracker,
+            capture=r.config.capture,
+            guard=r.guard,
+            policy=engine.policy_source,
+            config_settings=now,
+        )
+        states = [r.pipeline.handle("reload", {}).payload["config"] for _ in range(3)]
+    assert states == ["same", "changed", "unreadable"]
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [("changed", "changed after the daemon started"), ("unreadable", "cannot be read now")],
+)
+def test_reload_with_config_settings_not_in_force_fails_closed(
+    capsys: pytest.CaptureFixture[str], state: str, said: str
+) -> None:
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload({**RELOADED, "config": state})
+    out = capsys.readouterr().out
+    assert raised.value.code == ExitCode.FAIL_CLOSED
+    assert said in raised.value.message
+    assert "posture in force: balanced" in out
+    assert "/p: policy 1 (sha256:ab) is in force" in out
+
+
+def test_reload_of_a_failed_policy_also_names_a_changed_config(capsys: pytest.CaptureFixture[str]) -> None:
+    body = {**RELOADED, "loaded": False, "code": "policy_unavailable", "errors": [], "config": "changed"}
+    with pytest.raises(AgentgovernError) as raised:
+        daemon._show_reload(body)
+    out = capsys.readouterr().out
+    assert raised.value.reason == "policy_unavailable"
+    assert "posture in force: balanced" in out
+    assert "config: the [policy] or [vocabulary] settings changed after the daemon started" in out
+
+
+def test_reload_help_says_it_reloads_policy_only(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["reload", "--help"])
+    assert "Reload policy in the running daemon." in capsys.readouterr().out
 
 
 def test_agentgovern_reload_with_no_daemon_fails_closed(rt: Path, capsys: pytest.CaptureFixture[str]) -> None:

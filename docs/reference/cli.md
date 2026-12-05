@@ -172,12 +172,14 @@ Imports the module (this runs its code), reads each tool's declaration, and writ
 
 ### `agentgovern reload`
 
-Asks the running daemon to read its policy again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does, the events written and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
+Reload policy in the running daemon. It asks the daemon to read its policy files again now, whatever the files' stat fingerprint says, and to write the policy events at once. It prints the load errors as `check` does (the first 50, then a count per code), the events written, the posture in force and the policy version in force. `--dry-run` names the daemon socket and sends nothing. The frame is the `reload` phase of the [socket protocol](socket-protocol.md#policy-reload). A library process has no reload: it reads a changed policy at its next decision.
+
+Reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay the ones the daemon started with; reloading config arrives in 0.1.1. When those sections of the config differ from the ones in force (compared by digest), or the config cannot be read, reload says so, prints the posture in force and exits 4: restart the daemon to apply them.
 
 | Exit | When |
 |---|---|
-| 0 | the policy loads, or the daemon decides with no policy files |
-| 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); no daemon answers (`daemon_unreachable`); the daemon could not reload or write the events |
+| 0 | the policy loads and the config's `[policy]` and `[vocabulary]` are the ones in force, or the daemon decides with no policy files |
+| 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); the ledger refused the policy events (`audit_sink_error`, `store_full`, ...); the config's `[policy]` or `[vocabulary]` changed since the daemon started, or cannot be read (`config_ambiguous`, given exit 4 here); no daemon answers (`daemon_unreachable`); the daemon could not reload |
 
 ## Commands not built yet
 

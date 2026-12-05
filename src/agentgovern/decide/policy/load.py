@@ -697,6 +697,12 @@ class PolicyLoader:
         """The last load, with everything ``check`` reports; None before the first."""
         return self._result
 
+    @property
+    def settings(self) -> Settings:
+        """The ``[policy]`` and ``[vocabulary]`` settings this loader was opened with; a reload keeps
+        them (decide §9.5). The daemon's reload compares their digest with the config's."""
+        return self._settings
+
     def current(self) -> Snapshot | Unavailable:
         """The snapshot to decide with, read again only when the fingerprint changed or a racy file's
         bytes differ from what was loaded."""

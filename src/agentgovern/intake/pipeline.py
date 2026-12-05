@@ -43,7 +43,7 @@ from agentgovern.canonical import decimalize, sorted_json
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Capture
 from agentgovern.context import RunContext, new_ulid
-from agentgovern.decide.engine import Decider, PolicySource
+from agentgovern.decide.engine import Decider, PolicySource, Settings
 from agentgovern.decide.refusal import refusal_code
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, PolicyRef, RecordPhase
 from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
@@ -314,6 +314,20 @@ def _event_policy(event: EventPayload) -> dict[str, str] | None:
     return None if found is None else {"version": found.version, "hash": found.hash}
 
 
+def _config_state(reader: Callable[[], Settings], loader: PolicyLoader) -> str:
+    """Whether the config's ``[policy]`` and ``[vocabulary]`` are the settings the loader decides with:
+    ``same``, ``changed`` (a restart applies them; reload reads policy files only in 0.1.0) or
+    ``unreadable``. Compared by digest (the ``config`` pin, decide §10.2), never loaded into the engine.
+    """
+    from agentgovern.decide.policy.digest import config_digest  # noqa: PLC0415
+
+    try:
+        now = config_digest(reader())
+    except Exception:  # an unreadable config cannot be compared, so it is not called the same
+        return "unreadable"
+    return "same" if now == config_digest(loader.settings) else "changed"
+
+
 class Pipeline:
     """Normalize, redact, limit, decide and record one frame at a time. Not thread safe: one worker."""
 
@@ -330,6 +344,7 @@ class Pipeline:
         redactor: Redactor = DEFAULT,
         home: Path | None = None,
         policy: PolicyOpener | None = None,
+        config_settings: Callable[[], Settings] | None = None,
     ) -> None:
         self._ledger = ledger
         self._intake = intake
@@ -347,6 +362,8 @@ class Pipeline:
         )
         self._offsets: dict[str, int] = {}
         self._policy = policy
+        #: Reads the config's ``[policy]`` and ``[vocabulary]`` now (the daemon); reload compares them.
+        self._config_settings = config_settings
         self._loader: PolicyLoader | None = None
         self._policy_queue: list[EventPayload] = []
         self._policy_loader()  # seeded before the first decision can load (decide §10.4)
@@ -1033,7 +1050,10 @@ class Pipeline:
 
     def reload_policy(self) -> Reply:
         """Read the policy again whatever its fingerprint says, and write its events now (``agentgovern
-        reload``, SIGHUP; decide §9.5, Q13). The reply says which policy is in force, or why none is."""
+        reload``, SIGHUP; decide §9.5, Q13). The reply says which policy is in force, or why none is.
+
+        Policy files only: in 0.1.0 the ``[policy]`` and ``[vocabulary]`` settings stay the ones the
+        loader was opened with. With a config reader, ``config`` says whether the file still matches."""
         from agentgovern.decide.policy.load import Failed, listed_errors  # noqa: PLC0415
 
         loader = self._policy_loader()
@@ -1061,6 +1081,8 @@ class Pipeline:
         if isinstance(result, Failed):  # listed as the event lists them, so the reply fits one frame
             out["code"] = result.code
             out["errors"] = [e.model_dump(mode="json") for e in listed_errors(result.errors)]
+        if self._config_settings is not None:
+            out["config"] = _config_state(self._config_settings, loader)
         return Reply(True, out)
 
     def flush_policy_events(self) -> None:
