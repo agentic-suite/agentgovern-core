@@ -123,7 +123,7 @@ M0 installs no harness hooks. That arrives in M2.
 
 ### `agentgovern uninstall`
 
-Restores every file `init` changed and removes what it created. One exception: when the store's policy root (`.agentgovern/policy/`) holds policy files `init` did not write (what `agentgovern policy init` wrote, or your own rules), uninstall keeps them, and also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, so that policy still loads. The plan prints one line naming the policy root and the files it keeps. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
+Restores every file `init` changed and removes what it created. One exception: when the store's policy root (`.agentgovern/policy/`) holds policy files `init` did not write (what `agentgovern policy init` wrote, or your own rules), uninstall keeps them, and also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, so that policy still loads. Policy files are `policy.toml`, `tools.toml`, a `.cedar` file and `.policy-init-pending.json`; a README alone does not count. The plan prints one line naming the policy root and the files it keeps. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
 
 | Situation | Exit |
 |---|---|
@@ -132,6 +132,8 @@ Restores every file `init` changed and removes what it created. One exception: w
 | no terminal, no `--yes` | 4 (`confirmation_required`) |
 | no install record under `.agentgovern/install/` | 2 (`uninstall_nothing_to_restore`) |
 | install record or a saved copy fails its checks | 2 (`init_conflict`) |
+| the policy root changed between the plan and the answer | 2 (`init_conflict`) |
+| the policy root, or a file of init's in it, cannot be read | 4 (`policy_unavailable`) |
 
 ## Policy commands built in M3
 
