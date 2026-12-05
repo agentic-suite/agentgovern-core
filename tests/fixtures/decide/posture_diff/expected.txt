@@ -1,0 +1,10 @@
+.agentgovern/policy/posture.cedar:13:1: kept balanced.local_git
+.agentgovern/policy/posture.cedar:2:1: kept balanced.reads
+.agentgovern/policy/posture.cedar:38:1: overridden balanced.deny_prod_destructive
+.agentgovern/policy/posture.cedar:22:1: overridden balanced.project_writes
+agentgovern:presets/balanced.cedar: missing balanced.ask_secret_data
+agentgovern:presets/balanced.cedar: missing balanced.deny_approval_grant
+agentgovern:presets/balanced.cedar: missing balanced.deny_secret_read
+agentgovern:presets/balanced.cedar: missing balanced.gate_decides
+.agentgovern/policy/rules.cedar:2:1: added rules.http_get_docs
+.agentgovern/policy: 2 kept, 2 overridden, 4 missing, 1 added, compared with the balanced preset

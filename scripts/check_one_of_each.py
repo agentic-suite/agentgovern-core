@@ -120,6 +120,8 @@ def _check_declarations(tree: ast.AST, rel: str) -> Iterator[tuple[int, str]]:
             if home is not None and rel != home:
                 yield node.lineno, f"class {node.name} defined outside {home}"
             continue
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
         for root in sorted(_imported_roots(node)):
             home = IMPORT_HOMES.get(root)
             if home is not None and rel != home:

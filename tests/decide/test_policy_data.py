@@ -18,7 +18,7 @@ import pytest
 
 from agentgovern.action import load_vocabulary
 from agentgovern.cli import generated_assets
-from agentgovern.decide import schema
+from agentgovern.decide import cedar, schema
 
 pytestmark = pytest.mark.req("DE-10", "DE-13", "DE-63")
 
@@ -100,11 +100,20 @@ def test_a_rule_that_reads_a_missing_attribute_fails_validation() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["gate.cedar", "presets/strict.cedar", "presets/balanced.cedar", "presets/permissive.cedar"]
+    ("name", "phase"),
+    [
+        ("gate.cedar", "gate"),
+        ("presets/strict.cedar", "owner"),
+        ("presets/balanced.cedar", "owner"),
+        ("presets/permissive.cedar", "owner"),
+    ],
 )
-def test_policy_files_ship_and_hold_no_rules_yet(name: str) -> None:
+def test_policy_files_ship_and_validate_against_the_base_schema(name: str, phase: cedar.Phase) -> None:
+    # Their content is WBS 3.9 and 3.10 (tests/decide/test_gate.py, test_presets.py, the G3 matrix).
     text = _policy_data(name)
-    assert json.loads(cedarpy.policies_to_json_str(text))["staticPolicies"] == {}
+    statics = json.loads(cedarpy.policies_to_json_str(text))["staticPolicies"]
+    handle = cedar.load_policies(text, cedar.load_schema(schema.base_text()), phase=phase)
+    assert len(handle.rules) == len(statics)
 
 
 def test_package_data_is_inside_the_wheel_package() -> None:

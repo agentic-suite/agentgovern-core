@@ -3,8 +3,8 @@
 Every matrix case (``tests/fixtures/decide/matrix.toml``: tool kind x environment x pair x data class,
 6,300 per preset, plus extra rows) is decided by the real engine with the real request builder, the
 shipped gate set and the shipped preset, and must equal the oracle in ``tests/decide/matrix.py``, which
-is written from the §11.1 and §12 tables. The gate and preset rules are WBS 3.9 and 3.10: until a file
-has rules, its G3 run is skipped and says so; the checks of the matrix itself always run.
+is written from the §11.1 and §12 tables. The gate and preset rules are WBS 3.9 and 3.10; each preset
+must have rules, so G3 can never pass on an empty file.
 """
 
 from __future__ import annotations
@@ -272,7 +272,7 @@ def test_the_g3_comparison_catches_a_policy_that_misses_rows() -> None:
 @pytest.mark.parametrize("preset", matrix.PRESETS)
 def test_g3_the_shipped_policy_matches_the_oracle(preset: str) -> None:
     gate, owner = _policy_text("gate.cedar"), _policy_text(f"presets/{preset}.cedar")
-    if not _rule_count(gate) or not _rule_count(owner):
-        pytest.skip(f"gate.cedar or presets/{preset}.cedar has no rules yet (WBS 3.9, 3.10)")
+    assert _rule_count(gate), "gate.cedar has no rules"
+    assert _rule_count(owner), f"presets/{preset}.cedar has no rules"
     wrong = mismatches(preset, owner, gate)
     assert not wrong, f"{len(wrong)} of {len(matrix.cases())} cases differ:\n" + "\n".join(wrong[:40])

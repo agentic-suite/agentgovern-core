@@ -30,6 +30,10 @@ ci          ``policy.posture = strict``, ``log.level = WARNING``,
             ``retention.activity_days = 7``
 =========== ================================================================
 
+Policy scaffold (design/decide.md §12, Q29): with ``--posture`` init also writes ``policy.toml`` and
+``posture.cedar`` (the preset) into ``<store>/policy/``, through this same plan. A policy file already
+there with different bytes is the owner's: the plan is refused with ``init_conflict``.
+
 Extension point: harness hook installation is M2. Register a planner in ``HARNESS_PLANNERS``; it gets
 ``(project_dir, profile, enforce)`` and returns more ``PlannedWrite`` items, which then go through the same
 plan, consent, backup and uninstall path with no other change.
@@ -56,6 +60,7 @@ from agentgovern.errors import AgentgovernError
 from agentgovern.layout import (
     M0_DIRS,
     create_file,
+    ensure_dir,
     ensure_store,
     make_private_dir,
     safe_identifier,
@@ -67,6 +72,8 @@ from agentgovern.redact import redact_text
 
 SCHEMA = "agentgovern.install.v1"
 STORE_NAME = ".agentgovern"
+#: The store's policy root, where ``init --posture`` writes the scaffold (design/decide.md §9.1, §12).
+POLICY_DIR = "policy"
 
 Profile = Literal["solo", "team", "compliance", "ci"]
 
@@ -403,6 +410,33 @@ def _prior(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def _policy_scaffold(store: Path, posture: str) -> list[tuple[Path, bytes]]:
+    """``policy.toml`` and ``posture.cedar`` for ``init --posture`` (design/decide.md §12, Q29).
+
+    They go into the store's policy root. A file that is already there with the same bytes is planned
+    like any other (uninstall then restores it); one with different bytes is the owner's policy, so the
+    plan is refused with ``init_conflict`` and nothing is written.
+    """
+    from agentgovern.decide.posture import scaffold  # noqa: PLC0415 - lazy: plain init never needs it
+
+    root = store / POLICY_DIR
+    _no_link(root, store=True)
+    out: list[tuple[Path, bytes]] = []
+    for name, data in scaffold(posture).items():
+        path = root / name
+        old = _prior(path)
+        if old is not None and old != data:
+            raise _fail(
+                "init_conflict",
+                f"{path} already exists and differs from the {posture} preset scaffold",
+                "Nothing was written",
+                "Keep your policy and run init without --posture, or move the file aside and run init "
+                "again; agentgovern posture diff compares your rules with the preset",
+            )
+        out.append((path, data))
+    return out
+
+
 # ---------------------------------------------------------------------------- init
 
 
@@ -438,6 +472,8 @@ def plan_init(
     enforce = settings.get("capture.enforce") is True
     for planner in HARNESS_PLANNERS:
         targets.extend((w.path, w.new_bytes) for w in planner(project_dir, profile, enforce))
+    if posture is not None:  # the config validated it above
+        targets.extend(_policy_scaffold(store, posture))
     writes = []
     for path, new in targets:
         _key(project_dir, path)
@@ -447,6 +483,8 @@ def plan_init(
             PlannedWrite(path, "create" if old is None else "modify", new, old, _diff(path, old, new))
         )
     wanted = [store, *(store / name for name in M0_DIRS)]
+    if posture is not None:
+        wanted.append(store / POLICY_DIR)
     for path, _ in targets:  # a harness file may sit in a directory the project does not have yet
         for parent in reversed(path.parents):
             inside = parent != project_dir and parent.is_relative_to(project_dir)
@@ -532,6 +570,17 @@ def _make_harness_dirs(plan: Plan) -> None:
             directory.mkdir(exist_ok=True)  # the harness's own directory: default modes, like the harness
 
 
+def _make_store_dirs(plan: Plan) -> None:
+    """Create the store directories a planned file sits in (``policy/`` for the scaffold), 0700.
+
+    ``ensure_dir`` refuses a symbolic link, so a link made after the plan is still never written through.
+    """
+    for w in plan.writes:
+        parent = w.path.parent
+        if parent != plan.store and parent.parent == plan.store:
+            ensure_dir(plan.store, parent.name)
+
+
 def apply_init(
     plan: Plan,
     *,
@@ -568,6 +617,7 @@ def apply_init(
     if existing is not None:
         _validate_manifest(plan.project_dir, existing)
     ensure_store(plan.store)
+    _make_store_dirs(plan)
     _make_harness_dirs(plan)
     install_dir = plan.store / "install"
     files_dir = install_dir / "files"

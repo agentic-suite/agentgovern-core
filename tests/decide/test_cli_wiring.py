@@ -1,14 +1,12 @@
 """CLI wiring for the decide commands (3.1; design/decide.md §21 item 8, §9.6, §13, §14).
 
-``check``, ``posture diff`` and ``policy init`` call a handler in the module that owns them. Each
-handler says ``command_not_available`` until its ticket lands, so the later tickets fill a module and
-never edit ``cli.py``.
+``check``, ``posture diff`` and ``policy init`` call a handler in the module that owns them, so the
+tickets that built them filled a module and never edited ``cli.py``.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 
 import pytest
 
@@ -47,10 +45,8 @@ WIRING = {
 }
 
 
-#: Commands whose ticket has landed: their handler runs (check: tests/decide/test_policy_check.py;
-#: policy init: tests/decide/test_generate.py).
-BUILT = frozenset({"check", "policy init"})
-NOT_BUILT = sorted(set(WIRING) - BUILT)
+#: Every decide command's ticket has landed, so each handler runs; their tests live with their modules
+#: (check: test_policy_check.py; posture diff: test_posture_diff.py; policy init: test_generate.py).
 
 
 def _command(name: str) -> cli.Command:
@@ -61,26 +57,6 @@ def _command(name: str) -> cli.Command:
 @pytest.mark.parametrize("name", sorted(WIRING))
 def test_each_decide_command_has_a_handler(name: str) -> None:
     assert _command(name).handler is not None
-
-
-@pytest.mark.parametrize("name", NOT_BUILT)
-def test_until_its_ticket_lands_the_command_is_not_available(
-    name: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code = main(name.split())
-    err = capsys.readouterr().err
-    assert code == 2
-    assert f"agentgovern {name} is not built yet" in err
-    assert "Nothing was run and nothing changed" in err
-
-
-@pytest.mark.parametrize("name", NOT_BUILT)
-def test_every_designed_flag_is_accepted(name: str, capsys: pytest.CaptureFixture[str]) -> None:
-    argv = WIRING[name][2]
-    assert main(argv) == 2  # parsed (no usage error), then not available
-    err = capsys.readouterr().err
-    if "--json" in argv:
-        assert json.loads(err)["error"]["reason"] == "command_not_available"
 
 
 @pytest.mark.parametrize("name", sorted(WIRING))

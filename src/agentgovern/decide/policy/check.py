@@ -32,10 +32,10 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from agentgovern.canonical import sorted_json
 from agentgovern.decide.policy.load import Failed, Rule, Snapshot, load
@@ -92,8 +92,16 @@ class GoldenResult:
         return _STRICTNESS[self.actual] < _STRICTNESS[self.expected]
 
 
-#: ``replay(snapshot, golden path) -> one result per case``.
-Replay = Callable[[Snapshot, Path], Sequence[GoldenResult]]
+class Replay(Protocol):
+    """``replay(snapshot, golden path, settings=) -> one result per case``.
+
+    ``settings`` are the ones ``check`` loaded with, so the store's posture, environment and
+    vocabulary risk overrides apply to the replay as they do to the engine.
+    """
+
+    def __call__(
+        self, snapshot: Snapshot, path: Path, /, *, settings: Settings | None = None
+    ) -> Sequence[GoldenResult]: ...
 
 
 @dataclass(frozen=True)
@@ -137,7 +145,7 @@ def run_check(  # noqa: PLR0913 - one keyword per seam a test may inject
     items = _load_items(result) + _extras(root, result, strict=strict)
     if isinstance(result, Snapshot):
         items += _manifest_notes(result)
-        items += _golden(result, cwd=cwd, replay=replay)
+        items += _golden(result, cwd=cwd, replay=replay, settings=settings)
     return Report(root, result, tuple(items))
 
 
@@ -187,7 +195,7 @@ def _manifest_notes(snap: Snapshot) -> list[Item]:
     return items
 
 
-def _golden(snap: Snapshot, *, cwd: Path, replay: Replay | None) -> list[Item]:
+def _golden(snap: Snapshot, *, cwd: Path, replay: Replay | None, settings: Settings) -> list[Item]:
     named = snap.manifest.golden
     if named is None:
         return []
@@ -199,7 +207,7 @@ def _golden(snap: Snapshot, *, cwd: Path, replay: Replay | None) -> list[Item]:
     if replay is None:
         message = f"the golden decisions in {named} were not replayed: this agentgovern has no golden runner"
         return [Item("note", None, message, MANIFEST, line, 1)]
-    return [_golden_item(snap, r) for r in replay(snap, path) if r.changed]
+    return [_golden_item(snap, r) for r in replay(snap, path, settings=settings) if r.changed]
 
 
 def _golden_item(snap: Snapshot, r: GoldenResult) -> Item:

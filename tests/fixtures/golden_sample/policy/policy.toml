@@ -1,0 +1,5 @@
+# A small owner policy for the golden decision tests (design/decide.md §17; WBS 3.21, 3.24).
+version = "1"
+posture = "balanced"
+schema = "agentgovern.cedar-schema.v1"
+default = "deny"

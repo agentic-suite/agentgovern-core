@@ -216,12 +216,24 @@ def _golden_root(tmp_path: Path, *, make: bool = True) -> PolicyRoot:
 
 def _replaying(*results: GoldenResult) -> tuple[Replay, list[tuple[Snapshot, Path]]]:
     calls: list[tuple[Snapshot, Path]] = []
+    seen: list[Settings | None] = []
 
-    def replay(snap: Snapshot, path: Path) -> list[GoldenResult]:
+    def replay(snap: Snapshot, path: Path, *, settings: Settings | None = None) -> list[GoldenResult]:
         calls.append((snap, path))
+        seen.append(settings)
         return list(results)
 
+    replay.seen = seen  # type: ignore[attr-defined]
     return replay, calls
+
+
+def test_golden_replay_gets_the_settings_check_loaded_with(tmp_path: Path) -> None:
+    """The store's settings (posture, environment, vocabulary risk) reach the replay."""
+    settings = Settings(posture="strict")
+    replay, calls = _replaying()
+    run_check(_golden_root(tmp_path), settings, cwd=tmp_path, replay=replay)
+    assert len(calls) == 1
+    assert replay.seen == [settings]  # type: ignore[attr-defined]
 
 
 def test_a_golden_case_that_tightened_is_a_finding_at_the_rule(tmp_path: Path) -> None:
@@ -319,10 +331,14 @@ def test_without_a_golden_runner_the_golden_path_is_a_note(tmp_path: Path) -> No
 
 
 def test_the_golden_runner_is_found_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert golden_replay() is None  # 3.21 has not shipped it in this tree
+    from agentgovern.testing import golden  # noqa: PLC0415 - the runner 3.21 ships
+
+    assert golden_replay() is golden.replay
+    monkeypatch.setitem(sys.modules, check_mod.GOLDEN_MODULE, None)  # an agentgovern without it
+    assert golden_replay() is None
     fake = types.ModuleType(check_mod.GOLDEN_MODULE)
 
-    def replay(_snap: Snapshot, _path: Path) -> list[GoldenResult]:
+    def replay(_snap: Snapshot, _path: Path, *, settings: Settings | None = None) -> list[GoldenResult]:
         return []
 
     fake.replay = replay  # type: ignore[attr-defined]

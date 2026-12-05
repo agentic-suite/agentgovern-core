@@ -52,6 +52,7 @@ jobs:
       - run: uv run mypy scripts/capture_harness.py
       - run: uv run mypy scripts/check_harness_drift.py
       - run: uv run mypy scripts/check_library_caps.py
+      - run: uv run mypy scripts/bench_decide.py
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.os }})
@@ -85,6 +86,23 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - run: uv run pytest tests/conformance
+
+  golden-decisions:
+    # G17 (3.21, 3.24; design/decide.md §17.3): golden decisions are replayed on every change. A policy
+    # change that flips one fails this job, and the failure names the case, the golden file and the
+    # rule. tests/golden holds the runner's tests and the planted flip; the replay of the product
+    # golden sets in tests/fixtures/golden/<preset>/ (3.10) belongs there too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Replay golden decisions
+        run: uv run pytest tests/golden -p no:cacheprovider
 
   library-caps:
     # GB6 (2.25, BX-11, D-78): `import agentgovern` stays light. Measured on the base install only (no
@@ -248,3 +266,34 @@ jobs:
             ip link set lo up
             uv run --no-sync pytest -p no:cacheprovider
           '
+
+  bench:
+    # Gate G4 (3.19, DE-8, X-6, design/decide.md §18): the decide latency benchmark, warm, in one process.
+    # The job fails when the p99 of a whole decision is 100 ms or more. Its results file is the G4
+    # evidence (laptop numbers do not count), uploaded per leg as an artifact.
+    name: bench (py${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked --python ${{ matrix.python }}
+      - name: Type-check the benchmark script
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        run: uv run --python ${{ matrix.python }} mypy scripts/bench_decide.py
+      - name: Decide benchmark (gate G4)
+        run: uv run --python ${{ matrix.python }} python scripts/bench_decide.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-decide-py${{ matrix.python }}-${{ matrix.os }}
+          path: tests/results/bench/
+          if-no-files-found: error
