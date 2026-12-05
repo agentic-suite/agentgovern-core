@@ -523,3 +523,41 @@ def test_the_cli_runs_check(
     assert doc["items"][0]["code"] == "policy_unavailable"
     assert main(["check", "--policy", str(MALFORMED / "unterminated")]) == 2
     assert "rules.cedar:5:37: error policy_invalid: unexpected end of input" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        'resource == Agentgovern::Tool::"DropTables"',
+        'resource in Agentgovern::Tool::"DropTables"',
+        "resource",
+    ],
+)
+def test_a_tool_id_no_call_can_carry_is_a_finding(scope: str, tmp_path: Path) -> None:
+    """Intake normalizes tool names (IN-2), so a rule on ``Tool::"DropTables"`` never matches a call:
+    an owner forbid written that way would silently do nothing. ``check`` names it (exit 14)."""
+    root = _project(GOOD, tmp_path)
+    when = ' when { resource == Agentgovern::Tool::"DropTables" }' if scope == "resource" else ""
+    (root.path / "zz.cedar").write_text(
+        f'@id("deny.drop") @reason_code("policy_match") @criticality("high")\n'
+        f"forbid (principal, action, {scope}){when};\n",
+        encoding="utf-8",
+    )
+    report, lines = _check(root, tmp_path)
+    found = [i for i in report.items if i.level == "finding" and "DropTables" in i.message]
+    assert len(found) == 1, lines
+    assert found[0].exit == ExitCode.LINT_FINDINGS
+    assert found[0].file is not None
+    assert found[0].file.endswith("zz.cedar")
+    assert 'Agentgovern::Tool::"droptables"' in found[0].message
+
+
+def test_a_normalized_tool_id_is_not_a_finding(tmp_path: Path) -> None:
+    root = _project(GOOD, tmp_path)
+    (root.path / "zz.cedar").write_text(
+        '@id("deny.drop") @reason_code("policy_match") @criticality("high")\n'
+        'forbid (principal, action, resource == Agentgovern::Tool::"drop_tables");\n',
+        encoding="utf-8",
+    )
+    report, lines = _check(root, tmp_path)
+    assert not [i for i in report.items if i.level == "finding" and "drop_tables" in i.message], lines

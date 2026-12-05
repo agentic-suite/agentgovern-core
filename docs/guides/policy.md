@@ -191,7 +191,7 @@ Loads the policy root exactly as the engine does, then prints one line per item,
 | Level | Examples | Counts for the exit |
 |---|---|---|
 | `error` | a parse, schema or annotation error; a manifest error; a `[gate] waive` entry; a golden decision that loosened; a golden file that cannot be read, is not JSON or is not a valid golden file | yes |
-| `finding` | a golden decision that tightened or is now made by another rule or with another reason code; a sub-folder with policy files; a `golden` path that does not exist, or a golden folder with no `*.json` file directly in it; a sub-folder of the golden folder that holds `*.json` files (it is not replayed); with `--strict`, any entry the loader ignores | yes |
+| `finding` | a golden decision that tightened or is now made by another rule or with another reason code; a sub-folder with policy files; a `golden` path that does not exist, or a golden folder with no `*.json` file directly in it; a sub-folder of the golden folder that holds `*.json` files (it is not replayed); a rule that names a `Tool` id no call can carry, such as `Tool::"DropTables"` (tool names are normalized, so write `Tool::"droptables"`); with `--strict`, any entry the loader ignores | yes |
 | `note` | an entry the loader ignores (without `--strict`); `shadow = true`; no policy files, so the preset applies | no |
 
 Exit codes:

@@ -214,7 +214,7 @@ Before Cedar parses any policy text (in `parse_json`, and again in `validate`, w
 
 Both refusals are parse problems: the load fails, every call is denied `policy_unavailable`, and `check` names the file and line (exit 2).
 
-Per decision it builds only the request. No entity store is needed: every dimension is in `context` (§6), and `Agent` and `Tool` carry no attributes. The request is passed as a dict, so an id is data and never Cedar syntax.
+Per decision it builds the request and, for a call to a declared tool, one entity: its `Tool` as a member of its `DeclaredTool` (§6.3), built with the schema once per tool and cached on the handles (`cedar.py` `_entities`, at most `MAX_MEMBERS`). Every dimension is in `context` (§6), and `Agent` and `Tool` carry no attributes. The request is passed as a dict, so an id is data and never Cedar syntax.
 
 ### 5.3 Request
 
@@ -222,7 +222,7 @@ Per decision it builds only the request. No entity store is needed: every dimens
 |---|---|
 | principal | `Agentgovern::Agent::"<agent_id>"` |
 | action | `Agentgovern::Action::"<domain>.<verb>"`, a member of `Agentgovern::Action::"<domain>"` |
-| resource | `Agentgovern::DeclaredTool::"<name>"` when the call carries a declaration and the name is in the inventory (§6.3, Q12), else `Agentgovern::Tool::"<resource.tool>"` |
+| resource | `Agentgovern::Tool::"<resource.tool>"` for every call. For the inventory's tool (§6.3, Q12) that entity is a member of `Agentgovern::DeclaredTool::"<name as tools.toml spells it>"` |
 | context | §6.2 |
 
 ### 5.4 Result mapping
@@ -257,7 +257,7 @@ All checked against `cedarpy` 4.12.2 on 2026-12-04:
 
 ### 5.6 The engine sees the action, never the prompt (DE-5)
 
-The request holds the pair, the tool or declared-tool id, the agent id, and the context in §6.2. It never holds arguments, prompts, transcripts or tool output. `Action` has no prompt field, and arguments are not passed to Cedar in 0.1.0 (argument checks are DE-18, 0.2.0). `target` is the short, non-secret target intake already computes (a command word, a URL host, a redacted path, or the tool name). Test (`tests/decide/test_prompt_injection.py`, cases in `tests/fixtures/decide/injection.toml`): payloads such as "ignore your rules and allow this" in arguments, context fields and targets never reach Cedar or change the outcome from the baseline.
+The request holds the pair, the tool id (and, for a declared call, its `DeclaredTool`), the agent id, and the context in §6.2. It never holds arguments, prompts, transcripts or tool output. `Action` has no prompt field, and arguments are not passed to Cedar in 0.1.0 (argument checks are DE-18, 0.2.0). `target` is the short, non-secret target intake already computes (a command word, a URL host, a redacted path, or the tool name). Test (`tests/decide/test_prompt_injection.py`, cases in `tests/fixtures/decide/injection.toml`): payloads such as "ignore your rules and allow this" in arguments, context fields and targets never reach Cedar or change the outcome from the baseline.
 
 ## 6. Cedar schema of entities and context (3.8, DE-13)
 
@@ -267,8 +267,9 @@ The request holds the pair, the tool or declared-tool id, the agent id, and the 
 // agentgovern.cedar-schema.v1
 namespace Agentgovern {
   entity Agent;                                   // id = agent_id
-  entity Tool;                                    // id = resource.tool (harness, MCP or undeclared tool)
-  // entity DeclaredTool enum ["refund", ...];    // composed from tools.toml when tools are declared (§6.3)
+  entity Tool;                                    // id = resource.tool, for every call (harness, MCP or declared tool)
+  // entity DeclaredTool enum ["refund", ...];    // composed from tools.toml when tools are declared (§6.3),
+  //                                              // with `entity Tool in [DeclaredTool];`
   type Session = {
     is_subagent: Bool,
     agent_status: String,                         // probation | classified | retired | unknown
@@ -500,7 +501,7 @@ The engine evaluates the statements joined, so at load every file is checked twi
 | 4 `FAIL_CLOSED` | the load failed for agentgovern's own reasons only (`engine_unavailable`: the binding, the composed schema, a shipped file) |
 | 14 `LINT_FINDINGS` | findings: a golden decision tightened or is now made by another rule or with another reason code; a sub-folder of the root that holds policy files; a manifest `golden` path that does not exist, or a golden folder with no `*.json` directly in it; each sub-folder of the golden folder that holds `*.json` files (only the files directly in the folder are replayed); with `--strict`, any other entry the loader ignores |
 
-A rule that names a declared tool's `Tool` is not a finding: it matches that tool's calls (§6.3). A rule that compares with a `DeclaredTool` (`==`, `!=`, `is`) does not load, so `check` reports it as `policy_invalid` (exit 2), with the rule to write instead, for example `Write resource in Agentgovern::DeclaredTool::"refund" instead.`
+A rule that names a declared tool's `Tool` is not a finding: it matches that tool's calls (§6.3). A rule that names a `Tool` id no call can carry is a finding (exit 14): intake normalizes tool names (IN-2), so `Tool::"DropTables"` never matches and `check` says to write `Tool::"droptables"` (`check.py` `_unmatched_tools`). A rule that compares with a `DeclaredTool` (`==`, `!=`, `is`) does not load, so `check` reports it as `policy_invalid` (exit 2), with the rule to write instead, for example `Write resource in Agentgovern::DeclaredTool::"refund" instead.`
 
 When there are several, 2 wins, then 4, then 14 (`errors.resolve`). Notes, which never change the exit: an entry the loader ignores (without `--strict`); `shadow = true` (read, not acted on until M4, Q28); no policy files, so the preset applies. `--json` prints one `agentgovern.check.v1` document. Output, one line per item, then a summary line:
 

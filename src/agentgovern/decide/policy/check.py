@@ -34,15 +34,17 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
+from agentgovern.action import normalize_tool_name
 from agentgovern.canonical import sorted_json
 from agentgovern.decide.policy.load import Failed, Rule, Snapshot, load
 from agentgovern.decide.policy.manifest import MANIFEST
 from agentgovern.decide.policy.root import PolicyRoot, resolve_root
+from agentgovern.decide.schema import TOOL, quote
 from agentgovern.decision import Outcome
 from agentgovern.errors import ExitCode, resolve
 
@@ -146,6 +148,7 @@ def run_check(  # noqa: PLR0913 - one keyword per seam a test may inject
     result = load(root, settings, compose=compose)
     items = _load_items(result) + _extras(root, result, strict=strict)
     if isinstance(result, Snapshot):
+        items += _unmatched_tools(result)
         items += _manifest_notes(result)
         items += _golden(result, cwd=cwd, replay=replay, settings=settings)
     return Report(root, result, tuple(items))
@@ -172,6 +175,45 @@ def _extras(root: PolicyRoot, result: Loaded, *, strict: bool) -> list[Item]:
             items.append(Item("finding", "policy_findings", message, name, exit=ExitCode.LINT_FINDINGS))
         else:
             items.append(Item("note", None, f"{name} is not a policy file and is not read", name))
+    return items
+
+
+def _tool_ids(node: object) -> Iterator[str]:
+    """Every ``Tool`` entity id in Cedar's JSON form of a rule (scope entities and literals)."""
+    stack: list[object] = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, Mapping):
+            if item.get("type") == TOOL and isinstance(item.get("id"), str):
+                yield item["id"]
+            stack.extend(item.values())
+
+
+def _unmatched_tools(snap: Snapshot) -> list[Item]:
+    """A rule naming a ``Tool`` id no call can carry: intake normalizes tool names (IN-2), so a rule on
+    ``Tool::"DropTables"`` never matches, and a forbid written that way would silently do nothing."""
+    items: list[Item] = []
+    for rule in snap.rules.values():
+        for found in sorted({t for t in _tool_ids(rule.parsed) if normalize_tool_name(t) != t}):
+            fixed = normalize_tool_name(found)
+            message = (
+                f"rule {rule.id} names {TOOL}::{quote(found)}, which no call has: tool names are "
+                f"normalized (IN-2), so the call is {TOOL}::{quote(fixed)}. The rule never matches it. "
+                f"Write {TOOL}::{quote(fixed)} instead."
+            )
+            items.append(
+                Item(
+                    "finding",
+                    "policy_findings",
+                    message,
+                    rule.file,
+                    rule.line,
+                    rule.column,
+                    ExitCode.LINT_FINDINGS,
+                )
+            )
     return items
 
 
