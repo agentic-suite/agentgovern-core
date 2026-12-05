@@ -398,8 +398,9 @@ def test_a_validation_error_is_placed_without_reparsing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Placing a validation error never reparses prefixes: one misspelt attribute read many times
-    once took seconds under the loader's lock."""
-    cond = " || ".join(f'context.enviroment == "v{i}"' for i in range(200))
+    once took seconds under the loader's lock. 50 terms stay under the depth the binding rebuilds
+    (cedar._MAX_JSON_DEPTH), so the error is the misspelling, not the nesting."""
+    cond = " || ".join(f'context.enviroment == "v{i}"' for i in range(50))
     rules = f'@id("a") @reason_code("policy_match") permit (principal, action, resource) when {{ {cond} }};\n'
     root = tmp_path / "policy"
     root.mkdir()
