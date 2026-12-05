@@ -1,0 +1,78 @@
+# The 3.8 acceptance matrix, gate G3 (design/decide.md §25, §6.2, §11, §12; WBS 3.8, #262).
+#
+# Cases: tool kind x environment x pair x data class, every pair of data/vocabulary.toml, so
+# 3 x 5 x 84 x 5 = 6,300 per preset, plus the [[extra]] cases below. tests/decide/matrix.py builds an
+# Action per case and holds the oracle: the expected outcome per preset, written from the §11 gate
+# table and the §12 preset table, never from the Cedar text. tests/decide/test_acceptance_matrix.py
+# decides every case with the real engine and request builder, and G3 needs 100% to match.
+format = "agentgovern.decide-matrix.v1"
+
+kinds = ["harness", "declared", "mcp"]
+environments = ["dev", "test", "staging", "prod", "unknown"]
+data_classes = ["public", "internal", "customer", "secret", "unknown"]
+
+# Every case runs as this agent and in this project. The environment of a case is [policy] environment.
+project = "/work/proj"
+store = "/work/proj/.agentgovern"
+harness = "claude_code"
+
+[agent]
+agent_status = "probation"
+agent_class = "unknown"
+is_subagent = false
+
+# The target each call carries, by domain, and where it is: fs targets are inside the project; the http
+# host is on no allow-list; a shell call names its command word. Other domains use the tool name (none).
+[targets]
+fs = { target = "/work/proj/src/app.py", path_scope = "project" }
+http = { target = "unlisted.example", path_scope = "none" }
+shell = { target = "make", path_scope = "none" }
+
+# Kind `declared`: a builder declaration (source builder) with this action class and `action` = the pair
+# (for tool.<class> pairs the class is the pair's own). The tool is in the declared-tool inventory, so the
+# request names it as a DeclaredTool. Pairs not listed declare `write`.
+[declared_class]
+read = [
+    "fs.read", "fs.list", "fs.stat", "git.read", "db.query", "search.web", "search.code", "search.docs",
+    "search.memory", "tool.read", "email.read", "email.draft", "cloud.list", "cloud.describe",
+    "secrets.list", "iam.list", "payment.read", "shell.exec_readonly", "shell.env_read", "http.get",
+]
+money = ["payment.charge", "payment.refund", "payment.transfer", "payment.payout", "payment.subscribe", "tool.money"]
+external_send = ["email.send", "notify.chat", "notify.push", "notify.sms", "notify.page", "notify.webhook", "tool.external_send"]
+irreversible = [
+    "shell.exec_destructive", "db.drop", "db.truncate", "git.force_push", "cloud.delete", "secrets.delete",
+    "iam.grant", "iam.delete_user", "approval.grant", "tool.irreversible",
+]
+
+# Kind `mcp`: an MCP-annotation declaration (source mcp_annotation). Hints never give less than write
+# (design/intake.md Q17): destructiveHint gives irreversible, openWorldHint external_send. So the class is
+# irreversible where the declared class is money or irreversible, external_send where it is external_send,
+# and write otherwise. MCP tools are not in the inventory: the request names a plain Tool.
+
+# Rows the four dimensions do not reach: a declared human gate, and writes into the store or outside the
+# project. Each runs in every environment and data class listed.
+[[extra]]
+name = "declared human gate on a read"
+kind = "declared"
+pairs = ["fs.read", "tool.read", "search.web"]
+human_gate = "required"
+
+[[extra]]
+name = "declared human gate on a write"
+kind = "declared"
+pairs = ["fs.write", "tool.write", "db.insert"]
+human_gate = "required"
+
+[[extra]]
+name = "file-tool writes into the store"
+kind = "harness"
+pairs = ["fs.write", "fs.append", "fs.move", "fs.delete", "fs.chmod", "fs.copy", "fs.read"]
+target = "/work/proj/.agentgovern/policy/rules.cedar"
+path_scope = "store"
+
+[[extra]]
+name = "file-tool writes outside the project"
+kind = "harness"
+pairs = ["fs.write", "fs.append", "fs.move", "fs.copy", "fs.delete"]
+target = "/etc/hosts"
+path_scope = "outside"
