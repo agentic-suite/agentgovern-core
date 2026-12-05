@@ -44,6 +44,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
 from agentgovern._version import __version__
@@ -62,7 +63,7 @@ from agentgovern.decide.policy.manifest import (
 )
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot, resolve_root
 from agentgovern.decide.policy.split import Statement, find, locate, position, split
-from agentgovern.decide.policy.tools import TOOLS, ToolsError
+from agentgovern.decide.policy.tools import TOOLS, ToolsError, declared_sources
 from agentgovern.decide.policy.tools import compose as compose_tools
 from agentgovern.decision import Outcome, PolicyRef
 from agentgovern.record.events.definitions_decide import (
@@ -150,6 +151,9 @@ class Snapshot:
     pins: Pins
     #: Root entries that are not policy files (``check`` findings); directories end in ``/``.
     extras: tuple[str, ...] = ()
+    #: Each declared tool's declaration source in ``tools.toml``; the request builder names a call the
+    #: ``DeclaredTool`` only when its declaration has that source (M3-CR-CTX-2).
+    declared_sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def policy_root(self) -> Path:
@@ -232,6 +236,7 @@ class _Load:
         self.manifest: Manifest | None = None
         self.schema_text = base_schema.base_text()
         self.declared: frozenset[str] = frozenset()
+        self.declared_sources: dict[str, str] = {}
         #: The shipped gate set, read first: every hash covers it, also a failed load's.
         self.gate_raw = _gate_bytes()
         self.gate_sha = bytes_digest(self.gate_raw)
@@ -389,6 +394,7 @@ class _Load:
     def _schema(self, tools: bytes | None) -> None:
         try:
             self.schema_text, self.declared = self.compose(tools)
+            self.declared_sources = {} if tools is None else declared_sources(tools)
         except ToolsError as exc:
             for p in exc.problems:
                 self.error("policy_invalid", p.message, TOOLS, p.line, p.column)
@@ -570,6 +576,7 @@ class _Load:
             schema_digest=bytes_digest(self.schema_text.encode()),
             pins=pins(self.settings),
             extras=self.extras,
+            declared_sources=MappingProxyType(dict(self.declared_sources)),
         )
 
 

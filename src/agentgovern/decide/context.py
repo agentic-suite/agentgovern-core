@@ -4,7 +4,8 @@
 action's pair and every shell segment); the builder gives each one its request:
 
 * principal: ``RunContext.agent_id``; action: the pair; resource: the tool, as ``DeclaredTool`` only
-  when the call carries a declaration and the name is in the declared-tool inventory (§6.3, Q12);
+  when the name is in the declared-tool inventory and the call carries a declaration from the source
+  the inventory records for it (§6.3, Q12);
 * context: exactly the attributes of ``type Context`` in the base schema (:data:`CONTEXT_ATTRIBUTES`),
   each from one source, with a fixed value when the source is missing or holds something else.
 
@@ -16,17 +17,22 @@ output are never read.
 
 from __future__ import annotations
 
+import functools
 import os
 import posixpath
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from agentgovern.action import load_vocabulary
+from agentgovern.action import load_vocabulary, normalize_tool_name
 from agentgovern.decide.candidate import Request, SessionState
+from agentgovern.decide.policy.tools import DEFAULT_SOURCE
 from agentgovern.decision import Criticality
-from agentgovern.redact import placeholder_count
+from agentgovern.redact import placeholder_count, placeholder_spans, redact_text
 
 if TYPE_CHECKING:
     from agentgovern.action import Action
@@ -71,6 +77,28 @@ POLICY_PATH_ENV = "AGENTGOVERN_POLICY_PATH"
 
 # ---- path scope ---------------------------------------------------------------------------------
 
+#: Redaction classes whose match is part of one path component: never a ``/``, never ``.`` or ``..``
+#: (the default rules of :mod:`agentgovern.redact`). A placeholder of any other class (a credential
+#: value, a bearer token, a base64 key, a connection string, a class not listed here) may hide any path.
+_ONE_COMPONENT = frozenset(
+    {
+        "aws-access-key",
+        "github-token",
+        "anthropic-key",
+        "openai-key",
+        "slack-token",
+        "stripe-key",
+        "google-api-key",
+        "jwt",
+        "email",
+        "phone",
+        "credit-card",
+        "iban",
+    }
+)
+#: ``[redacted x2]``: the count is of the whole text, not of one component.
+_COUNT = re.compile(r" x\d+\]")
+
 
 def _lexical(path: str) -> str:
     """An absolute path with ``.`` and ``..`` resolved and leading slashes collapsed to one.
@@ -85,33 +113,118 @@ def _within(path: str, root: str) -> bool:
 
 
 def _fold(path: str) -> str:
-    """Case and Unicode form folded, as a case-insensitive, normalization-insensitive disk sees it."""
-    return unicodedata.normalize("NFC", path).casefold()
+    """Case and Unicode form folded, as a case-insensitive, normalization-insensitive disk sees it.
+
+    Unicode's canonical caseless match, NFD(casefold(NFD(x))): casefold alone can leave a sequence that
+    another spelling of the same name has composed (U+0390, and U+0399 U+0308 U+0301).
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def _redacted_form(component: str) -> str:
+    return _fold(_COUNT.sub("]", component))
+
+
+@dataclass(frozen=True)
+class _Hidden:
+    """A path component that a redaction placeholder hides part of: any name that redacts to it."""
+
+    form: str
+
+    def matches(self, name: str) -> bool:
+        return self.form == _redacted_form(redact_text(name))
+
+
+_Part = str | _Hidden  # a folded component, or a hidden one
+_Root = tuple[tuple[str, str], ...]  # a protected root's components: (as spelled, folded)
+
+
+def _parts(text: str) -> list[_Part] | None:
+    """``text`` split at ``/``, folded; None when a placeholder in it may hide a ``/`` (any path)."""
+    kinds = {text[a:b].partition(":")[2].partition("[")[0] for a, b in placeholder_spans(text)}
+    if not kinds <= _ONE_COMPONENT:
+        return None
+    return [_Hidden(_redacted_form(c)) if placeholder_count(c) else _fold(c) for c in text.split("/")]
+
+
+def _resolve(parts: Iterable[_Part], base: Iterable[_Part] = ()) -> list[_Part]:
+    """``parts`` after ``base``, with ``.`` and ``..`` resolved lexically; ``..`` at the top stays there."""
+    out = list(base)
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if out:
+                out.pop()
+        else:
+            out.append(part)
+    return out
+
+
+@functools.lru_cache(maxsize=32)
+def _roots(protected: tuple[str, ...]) -> tuple[_Root, ...]:
+    """The absolute protected roots, without one that lies inside another: the outer one covers it."""
+    found = sorted(
+        {tuple((c, _fold(c)) for c in _lexical(r).split("/") if c) for r in protected if r.startswith("/")},
+        key=len,
+    )
+    kept: list[_Root] = []
+    for root in found:
+        if not any([f for _, f in root[: len(k)]] == [f for _, f in k] for k in kept):
+            kept.append(root)
+    return tuple(kept)
+
+
+def _overlaps(path: list[_Part], root: _Root) -> bool:
+    """One holds the other: they agree on every component both have."""
+    return all(
+        part.matches(name) if isinstance(part, _Hidden) else part == folded
+        for part, (name, folded) in zip(path, root, strict=False)
+    )
+
+
+def _reaches(path: list[_Part], roots: tuple[_Root, ...], *, under_home: bool = False) -> bool:
+    """``path`` is inside a root or holds one. ``under_home``: it is under a home directory that is not
+    read, so under any directory that is not inside a root."""
+    if under_home:
+        return any(_overlaps(path, root[at:]) for root in roots for at in range(max(len(root), 1)))
+    return any(_overlaps(path, root) for root in roots)
 
 
 def path_scope(target: str, *, project: str, protected: Iterable[str]) -> str:
     """Where a target path points, by text alone: no filesystem access, symlinks not followed (§6.2).
 
-    ``store`` when it is inside the store or the policy root (``protected``), compared case- and
+    ``store`` when it is inside the store or the policy root (``protected``), or holds one of them (a
+    move, delete or chmod of a parent changes the store too), compared case- and
     Unicode-form-insensitively so a differently spelled path to the same directory on macOS is still
     caught; ``project`` when it is inside ``RunContext.project``, compared exactly so the scope is never
-    widened; ``outside`` otherwise. A target with no ``/`` (a command word, a host, a tool name) is
-    ``none``; one that holds a redaction placeholder or starts with ``~`` is ``unknown``.
+    widened; ``outside`` otherwise. A project that is the filesystem root (a hook frame with no cwd, a
+    process started in ``/``) would hold every path, so it holds none. A target with no ``/`` (a command
+    word, a host, a tool name) is ``none``.
+
+    What text alone cannot place is ``store`` when it could be the store, else ``unknown``: a target
+    that starts with ``~`` (the home is not read, so it is any directory outside the store), and one
+    that holds a redaction placeholder (it hides part of one component, any name that redacts alike; a
+    credential value may hide a whole path, so such a target is always ``store``). A name with no ``/``
+    that is the store, or holds it, as a file in the project is ``store`` too.
     """
-    if placeholder_count(target) or target.startswith("~"):
-        return UNKNOWN
-    if target.startswith("/"):
-        path = _lexical(target)
-    elif "/" in target:
-        path = _lexical(f"{project}/{target}")
-    else:
-        return "none"
-    folded = _fold(path)
-    if any(_within(folded, _fold(_lexical(root))) for root in protected if root.startswith("/")):
+    parts = _parts(target) if target else []
+    if parts is None or (parts and _could_be_store(target, parts, project, _roots(tuple(protected)))):
         return "store"
-    if _within(path, _lexical(project)):
-        return "project"
-    return "outside"
+    if target.startswith("~") or any(isinstance(part, _Hidden) for part in parts):
+        return UNKNOWN
+    if "/" not in target:
+        return "none"
+    path = _lexical(target if target.startswith("/") else f"{project}/{target}")
+    project_root = _lexical(project)
+    return "project" if project_root != "/" and _within(path, project_root) else "outside"
+
+
+def _could_be_store(target: str, parts: list[_Part], project: str, roots: tuple[_Root, ...]) -> bool:
+    if target.startswith("~"):  # the first component names a home
+        return _reaches(_resolve(parts[1:]), roots, under_home=True)
+    base = () if target.startswith("/") else (_fold(c) for c in _lexical(project).split("/") if c)
+    return _reaches(_resolve(parts, base), roots)
 
 
 # ---- the builder --------------------------------------------------------------------------------
@@ -127,6 +240,38 @@ def _declaration(action: Action) -> Mapping[str, Any] | None:
 
 def _one_of(value: object, allowed: frozenset[str]) -> str:
     return value if isinstance(value, str) and value in allowed else UNKNOWN
+
+
+@functools.lru_cache(maxsize=8)
+def _inventory_index(declared: frozenset[str]) -> Mapping[str, str]:
+    """Normalized tool name (IN-2) -> the inventory's own spelling. A form two names share has no entry;
+    the loader refuses such an inventory (:func:`agentgovern.decide.schema.compose`)."""
+    index: dict[str, str | None] = {}
+    for name in declared:
+        key = normalize_tool_name(name)
+        index[key] = None if key in index else name
+    return MappingProxyType({key: name for key, name in index.items() if name is not None})
+
+
+def _inventory_name(tool: str, declaration: Mapping[str, Any] | None, snapshot: Snapshot) -> str | None:
+    """The inventory's name for the call, when the call is the tool the inventory lists (§6.3, Q12).
+
+    It is when the normalized names match (``resource.tool`` is normalized; the inventory keeps the
+    owner's spelling, which rules name) and the call's declaration has the source the entry records
+    (``builder`` when it records none). An MCP server picks its tools' names and its annotations are
+    hints, so its tool never takes the name of one the owner's code declared.
+    """
+    if declaration is None:
+        return None
+    index = _inventory_index(snapshot.declared)
+    name = index.get(tool)
+    if name is None:
+        name = index.get(normalize_tool_name(tool))  # an Action built without intake's normalizer
+    if name is None:
+        return None
+    sources = getattr(snapshot, "declared_sources", None)  # the loader's snapshot has them
+    expected = sources.get(name, DEFAULT_SOURCE) if isinstance(sources, Mapping) else DEFAULT_SOURCE
+    return name if declaration.get("source") == expected else None
 
 
 class ContextBuilder:
@@ -179,12 +324,12 @@ class ContextBuilder:
             "harness": ctx.harness.name.value,
             "session": {"is_subagent": state.is_subagent, "agent_status": state.agent_status},
         }
-        declared_tool = declaration is not None and tool in snapshot.declared
+        inventory_name = _inventory_name(tool, declaration, snapshot)
         return Request(
             principal=ctx.agent_id,
             pair=pair,
-            resource=tool,
-            resource_type="DeclaredTool" if declared_tool else "Tool",
+            resource=tool if inventory_name is None else inventory_name,
+            resource_type="Tool" if inventory_name is None else "DeclaredTool",
             context={name: values[name] for name in CONTEXT_ATTRIBUTES},
         )
 

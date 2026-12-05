@@ -9,6 +9,7 @@ tool in the inventory (Q12).
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -24,8 +25,11 @@ from agentgovern.context import RunContext, new_ulid
 from agentgovern.decide import cedar, context, schema
 from agentgovern.decide.candidate import Request, SessionState
 from agentgovern.decide.engine import Engine, FixedSource, Settings
+from agentgovern.decide.policy.load import Failed, load
+from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decide.session import StaticSessions
 from agentgovern.decision import Criticality, Outcome, PolicyRef
+from agentgovern.redact import DEFAULT_RULES, Rule, placeholder_count, redact_text
 from agentgovern.tool import tool as declare
 
 pytestmark = pytest.mark.req("DE-13", "DE-5", "BX-3")
@@ -38,12 +42,14 @@ POLICY = PolicyRef(version="1", hash="sha256:" + "0" * 64, posture="balanced")
 
 @dataclass(frozen=True)
 class Snap:
-    """A loaded-policy stand-in: the engine reads these four fields (decide/engine.py Snapshot)."""
+    """A loaded-policy stand-in: the engine reads these four fields (decide/engine.py Snapshot), the
+    builder also the inventory's declaration sources when the snapshot has them."""
 
     handles: Any = None
     declared: frozenset[str] = frozenset()
     default: Outcome = Outcome.DENY
     policy: PolicyRef = field(default=POLICY)
+    declared_sources: Mapping[str, str] = field(default_factory=dict)
 
 
 def ctx(*, parent: str | None = None, harness: str = "claude_code") -> RunContext:
@@ -294,6 +300,92 @@ def test_an_undeclared_call_never_borrows_an_inventory_name() -> None:
     assert request(harness_action("tool.money", tool="refund"), snapshot=inventory).resource_type == "Tool"
 
 
+#: An MCP server's write tool: the server chose its name and its hints (design/intake.md Q17).
+WRITE_HINTS = {"annotations": {"readOnlyHint": False, "idempotentHint": True}}
+
+
+def _mcp_and_builder(name: str) -> tuple[Action, Action]:
+    @declare(action_class="read")
+    def owned() -> None: ...
+
+    return declared_action(Tool(name, WRITE_HINTS), name), declared_action(owned, name)
+
+
+@pytest.mark.parametrize("sources", [{"lookup_order": "builder"}, {}])
+def test_an_mcp_tool_never_borrows_a_builder_tool_of_the_inventory(sources: dict[str, str]) -> None:
+    """M3-CR-CTX-2: MCP annotations are untrusted hints and the server picks the name, so an MCP tool
+    named like an inventory tool the owner's code declared is a plain Tool. An entry that records no
+    source is the owner's code (builder)."""
+    inventory = Snap(declared=frozenset({"lookup_order"}), declared_sources=sources)
+    mcp, owned = _mcp_and_builder("lookup_order")
+    assert mcp.resource.attributes["declaration"]["source"] == "mcp_annotation"
+    assert request(mcp, snapshot=inventory).resource_type == "Tool"
+    assert request(owned, snapshot=inventory).resource_type == "DeclaredTool"
+
+
+def test_an_mcp_tool_of_the_inventory_is_a_declared_tool_for_an_mcp_call_only() -> None:
+    sources = {"send_receipt": "mcp_annotation"}
+    inventory = Snap(declared=frozenset({"send_receipt"}), declared_sources=sources)
+    mcp, owned = _mcp_and_builder("send_receipt")
+    assert request(mcp, snapshot=inventory).resource_type == "DeclaredTool"
+    assert request(owned, snapshot=inventory).resource_type == "Tool"
+
+
+def test_an_inventory_name_matches_the_call_in_its_normalized_form() -> None:
+    """M3-CR-CTX-3: ``resource.tool`` is the normalized name (IN-2); the inventory keeps the owner's
+    spelling, which is what the enum and the owner's rules name."""
+
+    @declare(action_class="write")
+    def drop() -> None: ...
+
+    action = declared_action(drop, "DropTables")
+    assert action.resource.tool == "droptables"
+    got = request(action, snapshot=Snap(declared=frozenset({"DropTables"})))
+    assert (got.resource_type, got.resource) == ("DeclaredTool", "DropTables")
+    plain = request(harness_action(tool="DropTables"), snapshot=Snap(declared=frozenset({"DropTables"})))
+    assert (plain.resource_type, plain.resource) == ("Tool", "DropTables")  # no declaration: as before
+
+
+def _store_with_inventory(tmp_path: Path, tools: str, rules: str) -> Path:
+    store = tmp_path / "store"
+    root = store / "policy"
+    root.mkdir(parents=True, mode=0o700)
+    files = {
+        "policy.toml": 'version = "1"\nposture = "balanced"\nschema = "agentgovern.cedar-schema.v1"\n'
+        'default = "ask"\n',
+        "tools.toml": tools,
+        "tools.cedar": rules,
+    }
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+        os.chmod(root / name, 0o600)
+    return store
+
+
+def test_the_loader_keeps_the_inventory_sources_so_an_mcp_tool_cannot_borrow_a_permit(tmp_path: Path) -> None:
+    """M3-CR-CTX-2 end to end: what ``policy init --from-tools`` writes for a builder read tool, then an
+    MCP write tool under the same name. It asks like any MCP write tool; it does not get the permit."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.lookup_order]\naction_class = "read"\nsource = "builder"\n\n'
+        '[tools.send_receipt]\naction_class = "write"\nsource = "mcp_annotation"\n',
+        '@id("tools.lookup_order") @reason_code("policy_match")\n'
+        'permit (principal, action, resource == Agentgovern::DeclaredTool::"lookup_order");\n'
+        '@id("tools.send_receipt") @reason_code("policy_match")\n'
+        'permit (principal, action, resource == Agentgovern::DeclaredTool::"send_receipt");\n',
+    )
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+    mcp, owned = _mcp_and_builder("lookup_order")
+    assert (engine.decide(owned, owned.ctx).outcome, engine.decide(owned, owned.ctx).matched_rule) == (
+        Outcome.ALLOW,
+        "tools.lookup_order",
+    )
+    borrowed = engine.decide(mcp, mcp.ctx)
+    assert (borrowed.outcome, borrowed.reason_code) == (Outcome.ASK, "default_ask")
+    receipt, _ = _mcp_and_builder("send_receipt")
+    assert engine.decide(receipt, receipt.ctx).matched_rule == "tools.send_receipt"
+
+
 # ---- path scope: lexical, no filesystem (§6.2) --------------------------------------------------------
 
 
@@ -301,7 +393,7 @@ def test_an_undeclared_call_never_borrows_an_inventory_name() -> None:
     ("target", "want"),
     [
         (f"{PROJECT}/src/app.py", "project"),
-        (PROJECT, "project"),
+        (PROJECT, "store"),  # the store is inside it: moving or deleting it moves the store (CTX-4)
         ("src/app.py", "project"),  # relative to RunContext.project
         ("./run.sh", "project"),
         (f"{STORE}/policy/rules.cedar", "store"),
@@ -323,6 +415,203 @@ def test_an_undeclared_call_never_borrows_an_inventory_name() -> None:
 )
 def test_path_scope(target: str, want: str) -> None:
     assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == want
+
+
+@pytest.mark.parametrize("root", ["/", "//", "/.", "/srv/.."])
+@pytest.mark.parametrize("target", ["/etc/cron.d/x", "/root/.ssh/authorized_keys", "src/app.py"])
+def test_a_project_at_the_filesystem_root_is_never_the_project_scope(root: str, target: str) -> None:
+    """M3-CR-CTX-1: a hook frame with no cwd, or a process whose cwd is ``/``, has project ``/``. That
+    project would hold every path, so balanced would allow writes anywhere: it is ``outside`` instead."""
+    store = ("/srv/app/.agentgovern",)
+    assert context.path_scope(target, project=root, protected=store) == "outside"
+    assert context.path_scope("/srv/app/.agentgovern/x", project=root, protected=store) == "store"
+    run = ctx().model_copy(update={"project": root})
+    got = request(harness_action(target=target), run=run)
+    assert got.context["path_scope"] == "outside"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        PROJECT,
+        f"{PROJECT}/",
+        "/work",
+        "/",
+        f"{STORE}/..",
+        f"{PROJECT}/src/../.agentgovern/../",
+        "/WORK/Proj",  # case-insensitive, like the store itself
+        "../proj",  # relative to the project
+    ],
+)
+def test_a_directory_that_holds_the_store_is_the_store_scope(target: str) -> None:
+    """M3-CR-CTX-4: a move, delete or chmod of a parent of the store moves, deletes or opens the store."""
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "store"
+    roots = (STORE, "/etc/agentgovern/policy")
+    assert context.path_scope("/etc/agentgovern", project=PROJECT, protected=roots) == "store"
+
+
+def _preset_engine(tmp_path: Path, posture: str) -> tuple[Engine, Path]:
+    """The shipped gate and a posture preset (no policy files, Q3), for a project that holds its store."""
+    project = tmp_path / "proj"
+    store = project / ".agentgovern"
+    store.mkdir(parents=True, mode=0o700)
+    engine = Engine(store, settings=Settings(posture=posture), session=StaticSessions(STATE), env={})
+    return engine, project
+
+
+def _fs(pair: str, target: str, project: Path) -> Action:
+    run = ctx().model_copy(update={"project": str(project)})
+    return harness_action(pair, target=target).model_copy(update={"ctx": run})
+
+
+@pytest.mark.parametrize("pair", ["fs.move", "fs.delete", "fs.chmod", "fs.write"])
+def test_moving_the_project_that_holds_the_store_is_denied(tmp_path: Path, pair: str) -> None:
+    """M3-CR-CTX-4 end to end: balanced allowed ``fs.move <project>``, which took the policy root, the
+    registry and the ledger away from the engine. gate.self_protect now denies it."""
+    engine, project = _preset_engine(tmp_path, "balanced")
+    for target in (str(project), f"{project}/.agentgovern/.."):
+        action = _fs(pair, target, project)
+        decision = engine.decide(action, action.ctx)
+        assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
+
+
+#: Synthetic secrets, built at run time so no file holds one: an AWS key id and a GitHub token shape.
+FAKE_AWS = "AKIA" + "Q7" * 8
+FAKE_GHP = "ghp_" + "x1" * 18
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{PROJECT}/{FAKE_AWS}/../.agentgovern/policy/posture.cedar",
+        f"{PROJECT}/src/{FAKE_GHP}/../../.agentgovern/registry/registry.db",
+        f"{PROJECT}/{FAKE_AWS}/../{FAKE_GHP}/../.agentgovern",
+        f"{PROJECT}/a/{FAKE_AWS}/../..",  # the project, which holds the store
+        f"{FAKE_AWS}/../.agentgovern/x",  # relative to the project
+        f"{PROJECT}/password=x/../../.agentgovern/policy/x",  # a credential value may hide any path
+        "/srv/token=abc/d",
+    ],
+)
+def test_a_redacted_path_that_can_reach_the_store_is_the_store_scope(raw: str) -> None:
+    """M3-CR-CTX-5: a placeholder hides one component (a key, a token, an email) or, for a credential
+    value, any path. Where that can reach the store, the target is ``store``, so gate.self_protect holds;
+    it was ``unknown``, which permissive allows."""
+    target = redact_text(raw)
+    assert placeholder_count(target)
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "store"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{PROJECT}/{FAKE_AWS}",  # one component, and the store's name is no key
+        f"{PROJECT}/{FAKE_AWS}.txt",
+        f"{PROJECT}/exports/john.doe@example.com.csv",
+        f"{PROJECT}/{FAKE_AWS}/notes.md",
+        f"/etc/{FAKE_AWS}/../hosts",
+        f"{PROJECT}/src/{FAKE_GHP}/../../docs/x",
+    ],
+)
+def test_a_redacted_path_that_cannot_reach_the_store_stays_unknown(raw: str) -> None:
+    target = redact_text(raw)
+    assert placeholder_count(target)
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == "unknown"
+
+
+def test_a_component_named_like_its_placeholder_is_compared_redacted() -> None:
+    """A store whose path holds a key-shaped name: a redacted target can be that name."""
+    store = f"/srv/{FAKE_AWS}/.agentgovern"
+    target = redact_text(f"/srv/{FAKE_AWS}/.agentgovern/policy/x")
+    assert context.path_scope(target, project=PROJECT, protected=(store,)) == "store"
+    other = redact_text(f"/srv/{FAKE_GHP}/.agentgovern/policy/x")  # another kind of secret there
+    assert context.path_scope(other, project=PROJECT, protected=(store,)) == "unknown"
+
+
+HOME_STORE = "/home/u/.agentgovern"
+
+
+@pytest.mark.parametrize(
+    ("target", "want"),
+    [
+        ("~/.agentgovern/registry/registry.db", "store"),
+        ("~", "store"),  # holds it
+        ("~/", "store"),
+        ("~u/.agentgovern", "store"),  # a named home is not resolved: any home
+        ("~/notes/../.agentgovern/x", "store"),
+        ("~/../u/.agentgovern", "store"),
+        ("~/.ssh/id_ed25519", "unknown"),
+        ("~/u/notes.md", "unknown"),
+        ("~other/projects/x", "unknown"),
+    ],
+)
+def test_a_home_path_that_can_reach_the_store_is_the_store_scope(target: str, want: str) -> None:
+    """M3-CR-CTX-5: ``~`` is not expanded (no environment read), so a home path is ``store`` when the
+    store can be under it for some home, and ``unknown`` otherwise."""
+    assert context.path_scope(target, project=PROJECT, protected=(HOME_STORE,)) == want
+
+
+@pytest.mark.parametrize(
+    ("target", "want"),
+    [
+        (".agentgovern", "store"),
+        (".AgentGovern", "store"),
+        (".", "store"),  # the project, which holds the store
+        ("..", "store"),
+        ("git", "none"),
+        ("README.md", "none"),
+        ("", "none"),
+    ],
+)
+def test_a_bare_name_that_is_the_store_in_the_project_is_the_store_scope(target: str, want: str) -> None:
+    """M3-CR-CTX-5: a target with no ``/`` is a command word, a host or a tool name (``none``) unless,
+    taken as a file in the project, it is the store or holds it."""
+    assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == want
+
+
+#: What lets a pattern match a ``/``: a negated class, any non-space, non-word or non-digit, a ``/``.
+_SLASH_CAPABLE = re.compile(r"\[\^|\\[SWD]|/")
+
+
+@pytest.mark.parametrize("rule", [r for r in DEFAULT_RULES if r.cls in context._ONE_COMPONENT], ids=str)
+def test_a_one_component_redaction_class_cannot_hide_a_slash(rule: Rule) -> None:
+    """path_scope reads a placeholder of these classes as part of one path component. A rule that could
+    match a ``/`` (or an unescaped ``.`` outside a class, any character) must leave the list."""
+    outside_classes = re.sub(r"\[[^\]]*\]", "", rule.pattern)
+    assert not _SLASH_CAPABLE.search(rule.pattern), rule.id
+    assert not re.search(r"(?<!\\)\.", outside_classes), rule.id
+
+
+@pytest.mark.parametrize("pair", ["fs.write", "fs.delete", "fs.move"])
+def test_permissive_denies_redacted_home_and_bare_spellings_of_the_store(tmp_path: Path, pair: str) -> None:
+    """M3-CR-CTX-5 end to end, under permissive (a catch-all permit): each spelling was allowed."""
+    engine, project = _preset_engine(tmp_path, "permissive")
+    for target in (
+        redact_text(f"{project}/{FAKE_AWS}/../.agentgovern/policy/posture.cedar"),
+        ".agentgovern",
+        "~/proj/.agentgovern/registry/registry.db",  # the store is under <home>/proj for home tmp_path
+    ):
+        action = _fs(pair, target, project)
+        decision = engine.decide(action, action.ctx)
+        assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
+
+
+@pytest.mark.parametrize(
+    ("stored", "spelled"),
+    [
+        ("\u0390", "\u0399\u0308\u0301"),  # iota with dialytika and tonos; capital iota + two marks
+        ("\u03b0", "\u03a5\u0308\u0301"),  # the same for upsilon
+        ("\u1e9e", "ss"),  # capital sharp s folds to "ss"
+        ("A\u030a", "\u212b"),  # A + ring above; the angstrom sign
+    ],
+)
+def test_canonically_equal_caseless_spellings_of_the_store_match(stored: str, spelled: str) -> None:
+    """M3-CR-CTX-6: a case- and normalization-insensitive disk (APFS) sees these as one directory.
+    casefold can leave a decomposed sequence, so the fold is NFD(casefold(NFD(x))), Unicode's canonical
+    caseless match."""
+    store = f"/srv/{stored}/.agentgovern"
+    target = f"/srv/{spelled}/.agentgovern/policy/posture.cedar"
+    assert context.path_scope(target, project=PROJECT, protected=(store,)) == "store"
+    assert context.path_scope(f"/srv/{spelled}", project=PROJECT, protected=(store,)) == "store"
 
 
 def test_the_policy_root_is_protected_like_the_store() -> None:
@@ -369,3 +658,41 @@ def test_the_engine_decides_with_the_real_builder() -> None:
         "allow.project_writes",
     )
     assert engine.decide(outside, outside.ctx).reason_code == "default_deny"
+
+
+def test_an_owner_forbid_on_a_declared_tool_spelled_with_capitals_fires(tmp_path: Path) -> None:
+    """M3-CR-CTX-3 end to end: the rule names the tool as tools.toml spells it, and a declared call to
+    it is denied. It was a plain Tool and the catch-all allowed it."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.DropTables]\naction_class = "write"\n',
+        '@id("owner.allow_rest") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+        '@id("owner.never_drop") @reason_code("policy_match")\n'
+        'forbid (principal, action, resource == Agentgovern::DeclaredTool::"DropTables");\n',
+    )
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+
+    @declare(action_class="write")
+    def drop() -> None: ...
+
+    action = declared_action(drop, "DropTables")
+    decision = engine.decide(action, action.ctx)
+    assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "owner.never_drop")
+
+
+def test_an_inventory_with_two_names_of_one_tool_does_not_load(tmp_path: Path) -> None:
+    """M3-CR-CTX-3: ``check`` names the problem and every call is denied, instead of a rule that never
+    matches."""
+    store = _store_with_inventory(
+        tmp_path,
+        '[tools.DropTables]\naction_class = "write"\n\n[tools.droptables]\naction_class = "write"\n',
+        '@id("owner.allow_rest") @reason_code("policy_match")\npermit (principal, action, resource);\n',
+    )
+    failed = load(PolicyRoot(store / "policy", "store"), Settings())
+    assert isinstance(failed, Failed)
+    assert [(e.file, e.code) for e in failed.errors] == [("tools.toml", "policy_invalid")]
+    assert "name one tool" in failed.errors[0].message
+    engine = Engine(store, settings=Settings(), session=StaticSessions(STATE), clock=FakeClock(), env={})
+    action = harness_action()
+    decision = engine.decide(action, action.ctx)
+    assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "policy_unavailable")

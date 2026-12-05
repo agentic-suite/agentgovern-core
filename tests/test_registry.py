@@ -9,12 +9,14 @@ import random
 import sqlite3
 import stat
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from agentgovern import registry
 from agentgovern.clock import FakeClock
 from agentgovern.context import RunContext
 from agentgovern.errors import AgentgovernError
@@ -173,8 +175,8 @@ def test_threads_produce_one_entry(tmp_path: Path) -> None:
     results: list[AgentEntry] = []
 
     def work() -> None:
-        try:
-            reg = AgentRegistry(tmp_path, FakeClock(T0))
+        try:  # eight writers at once: wait as long as an operator command would, not the intake bound
+            reg = AgentRegistry(tmp_path, FakeClock(T0), timeout=30)
             for _ in range(5):
                 results.append(reg.get_or_create("race", harness="raw"))
         except BaseException as exc:
@@ -355,6 +357,32 @@ def test_sqlite_failure_is_store_unwritable(tmp_path: Path, monkeypatch: pytest.
     assert err.value.reason == "store_unwritable"
     with pytest.raises(AgentgovernError):
         AgentRegistry(tmp_path, FakeClock(T0))
+
+
+def test_a_locked_registry_fails_fast_for_intake_and_decide(tmp_path: Path) -> None:
+    """LEAD-2: every AgentRegistry is on a latency-bound path. The daemon's one intake worker reads and
+    writes run records for each hook frame (SessionTracker), library mode opens one, and the decision
+    path creates a missing one. A registry another process holds the write lock on fails within the
+    busy bound with store_unwritable (the frame is denied), instead of stalling the worker for 30 s."""
+    reg = AgentRegistry(tmp_path, FakeClock(T0))
+    holder = sqlite3.connect(_db(tmp_path), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        for call in (
+            lambda: reg.get_or_create("a", harness="raw"),
+            lambda: reg.load_run("01HF7YAT000000000000000000"),
+            lambda: reg.save_run("01HF7YAT000000000000000000", "s1", "{}", is_open=True),
+        ):
+            start = time.monotonic()
+            with pytest.raises(AgentgovernError) as err:
+                call()
+            assert err.value.reason == "store_unwritable"
+            assert time.monotonic() - start < 1.0
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert reg.get_or_create("a", harness="raw").agent_id == "a"  # and works once the lock is gone
+    assert 0 < registry.BUSY_TIMEOUT_S <= 0.1
 
 
 # ---- read-only lookup for the decision path (design/decide.md §6.4, §8.4) ----------------------

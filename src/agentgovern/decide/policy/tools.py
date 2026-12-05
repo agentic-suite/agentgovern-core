@@ -9,7 +9,10 @@ keyed by its name::
 A tool whose ``action_class`` is ``"unknown"`` has no declaration, so it is not in the inventory. The
 other names join the schema as the ``DeclaredTool`` enum (Q12) through
 :func:`agentgovern.decide.schema.composed_text`; Cedar then refuses a rule that names a tool not in
-it. The other keys of an entry belong to the generator and are not read here.
+it. ``source`` says where the declaration came from (``builder`` when the entry has none): a call is
+the inventory's ``DeclaredTool`` only when its declaration has that source, so an MCP tool cannot take
+the name of a tool the owner's code declared (M3-CR-CTX-2). The other keys of an entry belong to the
+generator and are not read here.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from agentgovern.decide.policy.manifest import ManifestProblem, syntax_problem
 
 TOOLS = "tools.toml"
 UNKNOWN = "unknown"
+#: The source of an entry that names none: the owner wrote it, for a tool their code declares.
+DEFAULT_SOURCE = "builder"
 
 
 class ToolsError(ValueError):
@@ -42,6 +47,14 @@ def _line_of(text: str, name: str) -> int | None:
 
 def declared_tools(data: bytes) -> frozenset[str]:
     """The declared tool names in ``tools.toml`` bytes, or :class:`ToolsError`."""
+    return frozenset(declared_sources(data))
+
+
+def declared_sources(data: bytes) -> dict[str, str]:
+    """Each declared tool name in ``tools.toml`` bytes with its declaration source, or :class:`ToolsError`.
+
+    A ``source`` that is not text is kept as ``""``, which no call's declaration has.
+    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -55,7 +68,7 @@ def declared_tools(data: bytes) -> frozenset[str]:
         raise ToolsError(
             [ManifestProblem(None, None, "tools must be a table of tools by name, [tools.<name>]")]
         )
-    names: set[str] = set()
+    names: dict[str, str] = {}
     problems: list[ManifestProblem] = []
     for name, entry in tools.items():
         line = _line_of(text, name)
@@ -65,10 +78,11 @@ def declared_tools(data: bytes) -> frozenset[str]:
         elif not name:
             problems.append(ManifestProblem(line, column, "a tool name is empty"))
         elif entry.get("action_class", UNKNOWN) != UNKNOWN:
-            names.add(name)
+            source = entry.get("source", DEFAULT_SOURCE)
+            names[name] = source if isinstance(source, str) else ""
     if problems:
         raise ToolsError(problems)
-    return frozenset(names)
+    return names
 
 
 def compose(tools: bytes | None) -> tuple[str, frozenset[str]]:
