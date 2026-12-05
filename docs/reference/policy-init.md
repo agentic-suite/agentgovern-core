@@ -142,6 +142,7 @@ Changes to `tools.toml` are made in place: the tables that changed are replaced 
 
 ## Safety
 
+- **The root is read as the loader reads it.** Names that start with `.` and names that are not policy files are skipped. A `policy.toml`, `tools.toml` or `.cedar` entry that is not a regular file itself (a link, a folder or another kind) is not followed: the loader would deny every call for it, so the run stops with `policy_unavailable`, exit 4, and writes nothing. A root that is a link to nothing is `init_conflict`, exit 2.
 - **The result must load.** Before writing, the files as they would be after the change are loaded the way the engine loads them. If they would not load, nothing is written: `policy_invalid`, exit 2, with the first error and its place.
 - **No race.** If a file changed after the plan was made, or the root was created meanwhile, nothing is written: `init_conflict`, exit 2.
 - **Owner-only files.** Files are written with mode 0600; a new policy root is created with mode 0700. The root's parent must exist (`store_unwritable`, exit 4, if not). Each file is written whole or not at all. The manifest goes first, then the posture rules, the inventory and the tool rules.
@@ -152,8 +153,8 @@ Changes to `tools.toml` are made in place: the tables that changed are replaced 
 | Exit | When |
 |---|---|
 | 0 | written, or nothing to change; with `--check`, nothing pending |
-| 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, or `tools.toml` cannot be read or is not in this command's form. `init_conflict`: a file changed during the run, the root is not a directory, or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
-| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
+| 2 `USAGE` | `tools_unresolved`: the spec is not `module:object`, the module cannot be imported, the object is missing, is not a list or a callable that returns one, calling it fails, a tool has no name, two tools share a name or a rule id, or a declaration cannot be read. `policy_invalid`: the result would not load, or `tools.toml` cannot be read or is not in this command's form. `init_conflict`: a file changed during the run, the root is not a directory (or is a link to nothing), or a different `posture.cedar` is in a root with no manifest. `config_invalid`: an unknown `--posture` |
+| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`); the root cannot be read, or a policy file in it is not a regular file (`policy_unavailable`); the root's parent does not exist (`store_unwritable`) |
 | 14 `LINT_FINDINGS` | a tool is held: it lost its declaration, or a rule names it as `Agentgovern::Tool`; with `--check`, anything pending (a file would change, or a change is held) |
 
 When there are several, the worst wins (see [exit codes](exit-codes.md)). Nothing is written in any case that exits 2.

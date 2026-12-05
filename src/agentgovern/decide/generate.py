@@ -37,8 +37,10 @@ refuse the rule that names it; and a tool that a rule names as ``Agentgovern::To
 declared, because its calls would then be its ``DeclaredTool`` and that rule would stop matching them
 (M3-CR-T49-1). ``--check`` writes nothing and exits 14 when anything is pending (Q28).
 
-**Safety.** Before anything is written, the files as they would be after the change are loaded the way
-the engine loads them (:func:`agentgovern.decide.policy.load.load`). A change after which the policy
+**Safety.** The root is read as the loader reads it: a policy-named entry that is not a regular file
+(a link, a folder) is refused with ``policy_unavailable``, never followed. Before anything is written,
+the files as they would be after the change are loaded the way the engine loads them
+(:func:`agentgovern.decide.policy.load.load`). A change after which the policy
 would not load is refused with ``policy_invalid`` and nothing is written. Files are written owner-only
 (0600; a new root 0700): the manifest first, then the posture rules, the inventory and the tool rules,
 so every step on the way loads too. The command prints the exact change first; ``--dry-run`` and
@@ -468,13 +470,25 @@ class Plan:
 
 
 def _read_root(path: Path) -> dict[str, bytes] | None:
-    """The top-level policy files of the root, by name; None when the root does not exist."""
+    """The top-level policy files of the root, by name; None when nothing is at the root's path.
+
+    The root is read as the loader reads it (``policy/load.py``): names that start with ``.`` and names
+    that are not policy file names are skipped, and a policy-named entry that is not a regular file
+    itself (``lstat``: a link, a folder, a fifo) is refused, never followed. The loader denies every
+    call for such an entry, so a plan checked through it would not be the policy that loads.
+    """
     if not path.exists():
-        return None
-    if not path.is_dir():
+        if not path.is_symlink():
+            return None
+        what = f"The policy root {path} is a link to nothing"  # a dangling link: there, not usable
+    elif not path.is_dir():
+        what = f"The policy root {path} exists and is not a directory"
+    else:
+        what = ""
+    if what:
         raise AgentgovernError(
             "init_conflict",
-            what=f"The policy root {path} exists and is not a directory",
+            what=what,
             now="Nothing was written",
             next_step="Move it aside, or name another root with --policy",
         )
@@ -482,12 +496,18 @@ def _read_root(path: Path) -> dict[str, bytes] | None:
     try:
         for entry in sorted(os.scandir(path), key=lambda e: e.name):
             name = entry.name
-            if (
-                not name.startswith(".")
-                and entry.is_file()
-                and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX))
-            ):
-                files[name] = Path(entry.path).read_bytes()
+            if name.startswith(".") or not (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise AgentgovernError(
+                    "policy_unavailable",
+                    what=f"{name} in the policy root {path} is not a regular file (a link, a folder or "
+                    "another kind), so agentgovern does not read it and denies every call",
+                    now="Nothing was written",
+                    next_step=f"Put the file itself in place of {name}, or move {name} aside, then run "
+                    "this again",
+                )
+            files[name] = Path(entry.path).read_bytes()
     except OSError as exc:
         raise AgentgovernError(
             "policy_unavailable",

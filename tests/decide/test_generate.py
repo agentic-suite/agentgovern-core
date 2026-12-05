@@ -637,6 +637,66 @@ def test_a_different_posture_file_without_a_manifest_is_init_conflict(shop: Path
     assert sorted(p.name for p in root.path.iterdir()) == ["posture.cedar"]
 
 
+def _link(root: PolicyRoot, name: str, target: Path, data: str) -> None:
+    target.write_text(data, encoding="utf-8")
+    (root.path / name).unlink(missing_ok=True)
+    (root.path / name).symlink_to(target)
+
+
+@pytest.mark.parametrize("name", ["policy.toml", "tools.toml", "owner.cedar", "tools.cedar"])
+def test_a_policy_file_that_is_a_link_is_refused_as_the_loader_refuses_it(
+    shop: Path, tmp_path: Path, name: str
+) -> None:
+    """GEN-extra-1: the loader refuses a policy-named entry that is not a regular file (lstat), so
+    policy init does not read through it: it would check one policy and leave another on disk."""
+    root = _root(tmp_path)
+    data = {
+        "policy.toml": MANIFEST,
+        "tools.toml": generate.inventory_text(()),
+        "owner.cedar": (
+            '@id("allow.reads") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+        ),
+        "tools.cedar": "// rules\n",
+    }[name]
+    _link(root, name, tmp_path / f"elsewhere-{name}", data)
+    before = {p.name: (p.is_symlink(), p.read_bytes()) for p in root.path.iterdir()}
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_unavailable"
+    assert f"{name} in the policy root" in caught.value.message
+    assert "not a regular file" in caught.value.message
+    assert {p.name: (p.is_symlink(), p.read_bytes()) for p in root.path.iterdir()} == before
+    assert not isinstance(load(root, SETTINGS), Snapshot)  # the loader refuses the same root
+
+
+def test_a_folder_with_a_policy_name_is_refused(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root.path / "team.cedar").mkdir()
+    with pytest.raises(AgentgovernError) as caught:
+        generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
+    assert caught.value.reason == "policy_unavailable"
+    assert "team.cedar in the policy root" in caught.value.message
+    assert sorted(p.name for p in root.path.iterdir()) == ["policy.toml", "team.cedar"]
+
+
+def test_links_the_loader_skips_are_skipped_too(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _link(root, "README.md", tmp_path / "readme", "notes\n")
+    _link(root, ".hidden.cedar", tmp_path / "hidden", "not a rule\n")
+    plan = _run(root, _tools())
+    assert [w.name for w in plan.writes] == ["tools.toml", "tools.cedar"]
+    assert isinstance(load(root, SETTINGS), Snapshot)
+
+
+def test_a_policy_root_that_is_a_dangling_link_is_refused(shop: Path, tmp_path: Path) -> None:
+    path = tmp_path / "policy"
+    path.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(AgentgovernError) as caught:
+        _plan_new(PolicyRoot(path, "store"))
+    assert caught.value.reason == "init_conflict"
+    assert not (tmp_path / "nowhere").exists()
+
+
 def test_the_policy_root_is_created_only_inside_an_existing_directory(shop: Path, tmp_path: Path) -> None:
     root = PolicyRoot(tmp_path / "no-store" / "policy", "store")
     plan = _plan_new(root)
