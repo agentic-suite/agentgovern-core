@@ -52,6 +52,7 @@ jobs:
       - run: uv run mypy scripts/capture_harness.py
       - run: uv run mypy scripts/check_harness_drift.py
       - run: uv run mypy scripts/check_library_caps.py
+      - run: uv run mypy scripts/bench_decide.py
 
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.os }})
