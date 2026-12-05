@@ -7,11 +7,14 @@ one action group per domain and one action per (domain, verb) pair, each in its 
 ``data/policy/schema.cedarschema`` and a test checks that it agrees with the vocabulary.
 
 The schema is one ``namespace`` block (Cedar refuses a second block of the same namespace) and names
-no ``DeclaredTool`` type: that is composed in only when tools are declared (§6.3).
+no ``DeclaredTool`` type: :func:`compose` adds it only when tools are declared (§6.3, Q12), because
+an empty ``enum []`` does not parse. The composed text is what Cedar loads and what the policy hash
+covers (§10.1).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from importlib import resources
 
 from agentgovern.action import Vocabulary
@@ -19,6 +22,16 @@ from agentgovern.action import Vocabulary
 SCHEMA_NAME = "agentgovern.cedar-schema.v1"
 #: The packaged file, relative to the ``agentgovern`` package.
 SCHEMA_PATH = ("data", "policy", "schema.cedarschema")
+
+NAMESPACE = "Agentgovern"
+#: Entity types of a request (§5.3). Agents and tools carry no attributes, so no entity store is needed.
+AGENT = f"{NAMESPACE}::Agent"
+TOOL = f"{NAMESPACE}::Tool"
+DECLARED_TOOL = f"{NAMESPACE}::DeclaredTool"
+ACTION = f"{NAMESPACE}::Action"
+
+_TOOL_LINE = "  entity Tool;"
+_RESOURCE = "resource: [Tool]"
 
 _HEADER = (
     f"// {SCHEMA_NAME}\n// Generated from data/vocabulary.toml by `make generate`. Do not edit by hand.\n"
@@ -66,3 +79,53 @@ def render_base(vocabulary: Vocabulary) -> str:
 def base_text() -> str:
     """The packaged base schema, as committed."""
     return resources.files("agentgovern").joinpath(*SCHEMA_PATH).read_text(encoding="utf-8")
+
+
+def quote(text: str) -> str:
+    """``text`` as a Cedar string literal: quote, backslash and control characters escaped."""
+    out = []
+    for ch in text:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{{{ord(ch):x}}}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _tool_names(declared_tools: Iterable[object]) -> list[str]:
+    names: set[str] = set()
+    for name in declared_tools:
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"declared tool name {name!r} is not a non-empty string")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(f"declared tool name {name!r} is not valid text") from None
+        names.add(name)
+    return sorted(names)
+
+
+def compose(base: str, declared_tools: Iterable[str]) -> str:
+    """``base`` with the declared tools as ``entity DeclaredTool enum [...]`` (§6.3, Q12).
+
+    The names are sorted and de-duplicated, so the text (and the policy hash over it) does not depend
+    on their order. ``DeclaredTool`` joins every action's resource list next to ``Tool``. With no
+    names, ``base`` is returned unchanged. ``ValueError`` for a name that is not non-empty text, or a
+    base this function cannot extend.
+    """
+    names = _tool_names(declared_tools)
+    if not names:
+        return base
+    lines = base.split("\n")
+    at = next((i for i, line in enumerate(lines) if line.startswith(_TOOL_LINE)), None)
+    if at is None or _RESOURCE not in base:
+        raise ValueError("the base schema has no Tool entity or no action that applies to it")
+    lines.insert(at + 1, f"  entity DeclaredTool enum [{', '.join(quote(n) for n in names)}];")
+    return "\n".join(lines).replace(_RESOURCE, "resource: [Tool, DeclaredTool]")
+
+
+def composed_text(declared_tools: Iterable[str] = ()) -> str:
+    """The packaged base schema composed with ``declared_tools``: the text Cedar loads (§5.2)."""
+    return compose(base_text(), declared_tools)
