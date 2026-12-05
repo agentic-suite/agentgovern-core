@@ -149,7 +149,7 @@ def test_every_case_builds_a_request_with_the_context_it_stands_for() -> None:
         assert (got["target"], got["path_scope"]) == (case.target, case.path_scope), case.label
         assert got["session"] == {"is_subagent": agent["is_subagent"], "agent_status": agent["agent_status"]}
         assert got["agent_class"] == agent["agent_class"]
-        assert request.resource_type == ("DeclaredTool" if case.kind == "declared" else "Tool"), case.label
+        assert (request.declared_tool is not None) == (case.kind == "declared"), case.label
 
 
 # ---- the oracle against the tables (§11.1, §12) ------------------------------------------------------

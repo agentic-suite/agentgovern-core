@@ -8,7 +8,9 @@ engine does not load the binding (hazard 5). Rules for the code, from the probe 
 3. Never pass ``verbose``: it prints policies to stdout, and a hook's stdout is the harness answer.
 4. Never parse policy text per decision: handles are built once per policy snapshot.
 5. Build the (empty) entities handle with the schema. It then holds the action entities and their
-   groups; without them a rule scoped to a group (``action in Action::"payment"``) never matches.
+   groups; without them a rule scoped to a group (``action in Action::"payment"``) never matches. A
+   declared tool's call adds one entity, its ``Tool`` in its ``DeclaredTool`` (§6.3), built once per
+   tool with the schema, so a name outside the inventory fails closed.
 6. Measure policy text before Cedar parses it (:func:`check_nesting`). Policy files are untrusted
    input (§24), and Cedar's parser has no nesting limit: deep nesting overflows the native stack and
    the process dies (SIGSEGV), where no handler can turn it into ``policy_unavailable``.
@@ -29,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from agentgovern.decide import failure
@@ -58,6 +60,9 @@ _RISK = tuple(Criticality)  # the Cedar context carries risk as 0..4
 #: binding reads JSON at most 127 containers deep, and the rebuilt set adds two around each rule.
 #: A chain of about 60 ``||`` or ``&&`` terms reaches it.
 _MAX_JSON_DEPTH = 125
+#: The most (tool, declared tool) entity handles one snapshot keeps (:func:`_entities`). The inventory
+#: bounds the declared tools; this bounds the spellings of a tool an owner's code may build Actions with.
+MAX_MEMBERS = 4096
 
 #: The most brackets (``(``, ``[``, ``{``) policy text may nest, the rule's ``when { }`` included.
 #: Measured with cedarpy 4.12.2, Cedar's parser uses about 10 KiB of native stack per bracket: a
@@ -120,12 +125,17 @@ class PolicyHandle:
 
 @dataclass(frozen=True)
 class Handles:
-    """Everything one policy snapshot evaluates with; built once, never per decision."""
+    """Everything one policy snapshot evaluates with; built once, never per decision.
+
+    ``members`` keeps, per (tool, declared tool), ``entities`` plus that ``Tool`` as a member of its
+    ``DeclaredTool`` (§6.3): built on the first call of that declared tool, then reused.
+    """
 
     schema: cedarpy.Schema
     owner: PolicyHandle
     gate: PolicyHandle
     entities: cedarpy.Entities
+    members: dict[tuple[str, str], cedarpy.Entities] = field(default_factory=dict, compare=False, repr=False)
 
 
 def _binding() -> Any:  # noqa: ANN401 - the cedarpy module
@@ -385,13 +395,31 @@ def load_handles(*, schema_text: str, owner_text: str, gate_text: str) -> Handle
 
 
 def _cedar_request(request: Request) -> dict[str, Any]:
-    """The dict form, so any id is data and never Cedar syntax (§5.3). Entities stay empty (§5.2)."""
+    """The dict form, so any id is data and never Cedar syntax (§5.3). The resource is always a Tool."""
     return {
         "principal": {"type": f"{NAMESPACE}::Agent", "id": request.principal},
         "action": {"type": f"{NAMESPACE}::Action", "id": request.pair},
-        "resource": {"type": f"{NAMESPACE}::{request.resource_type}", "id": request.resource},
+        "resource": {"type": f"{NAMESPACE}::Tool", "id": request.resource},
         "context": dict(request.context),
     }
+
+
+def _entities(handles: Handles, request: Request) -> cedarpy.Entities:
+    """The entities of one request: the snapshot's, plus the call's ``Tool`` as a member of its
+    ``DeclaredTool`` when the call is a declared tool's (§6.3, Q12). The ids are data (JSON), and the
+    entity is checked against the schema: ``ValueError`` for a name the schema does not declare."""
+    if request.declared_tool is None:
+        return handles.entities
+    key = (request.resource, request.declared_tool)
+    found = handles.members.get(key)
+    if found is None:
+        parent = {"type": f"{NAMESPACE}::DeclaredTool", "id": request.declared_tool}
+        uid = {"type": f"{NAMESPACE}::Tool", "id": request.resource}
+        member = {"uid": uid, "attrs": {}, "parents": [parent]}
+        found = handles.entities.with_added_json_str(json.dumps([member]), handles.schema)
+        if len(handles.members) < MAX_MEMBERS:
+            handles.members[key] = found
+    return found
 
 
 def _risk(request: Request) -> Criticality:
@@ -493,9 +521,13 @@ def evaluate(
         raise ValueError(f"the policy default must be deny or ask, not {default.value}")
     binding = _binding()
     cedar_request = _cedar_request(request)
+    try:
+        entities = _entities(handles, request)
+    except ValueError:  # a declared tool the composed schema does not have: our bug, never an allow
+        return [failure.candidate("engine_unavailable", on_error=on_error, request=request)]
     out: list[Candidate] = []
     phases: tuple[tuple[Phase, PolicyHandle], ...] = (("owner", handles.owner), ("gate", handles.gate))
     for phase, handle in phases:
-        result = binding.is_authorized(cedar_request, handle.policies, handles.entities, handles.schema)
+        result = binding.is_authorized(cedar_request, handle.policies, entities, handles.schema)
         out.extend(_map(phase, handle, result, request, default=default, on_error=on_error))
     return out

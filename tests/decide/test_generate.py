@@ -256,7 +256,7 @@ def test_names_that_differ_only_in_case_get_different_rule_ids() -> None:
 def test_the_rule_is_the_one_in_the_design() -> None:
     assert rule_text("refund") == (
         '@id("tools.refund") @reason_code("policy_match")\n'
-        'permit (principal, action, resource == Agentgovern::DeclaredTool::"refund");\n'
+        'permit (principal, action, resource in Agentgovern::DeclaredTool::"refund");\n'
     )
     assert 'Agentgovern::DeclaredTool::"we\\"ird"' in rule_text('we"ird')
 
@@ -344,8 +344,8 @@ def test_a_rerun_never_changes_an_edited_rule(shop: Path, tmp_path: Path) -> Non
     _run(root, _tools())
     rules = root.path / "tools.cedar"
     edited = _read(root, "tools.cedar").replace(
-        'resource == Agentgovern::DeclaredTool::"lookup_order");',
-        'resource == Agentgovern::DeclaredTool::"lookup_order")\nwhen { context.environment != "prod" };',
+        'resource in Agentgovern::DeclaredTool::"lookup_order");',
+        'resource in Agentgovern::DeclaredTool::"lookup_order")\nwhen { context.environment != "prod" };',
     )
     edited = edited.replace(rule_text("refund"), "")  # the owner removed a rule
     rules.write_text(edited + "\n// owner note\n", encoding="utf-8")
@@ -364,8 +364,8 @@ def test_a_reclassified_tool_updates_its_entry_and_shows_its_rule_without_writin
     _run(root, _tools())
     rules = root.path / "tools.cedar"
     edited = _read(root, "tools.cedar").replace(
-        'resource == Agentgovern::DeclaredTool::"lookup_order");',
-        'resource == Agentgovern::DeclaredTool::"lookup_order")\nwhen { context.environment != "prod" };',
+        'resource in Agentgovern::DeclaredTool::"lookup_order");',
+        'resource in Agentgovern::DeclaredTool::"lookup_order")\nwhen { context.environment != "prod" };',
     )
     rules.write_text(edited, encoding="utf-8")
     plan = _run(root, _tools("RAISED"))
@@ -464,66 +464,54 @@ def _owner_rule(root: PolicyRoot, rule: str) -> None:
 
 
 @pytest.mark.parametrize("form", sorted(_TOOL_RULES))
-def test_a_new_tool_an_owner_rule_names_as_tool_is_held(shop: Path, tmp_path: Path, form: str) -> None:
-    """M3-CR-T49-1: once declared, a call is DeclaredTool, so a rule naming its Tool would stop matching."""
+def test_an_owner_forbid_on_a_tool_still_denies_once_policy_init_declares_it(
+    shop: Path, tmp_path: Path, form: str
+) -> None:
+    """M3-CR-T49-1: a declared tool's call is still its ``Tool``, in its ``DeclaredTool``, so the owner's
+    forbid keeps matching it next to the permit ``policy init`` writes; nothing is held."""
     root = _root(tmp_path)
     _owner_rule(root, _TOOL_RULES[form])
     entries = _tools()
     assert _decide(root, tmp_path, "lookup_order").outcome is Outcome.DENY
     plan = _run(root, entries)
-    assert _kinds(plan)["lookup_order"] == "held"
-    (line,) = [x for x in plan.lines if x.tool == "lookup_order"]
-    assert line.pending
-    assert line.exit is ExitCode.LINT_FINDINGS
-    assert plan.exit_code is ExitCode.LINT_FINDINGS
-    assert "rule deny.lookup_order (owner.cedar:2:1)" in line.message
-    assert 'Agentgovern::DeclaredTool::"lookup_order"' in line.message
-    assert "lookup_order" not in parse_toml(_read(root, "tools.toml"))["tools"]  # not declared
-    assert rule_text("lookup_order") not in _read(root, "tools.cedar")
-    assert rule_text("refund") in _read(root, "tools.cedar")  # the other tools still go in
-    d = _decide(root, tmp_path, "lookup_order")
-    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "deny.lookup_order")  # the owner's deny holds
-    again = generate.plan(root, _tools(), settings=SETTINGS, posture="balanced", source=f"{SHOP}:TOOLS")
-    assert again.writes == ()
-    assert again.pending  # --check keeps exiting 14 until the owner changes the rule
-
-
-def test_a_rule_naming_another_spelling_of_the_tool_holds_it_too(shop: Path, tmp_path: Path) -> None:
-    """A call's tool name is compared in normalized form (IN-2), so any spelling of it is the tool."""
-    root = _root(tmp_path)
-    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"LOOKUP_ORDER");')
-    plan = _run(root, _tools())
-    assert _kinds(plan)["lookup_order"] == "held"
-    assert 'names Agentgovern::Tool::"LOOKUP_ORDER"' in next(
-        x.message for x in plan.lines if x.kind == "held"
-    )
-
-
-def test_a_tool_an_owner_rule_names_as_tool_is_not_declared_on_a_rerun(shop: Path, tmp_path: Path) -> None:
-    root = _root(tmp_path)
-    _run(root, _tools())  # summarize is listed as unknown
-    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"summarize");')
-    before = {p.name: p.read_bytes() for p in root.path.iterdir()}
-    plan = _run(root, _tools("DECLARED"))
-    assert _kinds(plan) == {"summarize": "held"}
-    assert plan.exit_code is ExitCode.LINT_FINDINGS
-    assert {p.name: p.read_bytes() for p in root.path.iterdir()} == before
-    snap = load(root, SETTINGS)
-    assert isinstance(snap, Snapshot)
-    assert "summarize" not in snap.declared
-
-
-def test_a_rule_that_names_another_tool_holds_nothing(shop: Path, tmp_path: Path) -> None:
-    root = _root(tmp_path)
-    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_orders");')
-    (root.path / "tagged.cedar").write_text(
-        '@id("allow.tagged") @reason_code("policy_match") @type("Agentgovern::Tool") @id2("lookup_order")\n'
-        "permit (principal, action, resource);\n",
-        encoding="utf-8",
-    )
-    plan = _run(root, _tools())
     assert _kinds(plan)["lookup_order"] == "added"
     assert not any(line.pending for line in plan.lines)
+    assert plan.exit_code is ExitCode.OK
+    assert "lookup_order" in declared_tools((root.path / "tools.toml").read_bytes())
+    assert rule_text("lookup_order") in _read(root, "tools.cedar")
+    d = _decide(root, tmp_path, "lookup_order")
+    assert (d.outcome, d.reason_code, d.matched_rule) == (Outcome.DENY, "policy_match", "deny.lookup_order")
+    report = run_check(root, SETTINGS, cwd=tmp_path)
+    assert report.exit_code is ExitCode.OK, report.items
+
+
+def test_an_owner_forbid_on_a_tool_still_denies_once_a_rerun_declares_it(shop: Path, tmp_path: Path) -> None:
+    """The tool was ``unknown``, then gets its first declaration: its call is in its DeclaredTool now, and
+    the owner's forbid on its Tool still applies."""
+    root = _root(tmp_path)
+    _run(root, _tools())  # summarize is listed as unknown
+    (root.path / "owner.cedar").write_text(
+        '@id("deny.summarize") @reason_code("policy_match")\n'
+        'forbid (principal, action, resource == Agentgovern::Tool::"summarize");\n',
+        encoding="utf-8",
+    )
+    plan = _run(root, _tools("DECLARED"))
+    assert _kinds(plan) == {"summarize": "declared"}
+    assert not any(line.pending for line in plan.lines)
+    snap = load(root, SETTINGS)
+    assert isinstance(snap, Snapshot)
+    assert "summarize" in snap.declared
+    assert rule_text("summarize") in _read(root, "tools.cedar")
+    d = _decide(root, tmp_path, "summarize", tools="DECLARED")
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "deny.summarize")
+
+
+def test_the_generated_permit_allows_a_declared_tool_no_owner_rule_names(shop: Path, tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    _owner_rule(root, 'forbid (principal, action, resource == Agentgovern::Tool::"lookup_orders");')
+    _run(root, _tools())
+    d = _decide(root, tmp_path, "lookup_order")
+    assert (d.outcome, d.matched_rule) == (Outcome.ALLOW, "tools.lookup_order")
 
 
 def test_a_tool_gone_from_the_list_is_named_and_kept(shop: Path, tmp_path: Path) -> None:
@@ -710,7 +698,7 @@ def test_an_owed_rule_the_owner_wrote_meanwhile_is_not_written_twice(
     root = _root(tmp_path)
     _interrupted(root, _tools(), monkeypatch)
     (root.path / "mine.cedar").write_text(
-        '@id("tools.refund") @reason_code("policy_match")\nforbid (principal, action, resource == '
+        '@id("tools.refund") @reason_code("policy_match")\nforbid (principal, action, resource in '
         'Agentgovern::DeclaredTool::"refund");\n',
         encoding="utf-8",
     )
@@ -1047,9 +1035,12 @@ def test_the_policy_root_is_created_only_inside_an_existing_directory(shop: Path
 # ---- acceptance through the real engine (WBS 3.22) -----------------------------------------------
 
 
-def _decide(root: PolicyRoot, tmp_path: Path, name: str, *, settings: Settings = SETTINGS) -> Decision:
-    """The engine's decision for one call of the fixture tool ``name``, as a builder makes the Action."""
-    tool_obj = next(t for t in sys.modules[SHOP].TOOLS if generate.tool_name(t) == name)
+def _decide(
+    root: PolicyRoot, tmp_path: Path, name: str, *, settings: Settings = SETTINGS, tools: str = "TOOLS"
+) -> Decision:
+    """The engine's decision for one call of the fixture tool ``name`` from the fixture's list ``tools``,
+    as a builder makes the Action."""
+    tool_obj = next(t for t in getattr(sys.modules[SHOP], tools) if generate.tool_name(t) == name)
     engine = Engine(tmp_path / "store", settings=settings, env={POLICY_PATH_ENV: str(root.path)})
     ctx = builders.context(agent="shop", session_id="s-1")
     action = builders.action_from_tool_call(
@@ -1182,21 +1173,29 @@ def test_a_held_change_is_pending_and_a_lowering_fails_closed(
     assert "held drop_customer_table: has no declaration now" in capsys.readouterr().out
 
 
-def test_a_tool_an_owner_rule_names_as_tool_is_held_by_the_command_and_found_by_check(
+def test_an_owner_rule_on_a_tool_holds_nothing_and_check_stays_clean(
     cli: PolicyRoot, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """M3-CR-T49-1: the owner's rule on ``Tool::"lookup_order"`` keeps matching once it is declared, so the
+    command declares it, ``--check`` has nothing pending and ``check`` has nothing to report."""
     _owner_rule(cli, _TOOL_RULES["scope =="])
-    assert _main(cli) == ExitCode.LINT_FINDINGS
+    assert _main(cli) == 0
     out = capsys.readouterr().out
-    assert "held lookup_order: is not declared in tools.toml: rule deny.lookup_order (owner.cedar:2:1)" in out
-    assert out.rstrip().endswith("wrote 2 files; 1 held (see above)")
-    assert _main(cli, "--check") == ExitCode.LINT_FINDINGS
-    assert main(["check", "--policy", str(cli.path)]) == 0  # lookup_order is not declared, so it is clean
-    with (cli.path / "tools.toml").open("a", encoding="utf-8") as f:  # declared by hand
-        f.write('\n[tools.lookup_order]\naction_class = "read"\n')
-    capsys.readouterr()
-    assert main(["check", "--policy", str(cli.path)]) == ExitCode.LINT_FINDINGS
-    assert "owner.cedar:2:1: finding policy_findings: rule deny.lookup_order names" in capsys.readouterr().out
+    assert "held" not in out
+    assert "lookup_order" in declared_tools((cli.path / "tools.toml").read_bytes())
+    assert _main(cli, "--check") == 0
+    assert main(["check", "--policy", str(cli.path)]) == 0
+
+
+def test_a_rule_equal_to_a_declared_tool_refuses_the_command_with_the_rule_to_write(
+    cli: PolicyRoot, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _owner_rule(cli, 'forbid (principal, action, resource == Agentgovern::DeclaredTool::"refund");')
+    assert _main(cli) == ExitCode.USAGE
+    err = capsys.readouterr().err
+    assert "owner.cedar:3:" in err
+    assert 'Write resource in Agentgovern::DeclaredTool::"refund" instead.' in err
+    assert sorted(p.name for p in cli.path.iterdir()) == ["owner.cedar", "policy.toml"]
 
 
 @pytest.mark.parametrize(

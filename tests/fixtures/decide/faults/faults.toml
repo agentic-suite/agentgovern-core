@@ -367,7 +367,7 @@ action_class = "money"
 '''
 "rules.cedar" = '''
 @id("allow.files") @reason_code("policy_match")
-permit (principal, action, resource == Agentgovern::DeclaredTool::"refnud");
+permit (principal, action, resource in Agentgovern::DeclaredTool::"refnud");
 '''
 
 [[fault]]

@@ -2,7 +2,7 @@
 // Generated from data/vocabulary.toml by `make generate`. Do not edit by hand.
 namespace Agentgovern {
   entity Agent;  // id = agent_id
-  entity Tool;  // id = resource.tool (harness, MCP or undeclared tool)
+  entity Tool;  // id = resource.tool, for every call (harness, MCP or declared tool)
   type Session = {
     is_subagent: Bool,
     agent_status: String,  // probation | classified | retired | unknown

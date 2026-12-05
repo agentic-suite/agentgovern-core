@@ -18,6 +18,12 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   denies every call ``policy_unavailable`` (``engine_unavailable`` when the fault is ours: the binding,
   the schema or a shipped file). A later good load replaces it. Every error carries file, line and
   column when something names a place (§9.4), and its message passes the redactor.
+* **A rule that would never match a declared tool (§6.3).** No request's resource is a
+  ``DeclaredTool``: a declared tool's call is its ``Tool``, a member of its ``DeclaredTool``. Cedar
+  refuses ``resource == DeclaredTool::"x"`` in the scope with an error that does not say why, and
+  accepts it in a condition, where it never matches. The loader refuses both, and ``!=`` and
+  ``is DeclaredTool`` too, as ``policy_invalid``, naming the rule to write instead
+  (``resource in DeclaredTool::"x"``).
 * **No policy written (Q3).** A store root that does not exist, or holds no ``policy.toml``, no
   ``.cedar`` and no ``tools.toml``, applies the ``[policy] posture`` preset, labelled ``source: preset``.
   An explicit root (``AGENTGOVERN_POLICY_PATH``) never falls back: missing means denied. A root that
@@ -151,7 +157,7 @@ class Snapshot:
     pins: Pins
     #: Root entries that are not policy files (``check`` findings); directories end in ``/``.
     extras: tuple[str, ...] = ()
-    #: Each declared tool's declaration source in ``tools.toml``; the request builder names a call the
+    #: Each declared tool's declaration source in ``tools.toml``; the request builder puts a call in its
     #: ``DeclaredTool`` only when its declaration has that source (M3-CR-CTX-2).
     declared_sources: Mapping[str, str] = field(default_factory=dict)
 
@@ -221,6 +227,63 @@ def _reparse(text: str) -> str | None:
 def _clean(message: str) -> str:
     """A validation message once: without the per-action clause Cedar repeats it with."""
     return _FOR_POLICY.sub("", _FOR_ACTION.sub("", message))
+
+
+def _declared_tool_id(node: object) -> str | None:
+    """The id when ``node`` is a ``DeclaredTool`` in Cedar's JSON form of a rule: a scope's entity
+    (``{"type": ..., "id": ...}``) or a literal (``{"Value": {"__entity": {...}}}``)."""
+    if isinstance(node, Mapping) and isinstance(node.get("Value"), Mapping):
+        node = node["Value"].get("__entity")
+    if isinstance(node, Mapping) and node.get("type") == base_schema.DECLARED_TOOL:
+        found = node.get("id")
+        return found if isinstance(found, str) else None
+    return None
+
+
+def _never_a_resource(policy: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """The first place a rule compares with a ``DeclaredTool`` (``==``, ``!=``) or tests for its type
+    (``is``), as ``(operator, id)``; read from Cedar's JSON form, scope then conditions (§6.3).
+
+    Nothing in a request is a ``DeclaredTool``, so such a test is false (``!=`` true) for every call.
+    """
+    stack: list[object] = [policy[key] for key in reversed(list(policy)) if key != "annotations"]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(reversed(node))
+            continue
+        if not isinstance(node, Mapping):
+            continue
+        if node.get("op") == "==" and (named := _declared_tool_id(node.get("entity"))) is not None:
+            return "==", named  # the scope
+        if node.get("op") == "is" and node.get("entity_type") == base_schema.DECLARED_TOOL:
+            return "is", None  # the scope
+        for op in ("==", "!="):
+            sides = node.get(op)
+            if isinstance(sides, Mapping):
+                for side in (sides.get("left"), sides.get("right")):
+                    if (named := _declared_tool_id(side)) is not None:
+                        return op, named
+        test = node.get("is")
+        if isinstance(test, Mapping) and test.get("entity_type") == base_schema.DECLARED_TOOL:
+            return "is", None
+        stack.extend(node[key] for key in reversed(list(node)))
+    return None
+
+
+def _never_a_resource_message(rule: str, op: str, named: str | None) -> tuple[str, str]:
+    """The X-9 error for :func:`_never_a_resource`, and the text to point at."""
+    kind = base_schema.DECLARED_TOOL
+    why = (
+        f"which no request's resource is: a call to a declared tool is its {base_schema.TOOL}, a member "
+        f"of its {kind}. The rule would never match, so the policy does not load."
+    )
+    if named is None:
+        fix = f'resource in {kind}::"<name>" for each declared tool it means'
+        return f"{rule} tests for {kind}, {why} Write {fix} instead.", kind
+    entity = f"{kind}::{base_schema.quote(named)}"
+    fix = f"resource in {entity}" if op == "==" else f"!(resource in {entity})"
+    return f"{rule} compares with {entity}, {why} Write {fix} instead.", entity
 
 
 class _Load:
@@ -481,6 +544,12 @@ class _Load:
                 for p in exc.problems:
                     offset = find(stmt.text, p.annotation) if p.annotation else 0
                     self.at(unit, stmt, offset, p.message)
+            never = _never_a_resource(policy)
+            if never is not None:
+                rule = "the rule" if meta is None else f"rule {meta.id}"
+                message, token = _never_a_resource_message(rule, *never)
+                at = find(stmt.text, token) or find(stmt.text, base_schema.DECLARED_TOOL)
+                self.at(unit, stmt, at, message)
             out.append(_Parsed(unit, stmt, policy, meta))
         return out
 

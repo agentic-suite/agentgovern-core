@@ -295,7 +295,7 @@ def test_a_payload_in_the_target_does_not_change_the_decision(handles: cedar.Han
 def test_no_request_field_can_hold_a_prompt() -> None:
     """The request is principal, pair, resource and the §6.2 context; none of them is free text from
     the model except the short target intake already computes (action.py ``_target``)."""
-    assert set(Request.__dataclass_fields__) == {"principal", "pair", "resource", "resource_type", "context"}
+    assert set(Request.__dataclass_fields__) == {"principal", "pair", "resource", "declared_tool", "context"}
     assert "prompt" not in context.CONTEXT_ATTRIBUTES
     assert "arguments" not in context.CONTEXT_ATTRIBUTES
 
