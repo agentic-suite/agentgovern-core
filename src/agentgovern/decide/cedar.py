@@ -320,6 +320,10 @@ def _map(  # noqa: PLR0913 - one result and everything needed to read it
         info = handle.rules.get(rule_id)
         if info is None:  # Cedar named a policy the handle does not know: fail closed
             return [failure.candidate("engine_unavailable", on_error=on_error, request=request)]
+        if (info.effect == "forbid") != (decision == "Deny"):
+            # Allow comes from permits and Deny from forbids. A reason that contradicts the answer
+            # means the binding is broken; a Deny must never become an allow (§5.4): fail closed.
+            return [failure.candidate("engine_unavailable", on_error=on_error, request=request)]
         if info.effect == "forbid":
             outcome = Outcome.DENY
         elif phase == "gate" or info.human_gate:

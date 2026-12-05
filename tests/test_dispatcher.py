@@ -187,6 +187,63 @@ def test_redirect_cannot_hide_a_flag() -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "echo hi >; rm -rf build",
+        "echo hi > ; rm -rf build",
+        "echo hi >>; rm -rf build",
+        "echo hi >|; rm -rf build",
+        "echo hi >&; rm -rf build",
+        "cat <; rm -rf build",
+        "echo hi >&& rm -rf build",
+    ],
+)
+def test_a_redirect_with_no_word_after_it_is_refused(command: str) -> None:
+    """A shell splits ``>;`` into ``>`` and ``;``; a redirect needs a word, so the line is a syntax error.
+    The next segment is never taken as the redirect's file name (that would lose ``rm -rf build``)."""
+    p = parse(command)
+    assert p.pair == ("unknown", "unknown"), command
+    assert p.refused == "redirect to an operator"
+
+
+@pytest.mark.parametrize(
+    ("command", "segments"),
+    [
+        ("echo hi;>x rm -rf /", (("shell", "exec_readonly"), ("shell", "exec_destructive"))),
+        ("echo hi&&>x rm -rf /", (("shell", "exec_readonly"), ("shell", "exec_destructive"))),
+        ("echo hi||>x rm -rf /", (("shell", "exec_readonly"), ("shell", "exec_destructive"))),
+        ("echo hi|>x rm -rf /", (("shell", "exec_readonly"), ("shell", "exec_destructive"))),
+        ("ls;>>log git push -f", (("fs", "list"), ("git", "force_push"))),
+        ("(ls)>x;rm -rf /", (("fs", "list"), ("fs", "write"), ("shell", "exec_destructive"))),
+    ],
+)
+def test_a_separator_joined_to_a_redirect_still_separates(
+    command: str, segments: tuple[tuple[str, str], ...]
+) -> None:
+    """``;>`` is ``;`` then ``>``: the command after the redirect runs, so it is read and decided."""
+    p = parse(command)
+    assert p.segments == segments, command
+    assert p.pair == segments[-1]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("echo hi 2>&1;rm -rf b", "shell.exec_destructive"),
+        ("echo hi >|out", "fs.write"),
+        ("echo hi >>out", "fs.append"),
+        ("echo hi &>>out", "fs.write"),
+        ("cat <<<hi", "fs.read"),
+        ("cat <>f", "fs.write"),
+        ("echo <(ls)", "shell.exec_readonly"),
+        ("a=1 ;; echo hi", "shell.exec_readonly"),
+    ],
+)
+def test_a_run_of_operator_characters_that_is_one_operator_stays_one(command: str, expected: str) -> None:
+    assert pair(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "$x push -f",
         "${CMD} push -f",
         "$(echo git) push -f",

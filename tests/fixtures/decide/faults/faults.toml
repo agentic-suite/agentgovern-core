@@ -1,0 +1,778 @@
+# The fault matrix, gate G2 (design/decide.md §8.4, §25 "3.5"; DE-7, R-1; WBS 3.5, #259).
+#
+# Every row is one fault and the reason code it must deny with. tests/decide/test_fault_matrix.py
+# decides the probe action through the engine with the fault in place, once with [policy] on_error =
+# "deny" (expect deny) and once with on_error = "ask" (expect ask with the same code, Q18). No row may
+# end in allow. Without a fault the probe is allowed by the base policy below, so every row turns an
+# allow into a refusal.
+#
+# Keys of a row:
+#   name      what goes wrong
+#   class     engine | policy | evaluation | action | session | timeout; each class has one code
+#   code      the reason code the decision must carry
+#   inject    how the test puts the fault in place (see INJECT in the test)
+#   rule      the matched_rule when it is not engine.<code> (a rule that failed to evaluate)
+#   on_error  false when [policy] on_error cannot apply: the config itself could not be read, or the
+#             failure path itself failed (the last-resort deny)
+#   [fault.files]   policy files written over the base root ("" removes the file)
+#   [fault.latin1]  policy files written as Latin-1 bytes, so a non-ASCII character is not UTF-8
+#   [fault.then]    files written over the root after a first good decision (a reload)
+#   pair, segments, disabled, tool, command   the action of an `action` row
+
+[base]
+# The policy every row starts from, read from AGENTGOVERN_POLICY_PATH by the real loader.
+"policy.toml" = '''
+version = "faults-1"
+posture = "balanced"
+default = "deny"
+'''
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match") @criticality("low")
+permit (principal, action in [Agentgovern::Action::"fs", Agentgovern::Action::"git"], resource);
+
+@id("deny.drop") @reason_code("irreversible_action") @criticality("critical")
+forbid (principal, action == Agentgovern::Action::"db.drop", resource);
+'''
+
+# ---- engine error: engine_unavailable --------------------------------------------------------------
+
+[[fault]]
+name = "the request builder raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "builder_raises"
+
+[[fault]]
+name = "the request builder answers another pair"
+class = "engine"
+code = "engine_unavailable"
+inject = "builder_wrong_pair"
+
+[[fault]]
+name = "a request that does not fit the schema (Cedar cannot build it)"
+class = "engine"
+code = "engine_unavailable"
+inject = "builder_bad_context"
+
+[[fault]]
+name = "the policy source raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "source_raises"
+
+[[fault]]
+name = "the policy loader raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "loader_raises"
+
+[[fault]]
+name = "the vocabulary cannot be read"
+class = "engine"
+code = "engine_unavailable"
+inject = "vocabulary_raises"
+
+[[fault]]
+name = "the Cedar call raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_call_raises"
+
+[[fault]]
+name = "Cedar names a rule the snapshot does not have"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_unknown_reason"
+
+[[fault]]
+name = "Cedar answers Deny and names a permit as its reason"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_deny_with_permit"
+
+[[fault]]
+name = "cedarpy is not importable when the policy loads"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_missing_at_load"
+
+[[fault]]
+name = "cedarpy is not importable when the engine decides"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_missing_at_decide"
+
+[[fault]]
+name = "importing cedarpy raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "binding_import_raises"
+
+[[fault]]
+name = "the composed schema does not compile"
+class = "engine"
+code = "engine_unavailable"
+inject = "schema_broken"
+
+[[fault]]
+name = "the shipped gate set is refused"
+class = "engine"
+code = "engine_unavailable"
+inject = "gate_broken"
+
+[[fault]]
+name = "a snapshot whose default is neither deny nor ask"
+class = "engine"
+code = "engine_unavailable"
+inject = "snapshot_default_allow"
+
+[[fault]]
+name = "a contributor raises"
+class = "engine"
+code = "engine_unavailable"
+inject = "contributor_raises"
+
+[[fault]]
+name = "a contributor answer that cannot be shaped (rate_limit with no retry_after)"
+class = "engine"
+code = "engine_unavailable"
+inject = "contributor_unshapeable"
+
+[[fault]]
+name = "the store config cannot be read"
+class = "engine"
+code = "engine_unavailable"
+inject = "config_invalid"
+on_error = false
+
+[[fault]]
+name = "the failure path itself fails"
+class = "engine"
+code = "engine_unavailable"
+inject = "failure_path_raises"
+on_error = false
+
+# ---- malformed or missing policy: policy_unavailable -----------------------------------------------
+
+[[fault]]
+name = "a rule file that is not UTF-8"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.latin1]
+"rules.cedar" = '''
+// café
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a rule file cut off in the middle of a rule"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match") @criticality("low")
+permit (principal, action in [Agentgovern::Action::"fs", Agentgo'''
+
+[[fault]]
+name = "bad Cedar syntax"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource resource);
+'''
+
+[[fault]]
+name = "a parse error that names a lone dot"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+gate.@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a context attribute the schema does not have"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource) when { context.enviroment == "dev" };
+'''
+
+[[fault]]
+name = "an action the schema does not have"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"fs.reed", resource);
+'''
+
+[[fault]]
+name = "a @criticality that is not a level"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match") @criticality("severe")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a @human_gate other than required"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match") @human_gate("maybe")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a @human_gate on a forbid"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+
+@id("deny.drop") @reason_code("policy_match") @human_gate("required")
+forbid (principal, action == Agentgovern::Action::"db.drop", resource);
+'''
+
+[[fault]]
+name = "a rule with no @reason_code"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "an unregistered @reason_code"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("looks_fine")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a registered code a rule may not carry"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("default_deny")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a rule with no @id"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "an @id outside the id grammar"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("Allow Files") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "the same @id in two files"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"more.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a reserved engine. id"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("engine.default_deny") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a reserved gate. id"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("gate.money") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "a Cedar template"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (?principal, action, resource);
+'''
+
+[[fault]]
+name = "a rule naming a tool that is not declared"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"tools.toml" = '''
+[tools.refund]
+action_class = "money"
+'''
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource == Agentgovern::DeclaredTool::"refnud");
+'''
+
+[[fault]]
+name = "tools.toml that is not TOML"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"tools.toml" = '''
+[tools.refund
+action_class = "money"
+'''
+
+[[fault]]
+name = "policy.toml missing"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = ""
+
+[[fault]]
+name = "policy.toml that is not TOML"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = "faults-1
+default = "deny"
+'''
+
+[[fault]]
+name = "policy.toml that is not UTF-8"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.latin1]
+"policy.toml" = '''
+version = "café"
+'''
+
+[[fault]]
+name = "policy.toml with no version"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+posture = "balanced"
+default = "deny"
+'''
+
+[[fault]]
+name = "policy.toml with an empty version"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = ""
+'''
+
+[[fault]]
+name = "policy.toml with an unknown key"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = "faults-1"
+defualt = "deny"
+'''
+
+[[fault]]
+name = "policy.toml asks for default allow"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = "faults-1"
+default = "allow"
+'''
+
+[[fault]]
+name = "policy.toml waives a gate rule"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = "faults-1"
+
+[gate]
+waive = ["gate.money"]
+'''
+
+[[fault]]
+name = "policy.toml names a schema this engine does not support"
+class = "policy"
+code = "policy_unavailable"
+inject = "files"
+[fault.files]
+"policy.toml" = '''
+version = "faults-1"
+schema = "agentgovern.cedar-schema.v9"
+'''
+
+[[fault]]
+name = "the policy directory cannot be listed"
+class = "policy"
+code = "policy_unavailable"
+inject = "root_unreadable"
+
+[[fault]]
+name = "a rule file that cannot be read"
+class = "policy"
+code = "policy_unavailable"
+inject = "file_unreadable"
+
+[[fault]]
+name = "a rule file removed between list and read"
+class = "policy"
+code = "policy_unavailable"
+inject = "file_vanishes"
+
+[[fault]]
+name = "AGENTGOVERN_POLICY_PATH set to a path that does not exist"
+class = "policy"
+code = "policy_unavailable"
+inject = "env_missing"
+
+[[fault]]
+name = "AGENTGOVERN_POLICY_PATH set to a file"
+class = "policy"
+code = "policy_unavailable"
+inject = "env_file"
+
+[[fault]]
+name = "AGENTGOVERN_POLICY_PATH set to an empty directory"
+class = "policy"
+code = "policy_unavailable"
+inject = "env_empty"
+
+[[fault]]
+name = "rule files in the store root without policy.toml (no preset fallback)"
+class = "policy"
+code = "policy_unavailable"
+inject = "store_without_manifest"
+
+[[fault]]
+name = "a rule file replaced by a malformed one between decisions"
+class = "policy"
+code = "policy_unavailable"
+inject = "reload"
+[fault.then]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource resource);
+'''
+
+[[fault]]
+name = "a rule file replaced by a malformed one of the same size between decisions"
+class = "policy"
+code = "policy_unavailable"
+inject = "reload_same_size"
+
+[[fault]]
+name = "a rule file added between decisions that reuses an @id"
+class = "policy"
+code = "policy_unavailable"
+inject = "reload"
+[fault.then]
+"zz.cedar" = '''
+@id("deny.drop") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[[fault]]
+name = "policy.toml removed between decisions"
+class = "policy"
+code = "policy_unavailable"
+inject = "reload"
+[fault.then]
+"policy.toml" = ""
+
+[[fault]]
+name = "the policy root removed between decisions"
+class = "policy"
+code = "policy_unavailable"
+inject = "reload_root_removed"
+
+# ---- a rule fails at evaluation: policy_evaluation_error (Q16) -------------------------------------
+
+[[fault]]
+name = "an owner forbid overflows next to a permit that matches"
+class = "evaluation"
+code = "policy_evaluation_error"
+rule = "deny.overflow"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+
+@id("deny.overflow") @reason_code("policy_match")
+forbid (principal, action, resource) when { context.risk + 9223372036854775807 > 0 };
+'''
+
+[[fault]]
+name = "an owner permit overflows"
+class = "evaluation"
+code = "policy_evaluation_error"
+rule = "allow.overflow"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.overflow") @reason_code("policy_match")
+permit (principal, action, resource) when { -9223372036854775807 - context.risk - 2 < 0 };
+'''
+
+[[fault]]
+name = "a bad extension call (a datetime offset past the range)"
+class = "evaluation"
+code = "policy_evaluation_error"
+rule = "deny.datetime"
+inject = "files"
+[fault.files]
+"rules.cedar" = '''
+@id("allow.files") @reason_code("policy_match")
+permit (principal, action, resource);
+
+@id("deny.datetime") @reason_code("policy_match")
+forbid (principal, action, resource)
+when { datetime("2026-01-01").offset(duration("106751991167d")) > datetime("2026-01-01") };
+'''
+
+[[fault]]
+name = "a gate rule overflows"
+class = "evaluation"
+code = "policy_evaluation_error"
+rule = "gate.overflow"
+inject = "gate_overflow"
+
+[[fault]]
+name = "Cedar answers NoDecision with no error named"
+class = "evaluation"
+code = "policy_evaluation_error"
+inject = "binding_no_decision"
+
+# ---- unknown action: unknown_action ----------------------------------------------------------------
+
+[[fault]]
+name = "the pair unknown.unknown"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "unknown.unknown"
+
+[[fault]]
+name = "a pair that is not in the vocabulary"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "zz.top"
+
+[[fault]]
+name = "a pair in a disabled domain"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+disabled = ["fs"]
+
+[[fault]]
+name = "segments that are not a list"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+segments = "fs.read"
+
+[[fault]]
+name = "a segment that is not a string"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+segments = ["fs.read", 7]
+
+[[fault]]
+name = "a segment that is not a pair"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+segments = ["fs.read", "nodot"]
+
+[[fault]]
+name = "an unknown segment next to permitted ones"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+segments = ["fs.read", "unknown.unknown", "fs.list"]
+
+[[fault]]
+name = "a segment in a disabled domain"
+class = "action"
+code = "unknown_action"
+inject = "action"
+pair = "fs.read"
+segments = ["fs.read", "git.read"]
+disabled = ["git"]
+
+[[fault]]
+name = "an undeclared tool, through the normalizer"
+class = "action"
+code = "unknown_action"
+inject = "normalized"
+tool = "frobnicate"
+
+[[fault]]
+name = "a shell line the dispatcher refuses, through the normalizer"
+class = "action"
+code = "unknown_action"
+inject = "normalized"
+tool = "Bash"
+command = "cat README.md; eval \"$NEXT\""
+
+[[fault]]
+name = "a redirect directly before a separator, through the normalizer"
+class = "action"
+code = "unknown_action"
+inject = "normalized"
+tool = "Bash"
+command = "cat README.md >; rm -rf build"
+
+# ---- session store: session_store_unavailable ------------------------------------------------------
+
+[[fault]]
+name = "the registry is locked"
+class = "session"
+code = "session_store_unavailable"
+inject = "registry_locked"
+
+[[fault]]
+name = "the registry is corrupt"
+class = "session"
+code = "session_store_unavailable"
+inject = "registry_corrupt"
+
+[[fault]]
+name = "the registry was removed after the first read"
+class = "session"
+code = "session_store_unavailable"
+inject = "registry_removed"
+
+[[fault]]
+name = "the registry has the wrong schema"
+class = "session"
+code = "session_store_unavailable"
+inject = "registry_wrong_schema"
+
+[[fault]]
+name = "the registry file mode is loosened"
+class = "session"
+code = "session_store_unavailable"
+inject = "registry_loose_mode"
+
+[[fault]]
+name = "the store path is a file"
+class = "session"
+code = "session_store_unavailable"
+inject = "store_is_a_file"
+
+[[fault]]
+name = "the session reader raises"
+class = "session"
+code = "session_store_unavailable"
+inject = "reader_raises"
+
+# ---- past the budget: evaluation_timeout (Q17) -----------------------------------------------------
+
+[[fault]]
+name = "the fake clock jumps past the budget during the policy load"
+class = "timeout"
+code = "evaluation_timeout"
+inject = "slow_source"
+
+[[fault]]
+name = "the fake clock jumps past the budget during the session read"
+class = "timeout"
+code = "evaluation_timeout"
+inject = "slow_session"
+
+[[fault]]
+name = "the fake clock jumps past the budget while the request is built"
+class = "timeout"
+code = "evaluation_timeout"
+inject = "slow_builder"
+
+[[fault]]
+name = "the fake clock jumps past the budget inside the Cedar call"
+class = "timeout"
+code = "evaluation_timeout"
+inject = "slow_binding"

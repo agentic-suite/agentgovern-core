@@ -189,6 +189,13 @@ def test_every_segment_is_listed_and_the_riskiest_wins() -> None:
 
 
 @pytest.mark.req("IN-3")
+def test_a_command_after_a_joined_separator_and_redirect_is_a_segment() -> None:
+    a = normalize(raw("Bash", {"command": "echo hi;>out rm -rf build"}))
+    assert pair(a) == "shell.exec_destructive"
+    assert a.resource.attributes["segments"] == ["shell.exec_readonly", "shell.exec_destructive"]
+
+
+@pytest.mark.req("IN-3")
 @pytest.mark.parametrize(
     "command",
     [
@@ -197,6 +204,7 @@ def test_every_segment_is_listed_and_the_riskiest_wins() -> None:
         "sh -c 'sh -c x'",
         "echo 'oops",
         "",
+        "echo hi >; rm -rf build",
     ],
 )
 def test_dispatcher_refusal_is_unknown(command: str) -> None:
