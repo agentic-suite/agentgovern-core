@@ -15,6 +15,14 @@ Where the frame goes (Q14):
 The worker is a plain daemon thread, not a ``ThreadPoolExecutor``: the executor refuses new work once
 the interpreter starts shutting down, and the SDK must still be able to write at exit.
 
+**Policy events (design/decide.md §20).** When this process holds the writer, its pipeline writes the
+events of the store's policy loader (the loader of ``default_decider(store)``, which the SDK and the
+LangGraph guard share), seeds it from the ledger when it opens, and writes what is still queued at
+close. With an injected decider there is no policy loader and no policy event. When the daemon holds
+the writer, the daemon writes the events of its own loader, which reads the files before it records a
+decision this process sent. There is no forced reload here: a library process reads a changed policy
+at its next decision (Q13); ``agentgovern reload`` reaches the daemon.
+
 Importing this module loads no ledger, pipeline or service code. They load on the first call.
 """
 
@@ -35,7 +43,7 @@ from agentgovern.errors import AgentgovernError
 if TYPE_CHECKING:
     from agentgovern.action import Action
     from agentgovern.context import RunContext
-    from agentgovern.decide.engine import Decider
+    from agentgovern.decide.engine import Decider, PolicySource
     from agentgovern.decision import Decision
     from agentgovern.intake.pipeline import Pipeline
     from agentgovern.record.ledger.dedup import Intake
@@ -111,6 +119,16 @@ class _Current:
         chosen = self._engine.decider
         decider = chosen if chosen is not None else default_decider(self._engine.store_path)
         return decider.decide(action, ctx)
+
+    def policy(self) -> PolicySource | None:
+        """The policy source whose events the pipeline writes: the store engine's, unless a decider was
+        injected (it reads no policy files)."""
+        from agentgovern.decide.engine import default_decider  # noqa: PLC0415
+
+        store = self._engine.store_path
+        if self._engine.decider is not None or store is None:
+            return None
+        return default_decider(store).policy_source()
 
 
 class Library:
@@ -214,14 +232,16 @@ class Library:
         try:
             intake = open_intake(path, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
             try:
+                current = _Current(self)
                 pipeline = Pipeline(
                     ledger=ledger,
                     intake=intake,
                     adapters=AdapterRegistry({}),
-                    decider=_Current(self),
+                    decider=current,
                     tracker=SessionTracker(AgentRegistry(path, _CLOCK), _CLOCK),
                     capture=config.capture,
                     guard=guard,
+                    policy=current.policy,
                 )
             except BaseException:
                 intake.close()
@@ -245,6 +265,8 @@ class Library:
         """Release the ledger's writer lock and stop the worker. Safe to call twice."""
 
         def shut() -> None:
+            if self._pipeline is not None:
+                self._pipeline.flush_policy_events()  # what a load queued with no decision after it
             if self._intake is not None:
                 self._intake.close()
             if self._ledger is not None:

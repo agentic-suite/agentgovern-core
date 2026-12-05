@@ -86,7 +86,9 @@ def test_the_default_decider_of_an_empty_store_decides_with_the_posture_preset(t
     finally:
         rows = records(tmp_path / "store")
     assert_preset(decision)  # what it decides is the preset's (see tests/decide/preset_support.py)
-    assert len(rows) == 1  # one decision record
+    loaded, decided = rows  # the preset's load, then one decision record (design/decide.md §20)
+    assert (loaded["type"], loaded["payload"]["source"]) == ("agentgovern.policy-loaded.v1", "preset")
+    assert decided["payload"]["decision"]["policy"]["hash"] == loaded["payload"]["policy"]["hash"]
 
 
 def test_evaluate_uses_the_trace_context_over_the_action_context(store: Path) -> None:

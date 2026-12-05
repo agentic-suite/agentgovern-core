@@ -1,0 +1,665 @@
+"""Policy events reach the ledger and a forced reload reaches the engine (design/decide.md §9.5, §10.4, §20).
+
+The loader queues ``policy-loaded``, ``policy-load-failed`` and ``policy-changed``; the holder of the ledger
+writes them, oldest first, before the decision record that used the policy. Each path is tested through the
+pipeline the daemon runs, through the daemon's socket, and through library mode.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import agentgovern
+from agentgovern import sdk
+from agentgovern.action import Action
+from agentgovern.decide.engine import Engine, PolicySource, Settings, default_decider
+from agentgovern.decide.policy import load as load_mod
+from agentgovern.decide.policy.load import PolicyLoader
+from agentgovern.decision import Outcome
+from agentgovern.intake.langgraph.recorder import LedgerRecorder
+from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
+from agentgovern.intake.registry import AdapterRegistry
+from agentgovern.record.events.registry import default_registry
+from agentgovern.record.verify import verify_dir
+from tests.intake.hook_support import FixedDecider, Rig, no_policy, payload, rig, tool_raw
+from tests.test_sdk import make_action
+
+pytestmark = pytest.mark.req("DE-11", "DE-12", "IN-8")
+
+GOOD = Path(__file__).resolve().parents[1] / "fixtures" / "decide" / "policy" / "good"
+LOADED = "agentgovern.policy-loaded.v1"
+FAILED = "agentgovern.policy-load-failed.v1"
+CHANGED = "agentgovern.policy-changed.v1"
+POLICY_TYPES = (LOADED, FAILED, CHANGED)
+DECISION_TYPES = ("agentgovern.decision.evaluated.v1", "agentgovern.denied.v1")
+#: Flips the read rule from allow to deny; the same length, so an in-place edit keeps the file's size.
+ALLOW_READS = (b"permit (principal, action in", b"forbid (principal, action in")
+#: A parse error at rules.cedar:9.
+BREAK = (b"forbid (principal, action ==", b"forbid (principle, action ==")
+
+
+# ---- helpers ------------------------------------------------------------------------------------
+
+
+def policy_store(tmp_path: Path, name: str = "store") -> Path:
+    store = tmp_path / name
+    shutil.copytree(GOOD, store / "policy")
+    return store
+
+
+def edit(store: Path, change: tuple[bytes, bytes]) -> None:
+    """Change the rules and move the mtime on, as an editor does."""
+    path = store / "policy" / "rules.cedar"
+    data = path.read_bytes()
+    assert change[0] in data
+    path.write_bytes(data.replace(*change))
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+
+def edit_unseen(store: Path, change: tuple[bytes, bytes]) -> None:
+    """Change the rules in place keeping size, inode and mtime: the stat fingerprint does not move."""
+    path = store / "policy" / "rules.cedar"
+    before = path.stat()
+    data = path.read_bytes()
+    assert change[0] in data
+    assert len(change[0]) == len(change[1])
+    with path.open("r+b") as handle:
+        handle.write(data.replace(*change))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ino,
+    )
+
+
+def engine_for(store: Path) -> Engine:
+    """A fresh engine for ``store``: what a new process would open (no cached loader)."""
+    return Engine(store, settings=Settings(), env={})
+
+
+def sequence(records: list[dict[str, Any]]) -> list[str]:
+    """Policy events and decisions in ledger order, short names."""
+    out = []
+    for r in records:
+        t = r["type"]
+        if t in POLICY_TYPES:
+            out.append(t.removeprefix("agentgovern.").removesuffix(".v1"))
+        elif t in DECISION_TYPES:
+            out.append("decision:" + r["payload"]["decision"]["outcome"])
+    return out
+
+
+def policy_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in records if r["type"] in POLICY_TYPES]
+
+
+def decisions(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in records if r["type"] in DECISION_TYPES]
+
+
+def check_events(records: list[dict[str, Any]]) -> None:
+    """Every policy event validates against its schema and is a system event (``ctx`` null)."""
+    for r in policy_records(records):
+        default_registry().validate_payload(r["type"], r["payload"])
+        assert r.get("ctx") is None
+
+
+def check_used(records: list[dict[str, Any]]) -> None:
+    """Every decision is preceded by the event that explains the policy it names (§20)."""
+    known: set[str] = set()
+    for r in records:
+        if r["type"] == LOADED:
+            known.add(r["payload"]["policy"]["hash"])
+        elif r["type"] == FAILED:
+            known.add(r["payload"]["hash"])
+        elif r["type"] in DECISION_TYPES:
+            used = r["payload"]["decision"]["policy"]
+            assert used is not None
+            assert used["hash"] in known, (used, known)
+
+
+def with_policy(r: Rig, opener: Callable[[], PolicySource | None]) -> None:
+    """Rebuild the rig's pipeline with a policy opener, as the daemon and library mode build theirs."""
+    r.pipeline = Pipeline(
+        ledger=r.ledger,
+        intake=r.intake,
+        adapters=AdapterRegistry({"fake_hook": r.hook}),
+        decider=r.decider,
+        tracker=r.tracker,
+        capture=r.config.capture,
+        guard=r.guard,
+        home=r.store / "home",
+        policy=opener,
+    )
+
+
+@contextmanager
+def policy_rig(store: Path, engine: Engine | None = None) -> Iterator[Rig]:
+    """The daemon's pipeline on ``store`` with a real engine and its policy loader."""
+    chosen = engine or engine_for(store)
+    with rig(store, decider=chosen) as r:
+        with_policy(r, chosen.policy_source)
+        yield r
+
+
+def pre(r: Rig, n: int) -> Reply:
+    return r.pipeline.handle("pre", payload(tool_raw(n)))
+
+
+# ---- the pipeline the daemon runs ---------------------------------------------------------------
+
+
+def test_the_first_decision_is_preceded_by_policy_loaded(tmp_path: Path) -> None:
+    with policy_rig(policy_store(tmp_path)) as r:
+        assert pre(r, 1).ok
+        records = r.records()
+    assert sequence(records) == ["policy-loaded", "decision:allow"]
+    check_events(records)
+    check_used(records)
+
+
+def test_an_edit_between_two_decisions_writes_one_unreviewed_change_before_the_second(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, ALLOW_READS)
+        pre(r, 2)
+        pre(r, 3)
+        records = r.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    first, second, _ = decisions(records)
+    assert changed["payload"]["from"]["hash"] == first["payload"]["decision"]["policy"]["hash"]
+    assert changed["payload"]["to"]["hash"] == second["payload"]["decision"]["policy"]["hash"]
+    assert (changed["payload"]["reviewed"], changed["payload"]["review"]) == (False, "unsigned")
+    check_events(records)
+    check_used(records)
+
+
+def test_a_malformed_edit_writes_one_load_failure_and_every_decision_denies(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        pre(r, 2)
+        pre(r, 3)
+        records = r.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    failed = policy_records(records)[1]["payload"]
+    assert [(e["file"], e["line"], e["code"]) for e in failed["errors"]] == [
+        ("rules.cedar", 9, "policy_invalid")
+    ]
+    assert {d["payload"]["decision"]["reason_code"] for d in decisions(records)[1:]} == {"policy_unavailable"}
+    check_events(records)
+    check_used(records)
+
+
+@pytest.mark.parametrize("same_process", [False, True])
+def test_a_restart_with_a_changed_policy_writes_the_change_on_the_first_decision(
+    tmp_path: Path, same_process: bool
+) -> None:
+    store = policy_store(tmp_path)
+    engine = engine_for(store)
+    with policy_rig(store, engine) as r:
+        pre(r, 1)
+    edit(store, ALLOW_READS)  # changed while nothing ran
+    # a new process opens a new engine; a pipeline reopened in this process keeps the engine and its loader
+    with policy_rig(store, engine if same_process else None) as r:
+        pre(r, 2)
+        records = r.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    loaded = [r for r in records if r["type"] == LOADED]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert changed["payload"]["from"]["hash"] == loaded[0]["payload"]["policy"]["hash"]
+    assert changed["payload"]["to"]["hash"] == loaded[1]["payload"]["policy"]["hash"]
+    check_used(records)
+
+
+def test_a_restart_with_the_same_policy_is_no_change(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+    with policy_rig(store) as r:
+        pre(r, 2)
+        records = r.records()
+    assert sequence(records) == ["policy-loaded", "decision:allow", "policy-loaded", "decision:allow"]
+
+
+def test_a_slow_policy_read_is_not_counted_in_the_decision_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pipeline checks the files before deciding, so the read never makes ``evaluation_timeout``."""
+    real = load_mod.load
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.08)  # past the 50 ms decision budget (decide §8.3)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(load_mod, "load", slow)
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)  # the first read
+        edit(store, ALLOW_READS)
+        pre(r, 2)  # a read after an edit
+        found = [d["payload"]["decision"]["reason_code"] for d in decisions(r.records())]
+    assert found == ["policy_match", "policy_match"]
+
+
+def test_the_last_version_is_found_behind_many_records(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        for n in range(2, 700):  # more records than the first chunk of the backward read
+            r.pipeline.handle("post", payload(tool_raw(n, event="PostToolUse"), mode="record"))
+        loaded = policy_records(r.records())[0]["payload"]["policy"]
+        found = last_policy_version(r.ledger)
+    assert found is not None
+    assert (found.version, found.hash) == (loaded["version"], loaded["hash"])
+
+
+def test_an_empty_ledger_has_no_last_version(tmp_path: Path) -> None:
+    with policy_rig(policy_store(tmp_path)) as r:
+        assert last_policy_version(r.ledger) is None
+
+
+def test_reload_reads_the_policy_even_when_its_fingerprint_did_not_move(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit_unseen(store, ALLOW_READS)
+        pre(r, 2)  # the fingerprint did not move: the old policy still decides
+        reply = r.pipeline.handle("reload", {})
+        after_reload = sequence(r.records())
+        pre(r, 3)
+        records = r.records()
+    assert reply.ok
+    assert reply.payload["reloaded"] is True
+    assert reply.payload["loaded"] is True
+    assert reply.payload["events"] == [LOADED, CHANGED]
+    assert reply.payload["policy"]["hash"] == policy_records(records)[-1]["payload"]["to"]["hash"]
+    # written by the reload itself, not held until the next decision
+    assert after_reload[-2:] == ["policy-loaded", "policy-changed"]
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_reload_of_a_malformed_policy_says_so_and_names_the_place(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit_unseen(store, BREAK)
+        reply = r.pipeline.handle("reload", {})
+        again = r.pipeline.handle("reload", {})  # the same failing bytes: reported once
+        records = r.records()
+    assert reply.ok
+    assert (reply.payload["loaded"], reply.payload["code"]) == (False, "policy_unavailable")
+    assert [(e["file"], e["line"]) for e in reply.payload["errors"]] == [("rules.cedar", 9)]
+    assert reply.payload["events"] == [FAILED]
+    assert again.payload["events"] == []
+    assert sequence(records) == ["policy-loaded", "decision:allow", "policy-load-failed"]
+
+
+def test_reload_before_any_decision_loads_the_policy(tmp_path: Path) -> None:
+    with policy_rig(policy_store(tmp_path)) as r:
+        reply = r.pipeline.handle("reload", {})
+        records = r.records()
+    assert reply.payload["events"] == [LOADED]
+    assert sequence(records) == ["policy-loaded"]
+
+
+def test_a_decider_with_no_policy_files_has_nothing_to_reload(tmp_path: Path) -> None:
+    with rig(tmp_path / "s") as r:
+        plain = r.pipeline.handle("reload", {})
+        with_policy(r, lambda: None)  # library mode with an injected decider
+        none = r.pipeline.handle("reload", {})
+        with_policy(r, no_policy().policy_source)  # an engine given a fixed source
+        fixed = r.pipeline.handle("reload", {})
+    assert plain.payload == none.payload == fixed.payload == {"reloaded": False}
+
+
+def test_a_policy_that_cannot_be_opened_is_engine_unavailable_and_is_tried_again(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    engine = engine_for(store)
+    calls = {"n": 0}
+
+    def opener() -> PolicySource | None:
+        calls["n"] += 1
+        if calls["n"] <= 2:  # at construction and at the reload
+            raise RuntimeError("the config could not be read")
+        return engine.policy_source()
+
+    with rig(store, decider=engine) as r:
+        with_policy(r, opener)
+        refused = r.pipeline.handle("reload", {})
+        reply = r.pipeline.handle("reload", {})
+    assert (refused.ok, refused.reason) == (False, "engine_unavailable")
+    assert reply.payload["events"] == [LOADED]
+
+
+def library_frame(op: str, action: Action, **body: Any) -> dict[str, Any]:
+    return {
+        "library": {
+            "op": op,
+            "observed_at": 1_764_000_000_001,
+            "ctx": action.ctx.model_dump(mode="json"),
+            "action": action.model_dump(mode="json"),
+            **body,
+        }
+    }
+
+
+def test_a_library_evaluate_is_preceded_by_its_policy_events(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        r.pipeline.handle("pre", library_frame("evaluate", make_action()))
+        edit(store, ALLOW_READS)
+        r.pipeline.handle("pre", library_frame("evaluate", make_action(call_id="c2")))
+        records = r.records()
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_a_decision_made_elsewhere_is_preceded_by_the_event_for_its_policy(tmp_path: Path) -> None:
+    """A library frame sent to the daemon: the LangGraph guard decided in its own process (§13.3)."""
+    store = policy_store(tmp_path)
+    elsewhere = engine_for(store)  # the other process's engine; its events are not this ledger's
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, ALLOW_READS)
+        action = make_action()
+        made = elsewhere.decide(action, action.ctx)
+        reply = r.pipeline.handle(
+            "pre", library_frame("decision", action, decision=made.model_dump(mode="json"), stage="pre")
+        )
+        again = r.pipeline.handle(
+            "pre", library_frame("decision", action, decision=made.model_dump(mode="json"), stage="post")
+        )
+        records = r.records()
+    assert reply.ok, reply
+    assert again.ok, again
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_events_the_ledger_could_not_take_are_written_with_the_next_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        real = r.ledger.append_batch
+        calls = {"n": 0}
+
+        def flaky(records: Any) -> Any:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("disk full")
+            return real(records)
+
+        monkeypatch.setattr(r.ledger, "append_batch", flaky)
+        refused = pre(r, 1)
+        assert json.loads(refused.payload["answer"])["deny"] == "audit_sink_error"
+        assert refused.recorded is False
+        monkeypatch.undo()
+        pre(r, 2)
+        records = r.records()
+    assert sequence(records) == ["policy-loaded", "decision:allow"]  # once: not lost, not twice
+
+
+def test_the_resulting_ledger_verifies(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    with policy_rig(store) as r:
+        pre(r, 1)
+        edit(store, BREAK)
+        pre(r, 2)
+        edit(store, (BREAK[1], BREAK[0]))
+        edit(store, ALLOW_READS)
+        pre(r, 3)
+        r.pipeline.handle("reload", {})
+    report = verify_dir(store / "ledger", is_registered=default_registry().is_registered)
+    assert report.breaks == []
+    assert report.exit_code == 0, report.to_json()
+
+
+def test_a_flush_writes_what_is_still_queued(tmp_path: Path) -> None:
+    store = policy_store(tmp_path)
+    engine = engine_for(store)
+    with policy_rig(store, engine) as r:
+        source = engine.policy_source()
+        assert isinstance(source, PolicyLoader)
+        source.current()  # a load with no decision recorded after it
+        r.pipeline.flush_policy_events()
+        records = r.records()
+    assert sequence(records) == ["policy-loaded"]
+
+
+# ---- library mode (the SDK and the LangGraph recorder, design/intake.md §13.3) --------------------
+
+
+@pytest.fixture
+def clean() -> Iterator[None]:
+    sdk.configure()
+    yield
+    sdk.configure()
+
+
+def ledger_records(store: Path) -> list[dict[str, Any]]:
+    """Every record on disk, in order (the SDK's library is closed first, so the lines are there)."""
+    sdk.configure()
+    lines: list[dict[str, Any]] = []
+    for path in sorted((store / "ledger").glob("seg-*.jsonl")):
+        lines += [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    return lines
+
+
+def evaluate(store: Path, call_id: str) -> Outcome:
+    if sdk._STATE.store != store:
+        sdk.configure(store=store)
+    return agentgovern.evaluate(make_action(call_id=call_id)).outcome
+
+
+def test_library_an_edit_between_two_evaluates_writes_one_change(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    assert evaluate(store, "c1") is Outcome.ALLOW
+    edit(store, ALLOW_READS)
+    assert evaluate(store, "c2") is Outcome.DENY
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert (changed["payload"]["reviewed"], changed["payload"]["review"]) == (False, "unsigned")
+    check_events(records)
+    check_used(records)
+
+
+def test_library_a_malformed_edit_writes_one_failure_and_denies(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    evaluate(store, "c1")
+    edit(store, BREAK)
+    found = [agentgovern.evaluate(make_action(call_id=c)) for c in ("c2", "c3")]
+    assert {(d.outcome, d.reason_code) for d in found} == {(Outcome.DENY, "policy_unavailable")}
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-load-failed",
+        "decision:deny",
+        "decision:deny",
+    ]
+    check_events(records)
+
+
+def test_library_a_reopen_with_a_changed_policy_writes_the_change_first(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    evaluate(store, "c1")
+    sdk.configure()  # the library closes and frees the writer; the process keeps its engine
+    edit(store, ALLOW_READS)
+    evaluate(store, "c2")
+    assert sequence(ledger_records(store)) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+
+
+EVALUATE_ONCE = """
+import sys
+import agentgovern
+from tests.test_sdk import make_action
+print(agentgovern.evaluate(make_action(call_id=sys.argv[1])).reason_code)
+"""
+
+
+def test_library_a_restart_with_a_changed_policy_writes_the_change_on_the_first_decision(
+    tmp_path: Path,
+) -> None:
+    store = policy_store(tmp_path)
+    runtime = tmp_path / "run"
+    runtime.mkdir(mode=0o700)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AGENTGOVERN_HOME": str(store),
+        "XDG_RUNTIME_DIR": str(runtime),
+    }
+    root = Path(__file__).resolve().parents[2]
+
+    def run(call_id: str) -> str:
+        done = subprocess.run(  # a new process each time: no engine or loader survives
+            [sys.executable, "-c", EVALUATE_ONCE, call_id],
+            env=env,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    assert run("c1") == "policy_match"
+    edit(store, ALLOW_READS)  # changed while no process ran
+    assert run("c2") == "policy_match"
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    loaded = [r for r in records if r["type"] == LOADED]
+    (changed,) = [r for r in records if r["type"] == CHANGED]
+    assert changed["payload"]["from"]["hash"] == loaded[0]["payload"]["policy"]["hash"]
+    assert changed["payload"]["to"]["hash"] == loaded[1]["payload"]["policy"]["hash"]
+    report = verify_dir(store / "ledger", is_registered=default_registry().is_registered)
+    assert report.exit_code == 0, report.to_json()
+
+
+@pytest.mark.parametrize("decided_first", [False, True])
+def test_library_a_langgraph_decision_is_preceded_by_its_policy_events(
+    tmp_path: Path, clean: None, decided_first: bool
+) -> None:
+    """The guard decides with the store's engine, then records through the shared library (§16)."""
+    store = policy_store(tmp_path)
+    engine = default_decider(store)
+    recorder = LedgerRecorder.for_store(store)
+    action = make_action()
+    if decided_first:  # the engine loaded before the library opened the ledger
+        made = engine.decide(action, action.ctx)
+        recorder.execution_state(action.ctx, action.id)
+    else:  # the guard's order: look the call up (the library opens), then decide
+        recorder.execution_state(action.ctx, action.id)
+        made = engine.decide(action, action.ctx)
+    recorder.decision(action.ctx, action, made, request_id=None, stage="pre")
+    edit(store, ALLOW_READS)
+    second = make_action(call_id="c2")
+    recorder.decision(second.ctx, second, engine.decide(second, second.ctx), request_id=None, stage="pre")
+    recorder.close()
+    records = ledger_records(store)
+    assert sequence(records) == [
+        "policy-loaded",
+        "decision:allow",
+        "policy-loaded",
+        "policy-changed",
+        "decision:deny",
+    ]
+    check_used(records)
+
+
+def test_library_close_writes_what_is_still_queued(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    recorder = LedgerRecorder.for_store(store)
+    action = make_action()
+    recorder.execution_state(action.ctx, action.id)  # the library opens
+    source = default_decider(store).policy_source()
+    assert isinstance(source, PolicyLoader)
+    source.current()  # loaded, and no decision recorded after it
+    recorder.close()
+    assert sequence(ledger_records(store)) == ["policy-loaded"]
+
+
+def test_library_an_injected_decider_writes_no_policy_events(tmp_path: Path, clean: None) -> None:
+    store = policy_store(tmp_path)
+    sdk.configure(store=store, decider=FixedDecider())
+    agentgovern.evaluate(make_action())
+    assert sequence(ledger_records(store)) == ["decision:allow"]

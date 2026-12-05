@@ -216,6 +216,11 @@ class Engine:
         """The pipeline alone: pure, records nothing, and may raise (M4 explain builds on it, §19)."""
         return self._evaluate(action, ctx, _Seen())
 
+    def policy_source(self) -> PolicySource:
+        """The policy source this engine decides with, opened on first use (§9.5). The holder of the
+        ledger seeds it, writes its events and forces a reload through it (§10.4, §20). May raise."""
+        return self._get_source(self._get_settings())
+
     # ---- the pipeline --------------------------------------------------------------------------
 
     def _evaluate(self, action: Action, ctx: RunContext, seen: _Seen) -> Decision:

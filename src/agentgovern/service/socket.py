@@ -27,7 +27,8 @@ from agentgovern.layout import is_safe_identifier, make_private_dir
 
 MAX_FRAME = 1024 * 1024
 PROTOCOL_VERSION = 1
-PHASES = frozenset({"pre", "post", "event", "ask", "ping"})
+#: ``reload`` is the daemon's control phase: read the policy again now (design/decide.md §9.5, Q13).
+PHASES = frozenset({"pre", "post", "event", "ask", "ping", "reload"})
 REASON_PROTOCOL = "socket_protocol_error"
 REASON_TOO_LARGE = "socket_frame_too_large"
 _MAX_PATH = 100  # macOS caps AF_UNIX paths at 104 bytes including the terminator
