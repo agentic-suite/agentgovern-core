@@ -86,6 +86,23 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest tests/conformance
 
+  golden-decisions:
+    # G17 (3.21, 3.24; design/decide.md §17.3): golden decisions are replayed on every change. A policy
+    # change that flips one fails this job, and the failure names the case, the golden file and the
+    # rule. tests/golden holds the runner's tests and the planted flip; the replay of the product
+    # golden sets in tests/fixtures/golden/<preset>/ (3.10) belongs there too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Replay golden decisions
+        run: uv run pytest tests/golden -p no:cacheprovider
+
   library-caps:
     # GB6 (2.25, BX-11, D-78): `import agentgovern` stays light. Measured on the base install only (no
     # dev tools, no extras): import under 200 ms (median of 20 fresh interpreters), fewer than 15
