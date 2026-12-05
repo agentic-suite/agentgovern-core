@@ -1,0 +1,122 @@
+// agentgovern.cedar-schema.v1
+// Generated from data/vocabulary.toml by `make generate`. Do not edit by hand.
+namespace Agentgovern {
+  entity Agent;  // id = agent_id
+  entity Tool;  // id = resource.tool (harness, MCP or undeclared tool)
+  type Session = {
+    is_subagent: Bool,
+    agent_status: String,  // probation | classified | retired | unknown
+  };
+  type Context = {
+    tool_category: String,  // the domain of this pair
+    action_class: String,  // read | write | external_send | irreversible | money | unknown
+    environment: String,  // dev | test | staging | prod | unknown
+    data_class: String,  // public | internal | customer | secret | unknown
+    agent_class: String,  // owner-set class from the registry, else unknown
+    risk: Long,  // 0 none, 1 low, 2 med, 3 high, 4 critical; after org overrides
+    human_gate: String,  // required | default
+    declared: Bool,  // a declaration exists (builder or MCP annotation)
+    target: String,  // the short, non-secret target
+    path_scope: String,  // project | store | outside | none | unknown
+    harness: String,  // RunContext.harness.name
+    session: Session,
+  };
+  action "fs";
+  action "fs.read" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.list" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.stat" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.write" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.append" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.move" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.copy" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.chmod" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "fs.delete" in ["fs"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell";
+  action "shell.exec" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell.exec_readonly" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell.exec_destructive" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell.install" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell.kill" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "shell.env_read" in ["shell"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http";
+  action "http.get" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http.post" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http.put" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http.delete" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http.download" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "http.upload" in ["http"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db";
+  action "db.query" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.insert" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.update" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.delete" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.schema_change" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.drop" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.truncate" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "db.export" in ["db"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git";
+  action "git.read" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.clone" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.commit" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.branch" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.push" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.force_push" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.reset_hard" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "git.tag" in ["git"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "email";
+  action "email.read" in ["email"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "email.draft" in ["email"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "email.send" in ["email"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "email.send_internal" in ["email"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "email.delete" in ["email"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud";
+  action "cloud.list" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.describe" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.create" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.update" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.delete" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.deploy" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "cloud.scale" in ["cloud"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "secrets";
+  action "secrets.list" in ["secrets"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "secrets.read" in ["secrets"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "secrets.write" in ["secrets"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "secrets.delete" in ["secrets"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "secrets.rotate" in ["secrets"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam";
+  action "iam.list" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam.grant" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam.revoke" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam.create_user" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam.delete_user" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "iam.issue_token" in ["iam"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment";
+  action "payment.read" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment.charge" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment.refund" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment.transfer" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment.payout" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "payment.subscribe" in ["payment"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "approval";
+  action "approval.request" in ["approval"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "approval.grant" in ["approval"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "approval.deny" in ["approval"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "approval.cancel" in ["approval"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "search";
+  action "search.web" in ["search"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "search.code" in ["search"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "search.docs" in ["search"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "search.memory" in ["search"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "notify";
+  action "notify.chat" in ["notify"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "notify.push" in ["notify"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "notify.sms" in ["notify"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "notify.page" in ["notify"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "notify.webhook" in ["notify"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "tool";
+  action "tool.read" in ["tool"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "tool.write" in ["tool"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "tool.external_send" in ["tool"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "tool.irreversible" in ["tool"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+  action "tool.money" in ["tool"] appliesTo { principal: [Agent], resource: [Tool], context: Context };
+}

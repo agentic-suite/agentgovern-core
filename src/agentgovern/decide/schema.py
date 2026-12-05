@@ -22,6 +22,9 @@ from agentgovern.action import Vocabulary
 SCHEMA_NAME = "agentgovern.cedar-schema.v1"
 #: The packaged file, relative to the ``agentgovern`` package.
 SCHEMA_PATH = ("data", "policy", "schema.cedarschema")
+#: The copy under ``schemas/`` (repository-relative) that ``make check-schemas`` guards: it may grow
+#: within its version, never lose or retype a declaration (§10.3, Q30).
+COPY_PATH = ("schemas", f"{SCHEMA_NAME}.cedarschema")
 
 NAMESPACE = "Agentgovern"
 #: Entity types of a request (§5.3). Agents and tools carry no attributes, so no entity store is needed.
@@ -74,6 +77,12 @@ def render_base(vocabulary: Vocabulary) -> str:
         )
     lines.append("}")
     return "\n".join(lines) + "\n"
+
+
+def generated_files(vocabulary: Vocabulary) -> dict[str, str]:
+    """Repository-relative path to text: the packaged base schema and its copy under ``schemas/``."""
+    text = render_base(vocabulary)
+    return {"src/agentgovern/" + "/".join(SCHEMA_PATH): text, "/".join(COPY_PATH): text}
 
 
 def base_text() -> str:

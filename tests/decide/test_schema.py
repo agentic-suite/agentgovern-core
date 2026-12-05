@@ -8,10 +8,13 @@ refuses a rule that names an undeclared tool. With no tools the base schema is u
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import cedarpy
 import pytest
 
+from agentgovern.action import load_vocabulary
+from agentgovern.cli import generated_assets
 from agentgovern.decide import schema
 
 pytestmark = pytest.mark.req("DE-13", "BX-3", "DE-63")
@@ -133,3 +136,17 @@ def test_compose_refuses_a_name_that_is_not_a_non_empty_string(bad: object) -> N
 def test_compose_refuses_a_base_it_cannot_extend() -> None:
     with pytest.raises(ValueError, match="base schema"):
         schema.compose("namespace Agentgovern {\n}\n", ["refund"])
+
+
+# ---- the copy under schemas/ (§10.3, Q30) ------------------------------------------------------------
+
+
+def test_the_schema_copy_under_schemas_is_generated_and_matches_the_package() -> None:
+    root = Path(__file__).resolve().parents[2]
+    files = schema.generated_files(load_vocabulary())
+    copy = "/".join(schema.COPY_PATH)
+    assert copy == f"schemas/{schema.SCHEMA_NAME}.cedarschema"
+    assert files == {"src/agentgovern/" + "/".join(schema.SCHEMA_PATH): files[copy], copy: files[copy]}
+    assert {k: generated_assets()[k] for k in files} == files  # `make generate` writes both
+    assert (root / copy).read_text(encoding="utf-8") == schema.base_text(), "stale: run make generate"
+    assert (root / "schemas" / f"CHANGELOG.{schema.SCHEMA_NAME}.md").is_file()
