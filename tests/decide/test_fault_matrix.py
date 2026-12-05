@@ -641,7 +641,6 @@ def test_the_base_policy_allows_the_probe(make_rig: Callable[[str], Rig]) -> Non
 
 #: Rows this matrix found failing, each fixed in its own commit; strict, so a mark must go with its fix.
 KNOWN_GAPS = {
-    "Cedar answers Deny and names a permit as its reason": "decide/cedar.py maps the permit to allow",
     "a parse error that names a lone dot": "policy/split.py raises IndexError: engine_unavailable",
 }
 
