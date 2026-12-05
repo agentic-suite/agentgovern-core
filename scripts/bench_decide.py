@@ -1,22 +1,21 @@
 """Decide latency benchmark, gate G4 (WBS 3.19, #273; design/decide.md §18; DE-8, X-6).
 
-Usage: python scripts/bench_decide.py [--iterations N] [--warmup N] [--policy fixture|balanced]
-                                      [--out FILE] [--seed S] [...]
+Usage: python scripts/bench_decide.py [--iterations N] [--warmup N] [--out FILE] [--seed S] [...]
 
 Writes ``tests/results/bench/decide-<os>-<arch>-py<ver>.json`` (``agentgovern.results.v1``) and exits
 1 when gate G4 fails: the p99 of a whole decision is 100 ms or more. Exit 2 when the run cannot measure
-what it claims to (the policy did not load, or a decision failed closed). Only the CI job's results
-file counts for G4; a laptop run says something about that laptop only.
+what it claims to (the policy did not load or is not the balanced preset, or a decision failed
+closed). Only the CI job's results file counts for G4; a laptop run says something about that laptop
+only.
 
 What runs, in one process, against a store made in a temporary directory:
 
 * **Workload.** The 3.8 acceptance-matrix calls (``tests/fixtures/decide/matrix.toml``), shuffled with
   the seed. Harness calls go through the normalizer with a harness tool table; declared tools and MCP
   tools through ``action_from_tool_call`` with their declaration or their annotations.
-* **Policy.** :func:`policy_source`, the real loader over ``<store>/policy``. With ``--policy fixture``
-  (the default until the preset and gate rules are written, WBS 3.9 and 3.10) that root holds
-  ``tests/fixtures/bench/policy`` and a ``tools.toml`` of the declared tools; with ``--policy balanced``
-  it is empty, so the shipped balanced preset applies (design/decide.md §9.1, Q3).
+* **Policy.** The shipped balanced preset and gate set (design/decide.md §18.2): :func:`policy_source`
+  is the real loader over ``<store>/policy``, which holds no files, so the preset applies (§9.1, Q3).
+  The run stops (exit 2) when what loaded is not that preset.
 * **Session.** The store's registry, with the matrix agent registered, read once per decision.
 * **Timed.** ``--warmup`` decisions, then ``--iterations`` timed ones: ``normalize`` (call to Action),
   ``decide`` (``Engine.decide``) and ``total`` (both: PRD 12 §3 excludes nothing, so this is G4). A
@@ -40,7 +39,6 @@ import os
 import platform
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,7 +50,7 @@ from decimal import ROUND_CEILING, Decimal
 from importlib import metadata
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from agentgovern._version import __version__
 from agentgovern.action import (
@@ -91,7 +89,6 @@ if TYPE_CHECKING:
     from tests.decide.matrix import Case
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_POLICY = ROOT / "tests" / "fixtures" / "bench" / "policy"
 RESULTS_DIR = Path("tests") / "results" / "bench"
 EXPERIMENT = "decide-latency"
 PERCENTILES = (50, 95, 99)
@@ -140,7 +137,7 @@ _IMPORT_PROBE = (
 
 
 class BenchError(RuntimeError):
-    """The run cannot measure what it claims to: no policy loaded, or a decision failed closed."""
+    """The run cannot measure what it claims to: not the preset loaded, or a decision failed closed."""
 
 
 # ---- maths ----------------------------------------------------------------------------------------
@@ -363,28 +360,13 @@ def worst_line(ctx: RunContext) -> Action:
 
 # ---- the store and the policy ---------------------------------------------------------------------
 
-PolicyChoice = Literal["fixture", "balanced"]
+#: The preset G4 is measured on (design/decide.md §18.2).
+PRESET = "balanced"
 
 
-def _tools_toml(matrix: ModuleType) -> str:
-    """The declared-tool inventory of the workload (design/decide.md §6.3), as ``tools.toml``."""
-    classes = {c.tool: c.action_class for c in matrix.cases() if c.kind == "declared"}
-    lines = ["# The declared tools of the benchmark calls, written by scripts/bench_decide.py."]
-    for name in sorted(classes):
-        lines += ["", f"[tools.{name}]", f'action_class = "{classes[name]}"']
-    return "\n".join(lines) + "\n"
-
-
-def prepare_store(store: Path, policy: PolicyChoice, matrix: ModuleType, ctx: RunContext) -> None:
-    """The store: the matrix agent in its registry, and the policy root (empty for the preset)."""
+def prepare_store(store: Path, ctx: RunContext) -> None:
+    """The store: the matrix agent in its registry, and no policy files, so the preset applies."""
     AgentRegistry(store).get_or_create(ctx.agent_id, harness=ctx.harness.name.value)
-    if policy == "fixture":
-        root = store / "policy"
-        root.mkdir(mode=0o700)
-        for source in sorted(FIXTURE_POLICY.iterdir()):
-            if source.is_file():
-                shutil.copyfile(source, root / source.name)
-        (root / "tools.toml").write_text(_tools_toml(matrix), encoding="utf-8")
 
 
 def policy_source(store: Path, settings: Settings) -> PolicySource:
@@ -392,20 +374,15 @@ def policy_source(store: Path, settings: Settings) -> PolicySource:
     return load.open_source(store, settings, {})
 
 
-def _policy_line(policy: PolicyChoice, snapshot: load.Snapshot) -> str:
-    """Which policy was measured: its version and hash, its rule counts and its default."""
+def _policy_line(snapshot: load.Snapshot) -> str:
+    """Which policy was measured: the shipped preset, its version and hash, rule counts and default."""
     ref = snapshot.policy
-    measured = (
-        f"version {ref.version}, {ref.hash}, {len(snapshot.rules)} owner rules, "
-        f"{len(snapshot.gate)} gate rules, default {snapshot.default.value}"
-    )
-    if policy == "balanced":
-        return (
-            f"latency with any other policy: the policy measured is the shipped balanced preset ({measured})"
-        )
+    if snapshot.source != "preset" or ref.posture != PRESET:
+        raise BenchError(f"the policy that loaded is not the shipped {PRESET} preset")
     return (
-        "latency with the shipped balanced preset and gate set, whose rules are not written yet "
-        f"(WBS 3.9, 3.10): the policy measured is tests/fixtures/bench/policy ({measured})"
+        f"latency with any other policy: the policy measured is the shipped {PRESET} preset and gate set "
+        f"(version {ref.version}, {ref.hash}, {len(snapshot.rules)} preset rules, "
+        f"{len(snapshot.gate)} gate rules, default {snapshot.default.value})"
     )
 
 
@@ -474,7 +451,6 @@ class Plan:
     cold_runs: int = 20
     import_runs: int = 10
     seed: int = 7
-    policy: PolicyChoice = "fixture"
 
 
 @dataclass
@@ -499,7 +475,7 @@ class _Bench:
 
 
 def _settings(environment: str) -> Settings:
-    return Settings(posture="balanced", on_error="deny", environment=environment)
+    return Settings(posture=PRESET, on_error="deny", environment=environment)
 
 
 def _engine(store: Path, settings: Settings, source: PolicySource, probe: Probe | None = None) -> Engine:
@@ -628,7 +604,7 @@ def run(plan: Plan, env: Mapping[str, str]) -> Results:
     calls = workload(matrix, ctx, plan.warmup + plan.iterations, plan.seed)
     with tempfile.TemporaryDirectory(prefix="agentgovern-bench-") as tmp:
         store = Path(tmp) / "store"
-        prepare_store(store, plan.policy, matrix, ctx)
+        prepare_store(store, ctx)
         environments = sorted({c.environment for c in calls} | {"unknown"})
         settings = {e: _settings(e) for e in environments}
         source = policy_source(store, settings["unknown"])
@@ -637,6 +613,7 @@ def run(plan: Plan, env: Mapping[str, str]) -> Results:
             raise BenchError(f"the policy did not load ({snapshot.code})")
         if not isinstance(snapshot, load.Snapshot):
             raise BenchError("the policy source is not the policy loader")
+        policy_line = _policy_line(snapshot)
         engines = {e: _engine(store, settings[e], source) for e in environments}
         bench = _Bench(store, ctx, source, settings, engines)
 
@@ -671,7 +648,7 @@ def run(plan: Plan, env: Mapping[str, str]) -> Results:
         metrics=metrics,
         baselines=[budget_baseline()],
         cost=Cost(),
-        does_not_prove=_does_not_prove(plan, _policy_line(plan.policy, snapshot)),
+        does_not_prove=_does_not_prove(plan, policy_line),
     )
 
 
@@ -710,7 +687,6 @@ def main(argv: list[str] | None = None) -> int:
         attr = name.replace("-", "_")
         parser.add_argument(f"--{name}", type=_positive, default=getattr(defaults, attr))
     parser.add_argument("--seed", type=int, default=defaults.seed)
-    parser.add_argument("--policy", choices=("fixture", "balanced"), default=defaults.policy)
     parser.add_argument(
         "--out", type=Path, help="results file (default: tests/results/bench/decide-<tag>.json)"
     )
@@ -723,7 +699,6 @@ def main(argv: list[str] | None = None) -> int:
         cold_runs=args.cold_runs,
         import_runs=args.import_runs,
         seed=args.seed,
-        policy=args.policy,
     )
     try:
         results = run(plan, dict(os.environ))
