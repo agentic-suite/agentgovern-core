@@ -788,6 +788,33 @@ def test_a_spooled_guard_frame_records_the_deny_the_hook_gave(r: Rig) -> None:
     assert r.decider.calls == 0  # type: ignore[attr-defined]
 
 
+_LATE = {"stdout": "x", "exit": 0, "deny_reason": "engine_unavailable"}
+
+
+def test_a_late_allow_then_the_hooks_static_deny_are_both_on_record(r: Rig) -> None:
+    """M3-CR-REF-6: the daemon recorded an allow, but the reply reached the hook after its deadline, so
+    the hook denied and spooled the frame. The ledger must say the call was denied, once."""
+    assert pre(r, tool_raw()).ok  # the allow is recorded; its reply arrives too late
+    spooled = {**payload(tool_raw()), "spooled": True, "hook_answer": _LATE}
+    r.pipeline.handle("pre", spooled, recovered=True)
+    r.pipeline.handle("pre", spooled, recovered=True)  # the drain replays it again
+    allowed = only(r, "decision.evaluated.v1")
+    denied = only(r, "denied.v1")
+    assert denied["seq"] > allowed["seq"]
+    body = denied["payload"]
+    assert (body["enforced_by"], body["decision"]["reason_code"]) == ("hook", "engine_unavailable")
+    assert (body["intake"]["span_id"], body["intake"]["step_type"]) == ("tu-1", "pre.hook")
+    assert r.decider.calls == 1  # type: ignore[attr-defined]
+
+
+def test_a_static_deny_after_a_recorded_deny_adds_nothing(tmp_path: Path) -> None:
+    with rig(tmp_path / "s", decider=FixedDecider(Outcome.DENY)) as r:
+        pre(r, tool_raw())
+        spooled = {**payload(tool_raw()), "spooled": True, "hook_answer": _LATE}
+        r.pipeline.handle("pre", spooled, recovered=True)
+        assert only(r, "denied.v1")["payload"]["intake"]["step_type"] == "pre"
+
+
 def test_an_abandoned_sampled_session_still_gets_its_sampling_summary(tmp_path: Path) -> None:
     with rig(tmp_path / "s", config=_sampled_config()) as r:
         pre(r, tool_raw(1), mode="record")

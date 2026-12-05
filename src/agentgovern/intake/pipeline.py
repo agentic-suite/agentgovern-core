@@ -112,6 +112,8 @@ FALLBACK_TYPES: tuple[str, ...] = tuple(
     )
 )
 
+#: The dedup step of the hook's static deny when the daemon already recorded an allow for the call.
+_HOOK_STEP = "pre.hook"
 _PRE_SURFACE = "PreToolUse"
 _DENIED_SURFACE = "PermissionDenied"
 _USAGE_SURFACES = frozenset({"Stop", "SubagentStop", "SessionEnd"})
@@ -442,7 +444,12 @@ class Pipeline:
         return EnforcedBy.NONE
 
     def _hook_denied(self, f: _Frame, call: ToolCall, c: _Ctx, given: Mapping[str, Any]) -> Reply:
-        """A spooled guard frame the hook already denied: record what happened, do not decide again."""
+        """A spooled guard frame the hook already denied: record what happened, do not decide again.
+
+        The daemon may have decided the live frame and recorded an allow whose reply reached the hook after
+        its deadline. The call did not run, so the hook's deny is then appended under its own step,
+        ``pre.hook``; a replay of it is still written once. After a recorded deny nothing is added.
+        """
         action = call.action.model_copy(update={"ctx": c.ctx})
         code = given.get("deny_reason")
         decision = deny_decision(
@@ -459,7 +466,12 @@ class Pipeline:
             ),
             "hook_answer": {"exit": given.get("exit"), "deny_reason": decision.reason_code},
         }
-        out = self._record(f, c, body, _Rec(T_DENIED, "pre", call.span_id))
+        step = "pre"
+        if call.span_id:
+            live = self._intake.lookup(session_id=c.ctx.session_id, span_id=call.span_id, step_type=step)
+            if live is not None and self._stored_type(live.seq) != T_DENIED:
+                step = _HOOK_STEP
+        out = self._record(f, c, body, _Rec(T_DENIED, step, call.span_id))
         return out if isinstance(out, Reply) else Reply(True, {"ack": True, "seq": out})
 
     def _pre(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
@@ -830,6 +842,13 @@ class Pipeline:
         if found is not None and body.get("field") == "args_digest":
             reply["args_digest"] = self._stored_text(found.seq, "args_digest")
         return Reply(True, reply)
+
+    def _stored_type(self, seq: int) -> str | None:
+        """The event type of a stored record, or ``None`` if it cannot be read."""
+        for line in self._ledger.sink.read(seq, seq):
+            value = json.loads(line).get("type")
+            return value if isinstance(value, str) else None
+        return None
 
     def _stored_text(self, seq: int, name: str) -> str | None:
         """One text field of a stored record's payload; ``None`` if it is absent or was removed."""
