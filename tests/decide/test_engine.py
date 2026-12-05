@@ -32,6 +32,7 @@ from agentgovern.decide.engine import (
     default_decider,
 )
 from agentgovern.decision import Criticality, Decision, Outcome, PolicyRef, Redaction
+from tests.decide.preset_support import assert_preset
 
 pytestmark = pytest.mark.req("DE-1", "DE-2", "DE-7")
 
@@ -207,11 +208,13 @@ def test_no_valid_policy_with_on_error_ask_asks() -> None:
     assert (d.outcome, d.reason_code) == (Outcome.ASK, "policy_unavailable")
 
 
-def test_until_the_loader_lands_the_store_has_no_policy(tmp_path: Path) -> None:
+def test_a_store_with_no_policy_files_decides_with_the_posture_preset(tmp_path: Path) -> None:
     d = decide(Engine(tmp_path / "store", settings=Settings()), make_action("fs", "read"))
-    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
-    assert d.policy is not None
-    assert d.policy.version == "unavailable"
+    assert_preset(d)
+    strict = decide(
+        Engine(tmp_path / "other", settings=Settings(posture="strict")), make_action("fs", "read")
+    )
+    assert_preset(strict, "strict")
 
 
 # ---- Cedar path -----------------------------------------------------------------------------------
@@ -438,9 +441,8 @@ def test_default_decider_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "engine_unavailable")
 
 
-def test_the_store_engine_denies_policy_unavailable_until_the_loader_lands(tmp_path: Path) -> None:
-    d = default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx())
-    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:
+    assert_preset(default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx()))
 
 
 def test_no_policy_decider_is_gone() -> None:

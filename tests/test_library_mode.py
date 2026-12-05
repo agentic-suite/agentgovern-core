@@ -25,6 +25,7 @@ from agentgovern.intake import library
 from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder
 from agentgovern.layout import ensure_store
 from agentgovern.record.ledger.writer import open_ledger
+from tests.decide.preset_support import preset_pack
 from tests.intake.hook_support import Daemon, FixedDecider
 from tests.test_sdk import make_action
 
@@ -96,7 +97,7 @@ def test_evaluate_returns_a_decision_with_no_daemon_ever_started(tmp_path: Path)
             harness_table={"Read": "fs.read"},
         ))
         decision = agentgovern.evaluate(action)
-        print(decision.reason_code, file=sys.stderr)
+        print(decision.reason_code, *decision.policy.packs, file=sys.stderr)
         print(json.dumps(sorted(sys.modules)))
         """,
         tmp_path,
@@ -104,7 +105,9 @@ def test_evaluate_returns_a_decision_with_no_daemon_ever_started(tmp_path: Path)
         XDG_RUNTIME_DIR=str(runtime),
     )
     assert done.returncode == 0, done.stderr
-    assert done.stderr.strip() == "policy_unavailable"  # a real decision, from the one decider
+    reason, *packs = done.stderr.split()  # a real decision, from the one decider, with the preset
+    assert reason != "policy_unavailable"
+    assert any(p.startswith(preset_pack("balanced")) for p in packs)
     assert loaded_heavy(done.stdout) == []
     assert list(runtime.rglob("*.sock")) == []  # no daemon, and no socket made by the library
     assert any((store / "ledger").rglob("*.jsonl"))

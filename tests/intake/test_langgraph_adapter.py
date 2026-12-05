@@ -28,6 +28,7 @@ from agentgovern.intake.registry import GROUP, load_adapters
 from agentgovern.layout import ensure_store
 from agentgovern.record.ledger.dedup import Intake
 from agentgovern.record.ledger.writer import Ledger
+from tests.decide.preset_support import assert_preset
 from tests.intake.langgraph_support import (
     Counter,
     FixedDecider,
@@ -156,14 +157,20 @@ def test_refusals_return_an_error_message_and_never_run_the_tool(outcome: Outcom
     assert [d[1].outcome for d in rec.decisions] == [outcome]
 
 
-def test_the_default_decider_is_the_store_engine_and_denies_without_a_policy() -> None:
+def test_the_default_decider_of_an_empty_store_decides_with_the_preset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("AGENTGOVERN_HOME", str(tmp_path / "store"))  # an empty store, not the user's
+    monkeypatch.delenv("AGENTGOVERN_POLICY_PATH", raising=False)
     counter = Counter()
-    guard = lg.LangGraphGuard(recorder=MemoryRecorder(), versions=OK_VERSIONS)
+    rec = MemoryRecorder()
+    guard = lg.LangGraphGuard(recorder=rec, versions=OK_VERSIONS)
     assert isinstance(guard._decider, Engine)
     assert type(guard._decider) is type(default_decider())
     out = run_call(guard, make_tools(counter), tool_call("lookup", "c1", order_id="o"))
-    assert counter.calls == 0
-    assert "policy_unavailable" in out.content
+    assert counter.calls == 0  # the empty preset allows nothing
+    assert "policy_unavailable" not in out.content
+    assert_preset(rec.decisions[0][1])
 
 
 def test_a_tool_that_raises_is_recorded_failed_and_the_error_propagates() -> None:
