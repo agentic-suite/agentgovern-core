@@ -868,6 +868,108 @@ def test_a_library_decision_sent_again_is_one_record_and_a_new_one_is_another(r:
     assert _lib_outcomes(r) == [("denied.v1", "deny"), ("decision.evaluated.v1", "allow")]
 
 
+@pytest.mark.parametrize(
+    ("frame", "said"),
+    [
+        ("not an object", "needs an object"),
+        ({"op": "evaluate", "observed_at": -1}, "observed_at"),
+        ({"op": "evaluate", "observed_at": True}, "observed_at"),
+        ({"op": "evaluate"}, "observed_at"),
+        ({"op": "explode", "observed_at": 1}, "unknown library operation"),
+        ({"op": 7, "observed_at": 1}, "unknown library operation"),
+    ],
+)
+def test_a_malformed_library_frame_is_a_protocol_error_and_records_nothing(
+    r: Rig, frame: object, said: str
+) -> None:
+    before = len(r.records())
+    reply = r.pipeline.handle("pre", {"library": frame})
+    assert (reply.ok, reply.reason) == (False, "socket_protocol_error")
+    assert said in (reply.message or "")
+    assert len(r.records()) == before
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        ({"stage": "Not A Step"}, "stage"),
+        ({}, "stage"),
+        ({"stage": "pre", "request_id": 5}, "request_id"),
+    ],
+)
+def test_a_library_decision_with_a_bad_stage_or_request_id_is_refused(
+    r: Rig, extra: dict[str, Any], said: str
+) -> None:
+    made = Decision(
+        outcome=Outcome.ALLOW, reason_code="policy_match", criticality=Criticality.LOW, explanation="x"
+    )
+    reply = r.pipeline.handle(
+        "pre", _lib_frame("decision", _lib_action(), decision=made.model_dump(mode="json"), **extra)
+    )
+    assert (reply.ok, reply.reason) == (False, "socket_protocol_error")
+    assert said in (reply.message or "")
+    assert _lib_outcomes(r) == []
+
+
+STEP = "agentgovern.step.v1"
+STEP_BODY = {"step_type": "plan", "name": "plan", "span_id": "sp-1", "duration_ms": 3, "status": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (
+            {"type": "agentgovern.decision.evaluated.v1", "step": "s", "span_id": "x", "payload": {}},
+            "library event",
+        ),
+        ({"type": STEP, "step": "s", "span_id": "x", "payload": "text"}, "library event"),
+        ({"type": STEP, "step": "s", "span_id": "", "payload": {}}, "span_id"),
+        ({"type": STEP, "step": "Bad Step", "span_id": "x", "payload": {}}, "span_id"),
+        ({"type": STEP, "span_id": "x", "payload": {}}, "span_id"),
+    ],
+)
+def test_a_library_record_that_is_not_a_library_event_is_refused(
+    r: Rig, extra: dict[str, Any], said: str
+) -> None:
+    before = len(r.records())
+    reply = r.pipeline.handle("pre", _lib_frame("record", _lib_action(), **extra))
+    assert (reply.ok, reply.reason) == (False, "socket_protocol_error")
+    assert said in (reply.message or "")
+    assert len(r.records()) == before
+
+
+def test_a_library_record_the_ledger_cannot_take_is_a_retryable_refusal(
+    r: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = _lib_frame("record", _lib_action(), type=STEP, step="step", span_id="sp-1", payload=STEP_BODY)
+
+    def disk_full(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(r.intake, "append", disk_full)
+    refused = r.pipeline.handle("pre", frame)
+    monkeypatch.undo()
+    reply = r.pipeline.handle("pre", frame)
+    assert (refused.ok, refused.reason, refused.recorded) == (False, "audit_sink_error", False)
+    assert reply.ok
+    assert [x["type"] for x in r.records()].count(STEP) == 1
+
+
+def test_a_library_frame_whose_store_read_fails_is_refused_never_answered(
+    r: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The library path never raises: a failure that is not the frame's fault is ``audit_sink_error``."""
+
+    def unreadable(**_kwargs: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(r.intake, "lookup", unreadable)
+    frame = {"library": {"op": "lookup", "observed_at": 1, "session_id": "s1", "span_id": "x", "step": "pre"}}
+    reply = r.pipeline.handle("pre", frame)
+    assert (reply.ok, reply.reason, reply.recorded) == (False, "audit_sink_error", False)
+    assert reply.message == "raised OSError"
+
+
 def test_an_abandoned_sampled_session_still_gets_its_sampling_summary(tmp_path: Path) -> None:
     with rig(tmp_path / "s", config=_sampled_config()) as r:
         pre(r, tool_raw(1), mode="record")

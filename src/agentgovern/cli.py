@@ -447,7 +447,7 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("grant list", "Approve", "List grants.", read=True)
     add("grant revoke", "Approve", "Revoke a grant.", writes=True)
     add("approvers init", "Approve", "Write an approver roster.", writes=True)
-    add("reload", "Approve", "Reload config in running services.", writes=True, handler=_cmd_reload)
+    add("reload", "Approve", "Reload policy in the running daemon.", writes=True, handler=_cmd_reload)
     add("train", "Approve", "Practise approvals on sample requests.", read=True)
     add("conformance approvals", "Approve", "Run the approval conformance suite.", read=True)
     # Credentials
