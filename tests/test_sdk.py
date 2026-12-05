@@ -19,6 +19,7 @@ from agentgovern import builders, sdk
 from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCall, normalize
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
+from agentgovern.intake import library
 from tests.decide.preset_support import assert_preset
 from tests.intake.hook_support import FixedDecider
 
@@ -118,6 +119,25 @@ def test_an_unusable_store_is_a_deny_with_audit_sink_error(tmp_path: Path) -> No
     finally:
         sdk.configure()
     assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "audit_sink_error")
+
+
+class NewerDaemon:
+    """An engine whose writer answers with a reason code this version's registry does not know."""
+
+    def call(self, op: str, **body: Any) -> dict[str, Any]:
+        raise library.LibraryError("reason_from_a_newer_daemon")
+
+
+def test_a_failure_with_an_unknown_reason_code_is_still_a_deny_that_keeps_the_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sdk, "_engine", NewerDaemon)
+    decision = agentgovern.evaluate(make_action())
+    assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "reason_from_a_newer_daemon")
+    assert decision.explanation == "The call was refused."  # no registry summary to show
+    with pytest.raises(agentgovern.Refused) as refused:
+        agentgovern.enforce(make_action())
+    assert refused.value.refusal.code == "reason_from_a_newer_daemon"
 
 
 def test_a_value_that_is_not_an_action_is_a_deny(store: Path) -> None:
