@@ -12,6 +12,7 @@ import pytest
 
 from agentgovern import install
 from agentgovern.config import load_config, parse_toml
+from agentgovern.decide.posture import scaffold
 from agentgovern.errors import AgentgovernError, ExitCode
 from agentgovern.install import (
     PROFILES,
@@ -563,18 +564,108 @@ def _kept_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.strip().startswith("keep ")]
 
 
-def test_uninstall_keeps_policy_init_files_and_names_the_policy_root(project: Path) -> None:
-    """M3-CR-T49-8 (owner decision 2026-12-04): they are the owner's policy, so uninstall keeps them."""
+def _files(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {p.name: (mode_of(p), p.read_bytes()) for p in root.iterdir()}
+
+
+KEEP_SCAFFOLD = "init's policy.toml and posture.cedar stay with them so that policy still loads"
+
+
+def test_uninstall_keeps_policy_init_files_and_inits_scaffold_beside_them(project: Path) -> None:
+    """M3-CR-T49-8 (owner decision 2026-12-04): policy init's files are the owner's policy and load only
+    with a ``policy.toml``, so uninstall also keeps the scaffold the plan wrote into that root and names
+    each file it keeps; it neither removes them nor restores a saved copy over them."""
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    store = project / ".agentgovern"
+    root = store / "policy"
+    _policy_init_files(root)
+    before = _files(root)
+    plan = plan_uninstall(project)
+    assert plan.policy_kept == root
+    assert {u.path for u in plan.policy_kept_files} == {root / "policy.toml", root / "posture.cedar"}
+    assert not [u for u in plan.undo if u.path.is_relative_to(root)]
+    text = render_plan(plan)
+    (line,) = _kept_lines(text)
+    assert line == f"  keep {root}: it holds policy files agentgovern init did not write; {KEEP_SCAFFOLD}"
+    assert f"remove {root / 'policy.toml'}" not in text
+    res = apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    assert _files(root) == before  # every file, its bytes and its mode
+    assert root / "policy.toml" not in res.paths
+    assert not (store / "config.toml").exists()
+    assert not (store / "install").exists()
+    assert root in res.kept
+
+
+def test_uninstall_keeps_an_edited_scaffold_file_instead_of_restoring_its_saved_copy(project: Path) -> None:
+    """A scaffold file that was there before init is restored only when the root holds nothing else."""
+    root = project / ".agentgovern" / "policy"
+    root.mkdir(parents=True)
+    posture_bytes = scaffold("balanced")["posture.cedar"]
+    (root / "posture.cedar").write_bytes(posture_bytes)
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    edited = posture_bytes + b"\n// the owner's edit\n"
+    (root / "posture.cedar").write_bytes(edited)
+    (root / "mine.cedar").write_bytes(b'@id("mine.read")\npermit (principal, action, resource);\n')
+    plan = plan_uninstall(project)
+    actions = {u.path.name: u.action for u in plan.policy_kept_files}
+    assert actions == {"policy.toml": "remove", "posture.cedar": "restore"}
+    backup = next(u.backup for u in plan.policy_kept_files if u.backup is not None)
+    assert backup.is_file()
+    run_uninstall(project)
+    assert (root / "posture.cedar").read_bytes() == edited
+    assert (root / "policy.toml").is_file()
+    assert not backup.exists()  # the saved copy goes with the install record
+    assert not (project / ".agentgovern" / "install").exists()
+
+
+def test_uninstall_names_only_the_scaffold_files_still_there(project: Path) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    _policy_init_files(root)
+    (root / "posture.cedar").unlink()
+    (line,) = _kept_lines(render_plan(plan_uninstall(project)))
+    assert line.endswith("; init's policy.toml stays with them so that policy still loads")
+    run_uninstall(project)
+    assert sorted(p.name for p in root.iterdir()) == ["policy.toml", "tools.cedar", "tools.toml"]
+
+
+def test_uninstall_names_no_scaffold_file_when_none_is_left(project: Path) -> None:
     apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
     root = project / ".agentgovern" / "policy"
     written = _policy_init_files(root)
-    plan = plan_uninstall(project)
-    assert plan.policy_kept == root
-    (line,) = _kept_lines(render_plan(plan))
+    for name in ("policy.toml", "posture.cedar"):
+        (root / name).unlink()
+    (line,) = _kept_lines(render_plan(plan_uninstall(project)))
     assert line == f"  keep {root}: it holds policy files agentgovern init did not write"
-    res = apply_uninstall(plan, is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
-    assert {p.name: p.read_bytes() for p in root.iterdir()} == written  # init's own scaffold is gone
-    assert root in res.kept
+    run_uninstall(project)
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+
+
+def test_uninstall_that_keeps_the_scaffold_can_be_rerun_after_an_interruption(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_init(init(project, posture="balanced"), is_tty=False, yes=True, dry_run=False, confirm=no_confirm)
+    root = project / ".agentgovern" / "policy"
+    _policy_init_files(root)
+    before = _files(root)
+    real_unlink = Path.unlink
+
+    def flaky(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "manifest.json":
+            raise OSError("interrupted")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    with pytest.raises(OSError, match="interrupted"):
+        run_uninstall(project)
+    monkeypatch.undo()
+    assert _files(root) == before
+    plan = plan_uninstall(project)  # the record is still there, and it plans the same keep
+    assert plan.policy_kept == root
+    assert {u.path.name for u in plan.policy_kept_files} == {"policy.toml", "posture.cedar"}
+    run_uninstall(project)
+    assert _files(root) == before
+    assert not (project / ".agentgovern" / "install").exists()
 
 
 def test_uninstall_keeps_a_policy_root_policy_init_made_without_init(project: Path) -> None:
