@@ -12,6 +12,7 @@ import re
 import pytest
 from pydantic import ValidationError
 
+from agentgovern.decide import failure
 from agentgovern.decide import refusal as rf
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import REASON_CODES
@@ -162,16 +163,16 @@ def test_a_policy_ask_is_refused_as_human_approval_required() -> None:
         assert rf.refusal_code(decision(Outcome.ASK, code)) == "human_approval_required"
 
 
-@pytest.mark.parametrize("code", sorted(rf.FAILURE_CODES))
+@pytest.mark.parametrize("code", sorted(failure.ON_ERROR_CODES))
 def test_an_on_error_ask_keeps_its_failure_code(code: str) -> None:
     got = rf.refusal_for(decision(Outcome.ASK, code))
     assert (got.code, got.outcome) == (code, "ask")
     assert rf.refusal_code(decision(Outcome.ASK, code)) == code
 
 
-def test_the_failure_codes_are_the_on_error_cases() -> None:
-    # design/decide.md §8.2: the five DE-7 cases and policy_evaluation_error
-    assert set(rf.FAILURE_CODES) == {
+def test_the_codes_that_keep_their_code_on_ask_are_the_on_error_cases() -> None:
+    # design/decide.md §8.2: the five DE-7 cases and policy_evaluation_error, from the one table
+    assert set(failure.ON_ERROR_CODES) == {
         "engine_unavailable",
         "policy_unavailable",
         "unknown_action",

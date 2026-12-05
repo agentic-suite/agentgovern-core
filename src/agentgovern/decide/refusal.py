@@ -16,8 +16,8 @@ Rules this module keeps:
 * Until approvals exist (0.1.0-M6) an ``ask`` is refused as ``human_approval_required``, except an ask
   that ``[policy] on_error = ask`` made from a failure: it keeps the failure code (Q18).
 
-This module imports no policy code and no Cedar, so the adapters may use it and ``agentgovern.Refused``
-stays cheap to import.
+This module imports no policy loading, no intake and no Cedar (``decide.failure`` is plain data and
+models), so the adapters may use it and ``agentgovern.Refused`` stays cheap to import.
 """
 
 from __future__ import annotations
@@ -27,11 +27,11 @@ from typing import Final
 from pydantic import Field
 
 from agentgovern._model import Model
+from agentgovern.decide.failure import ON_ERROR_CODES
 from agentgovern.decision import Decision, Outcome
 from agentgovern.errors import REASON_CODES
 
 __all__ = [
-    "FAILURE_CODES",
     "RETRYABLE",
     "TEMPLATES",
     "Refusal",
@@ -50,19 +50,6 @@ RETRYABLE: Final = frozenset(
         "session_store_unavailable",
         "daemon_unreachable",
         "daemon_timeout",
-    }
-)
-
-#: The codes ``[policy] on_error`` applies to (§8.2): the five DE-7 cases and ``policy_evaluation_error``.
-#: An ``ask`` with one of them came from a failure, not from a rule, and keeps its code (Q18).
-FAILURE_CODES: Final = frozenset(
-    {
-        "engine_unavailable",
-        "policy_unavailable",
-        "unknown_action",
-        "evaluation_timeout",
-        "session_store_unavailable",
-        "policy_evaluation_error",
     }
 )
 
@@ -178,11 +165,11 @@ def refusal_code(decision: Decision) -> str:
     """The reason code a refusal of ``decision`` shows.
 
     An ``ask`` is refused as ``human_approval_required`` until approvals exist, unless it came from a
-    failure under ``on_error = ask``: then it keeps the failure code, so the operator still sees what
-    failed (Q18). Any other outcome shows its own code.
+    failure under ``on_error = ask`` (a code in ``failure.ON_ERROR_CODES``, §8.2): then it keeps the
+    failure code, so the operator still sees what failed (Q18). Any other outcome shows its own code.
     """
     code = decision.reason_code
-    if decision.outcome is Outcome.ASK and code not in FAILURE_CODES:
+    if decision.outcome is Outcome.ASK and code not in ON_ERROR_CODES:
         return _APPROVAL_CODE
     return code
 
