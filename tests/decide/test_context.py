@@ -29,7 +29,7 @@ from agentgovern.decide.policy.load import Failed, load
 from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.decide.session import StaticSessions
 from agentgovern.decision import Criticality, Outcome, PolicyRef
-from agentgovern.redact import placeholder_count, redact_text
+from agentgovern.redact import DEFAULT_RULES, Rule, placeholder_count, redact_text
 from agentgovern.tool import tool as declare
 
 pytestmark = pytest.mark.req("DE-13", "DE-5", "BX-3")
@@ -566,6 +566,19 @@ def test_a_bare_name_that_is_the_store_in_the_project_is_the_store_scope(target:
     """M3-CR-CTX-5: a target with no ``/`` is a command word, a host or a tool name (``none``) unless,
     taken as a file in the project, it is the store or holds it."""
     assert context.path_scope(target, project=PROJECT, protected=(STORE,)) == want
+
+
+#: What lets a pattern match a ``/``: a negated class, any non-space, non-word or non-digit, a ``/``.
+_SLASH_CAPABLE = re.compile(r"\[\^|\\[SWD]|/")
+
+
+@pytest.mark.parametrize("rule", [r for r in DEFAULT_RULES if r.cls in context._ONE_COMPONENT], ids=str)
+def test_a_one_component_redaction_class_cannot_hide_a_slash(rule: Rule) -> None:
+    """path_scope reads a placeholder of these classes as part of one path component. A rule that could
+    match a ``/`` (or an unescaped ``.`` outside a class, any character) must leave the list."""
+    outside_classes = re.sub(r"\[[^\]]*\]", "", rule.pattern)
+    assert not _SLASH_CAPABLE.search(rule.pattern), rule.id
+    assert not re.search(r"(?<!\\)\.", outside_classes), rule.id
 
 
 @pytest.mark.parametrize("pair", ["fs.write", "fs.delete", "fs.move"])
