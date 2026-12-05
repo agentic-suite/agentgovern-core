@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,7 @@ from agentgovern.context import RunContext, valid_traceparent
 from agentgovern.decide.engine import default_decider
 from agentgovern.errors import AgentgovernError
 from agentgovern.tool import govern_tools
+from tests.decide.preset_support import assert_preset
 
 pytestmark = pytest.mark.req("BX-2")
 
@@ -184,13 +186,15 @@ def test_langchain_tool_declared_through_govern_tools() -> None:
     assert action.ctx.session_id == "t-1"
 
 
-def test_custom_loop_guarded_call_in_five_lines() -> None:
+def test_custom_loop_guarded_call_in_five_lines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("AGENTGOVERN_HOME", str(tmp_path / "store"))  # an empty store, not the user's
+    monkeypatch.delenv("AGENTGOVERN_POLICY_PATH", raising=False)
     # D-65: the four lines below are the whole guarded call (no hand-built agentgovern object).
     ctx = agentgovern.context(agent="my-agent", version="1", session_id="s-1")
     call = {"name": "refund", "args": {"order_id": "o1"}, "id": "c1"}
     action = agentgovern.action_from_tool_call(call, tool=refund, ctx=ctx)
     decision = default_decider().decide(action, ctx)
-    assert (decision.outcome, decision.reason_code) == ("deny", "policy_unavailable")
+    assert_preset(decision)  # an empty store decides with the posture preset
     assert action.ctx.session_id == "s-1"
 
 
