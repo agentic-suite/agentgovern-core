@@ -529,6 +529,38 @@ def test_a_policy_file_nested_too_deep_fails_closed_instead_of_crashing(tmp_path
     assert "brackets deep" in message
 
 
+def test_a_rule_too_deep_for_cedar_to_load_is_policy_unavailable(tmp_path: Path) -> None:
+    """M3-CR-ENG-4: a valid 70-host chain Cedar cannot rebuild is the owner's problem, not our bug."""
+    from agentgovern.decide.policy.check import run_check  # noqa: PLC0415 - the loader's own seam
+    from agentgovern.decide.policy.root import PolicyRoot  # noqa: PLC0415
+
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text(
+        'version = "1"\nposture = "balanced"\ndefault = "deny"\n', encoding="utf-8"
+    )
+    chain = " || ".join(f'context.target == "host{i}.example.com"' for i in range(70))
+    (root / "rules.cedar").write_text(
+        '@id("allow.files") @reason_code("policy_match")\n'
+        'permit (principal, action in Agentgovern::Action::"fs", resource);\n\n'
+        '@id("deny.hosts") @reason_code("policy_match")\n'
+        f'forbid (principal, action in Agentgovern::Action::"http", resource) when {{ {chain} }};\n',
+        encoding="utf-8",
+    )
+    env = {"AGENTGOVERN_POLICY_PATH": str(root)}
+    engine = Engine(tmp_path / "store", settings=Settings(), clock=FakeClock(), env=env)
+    d = decide(engine, make_action("fs", "read"))
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+    (item,) = run_check(PolicyRoot(root, "env"), Settings(), cwd=tmp_path).items
+    assert (item.code, item.exit, item.file, item.line) == (
+        "policy_invalid",
+        ExitCode.USAGE,
+        "rules.cedar",
+        4,
+    )
+    assert "deny.hosts" in item.message
+
+
 def test_the_store_engine_decides_with_the_preset_when_no_policy_is_written(tmp_path: Path) -> None:
     assert_preset(default_decider(tmp_path / "s").decide(make_action("fs", "read"), make_ctx()))
 

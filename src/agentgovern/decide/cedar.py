@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -54,6 +54,10 @@ _BUILD_FAILED = "failed to build request"
 #: Context attributes named as the factor dimension they feed (§4.5); others keep their own name.
 _DIMENSION_OF = {"session": "session_state"}
 _RISK = tuple(Criticality)  # the Cedar context carries risk as 0..4
+#: The deepest a rule's JSON form may nest so that its set can be rebuilt from JSON (§5.2): the
+#: binding reads JSON at most 127 containers deep, and the rebuilt set adds two around each rule.
+#: A chain of about 60 ``||`` or ``&&`` terms reaches it.
+_MAX_JSON_DEPTH = 125
 
 #: The most brackets (``(``, ``[``, ``{``) policy text may nest, the rule's ``when { }`` included.
 #: Measured with cedarpy 4.12.2, Cedar's parser uses about 10 KiB of native stack per bracket: a
@@ -214,9 +218,36 @@ def parse_json(text: str) -> dict[str, Any]:
     check_nesting(text)
     try:
         doc: dict[str, Any] = json.loads(binding.policies_to_json_str(text))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise CedarLoadError([Problem("parse", str(exc))]) from None
+    deep: list[Problem] = []
+    for positional, policy in doc.get("staticPolicies", {}).items():
+        if _json_depth(policy) > _MAX_JSON_DEPTH:  # parsed, but the set could not be rebuilt (§5.2)
+            name = policy.get("annotations", {}).get("id") or positional
+            message = (
+                f"rule {name}: its condition nests too deep for Cedar to load; split it into several rules"
+            )
+            deep.append(Problem("parse", message, name, _index(positional)))
+    if deep:
+        raise CedarLoadError(deep)
     return doc
+
+
+def _json_depth(node: object) -> int:
+    """The containers on the deepest path of a JSON value (a scalar is 0), walked without recursion."""
+    deepest = 0
+    stack: list[tuple[object, int]] = [(node, 1)]
+    while stack:
+        current, level = stack.pop()
+        if isinstance(current, Mapping):
+            children: Iterable[object] = current.values()
+        elif isinstance(current, list):
+            children = current
+        else:
+            continue
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in children)
+    return deepest
 
 
 def _index(positional: str) -> int | None:
@@ -229,21 +260,18 @@ def _reads(policy: Mapping[str, Any]) -> frozenset[str]:
     found: set[str] = set()
     if policy.get("action", {}).get("op") != "All":
         found.add("action")
-
-    def walk(node: object) -> None:
+    stack: list[object] = [policy.get("conditions", [])]  # walked without recursion: conditions nest
+    while stack:
+        node = stack.pop()
         if isinstance(node, Mapping):
             for op in (".", "has"):
                 access = node.get(op)
                 if isinstance(access, Mapping) and access.get("left") == {"Var": "context"}:
                     attr = str(access.get("attr"))
                     found.add(_DIMENSION_OF.get(attr, attr))
-            for value in node.values():
-                walk(value)
+            stack.extend(node.values())
         elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(policy.get("conditions", []))
+            stack.extend(node)
     return frozenset(found)
 
 
@@ -329,7 +357,11 @@ def load_policies(text: str, schema: cedarpy.Schema, *, phase: Phase) -> PolicyH
     if invalid:
         raise CedarLoadError(invalid)
     rebuilt = json.dumps({"staticPolicies": statics, "templates": {}, "templateLinks": []})
-    return PolicyHandle(_binding().PolicySet.from_json_str(rebuilt), rules)
+    try:
+        policies = _binding().PolicySet.from_json_str(rebuilt)
+    except ValueError as exc:  # parse_json refuses what is too deep to rebuild, so this is unexpected
+        raise CedarLoadError([Problem("parse", f"Cedar could not rebuild the policy set: {exc}")]) from None
+    return PolicyHandle(policies, rules)
 
 
 def load_handles(*, schema_text: str, owner_text: str, gate_text: str) -> Handles:

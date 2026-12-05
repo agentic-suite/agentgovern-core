@@ -318,6 +318,49 @@ def test_balanced_statements_do_not_add_up() -> None:
     cedar.check_nesting(rule_when(nest(cedar.MAX_NESTING - 1)) * 50)
 
 
+def hosts(n: int) -> str:
+    """A forbid on ``n`` hosts in one ``||`` chain: valid Cedar, about one level deeper per host."""
+    chain = " || ".join(f'context.target == "host{i}.example.com"' for i in range(n))
+    return (
+        '@id("deny.hosts") @reason_code("policy_match")\n'
+        f'forbid (principal, action in Agentgovern::Action::"http", resource) when {{ {chain} }};\n'
+    )
+
+
+def test_a_rule_too_deep_for_cedar_to_load_is_a_load_problem_naming_it() -> None:
+    """M3-CR-ENG-4: Cedar parses and validates a 70-host chain but cannot rebuild the set from JSON."""
+    allowed = '@id("allow.reads") @reason_code("policy_match") permit (principal, action, resource);\n'
+    with pytest.raises(cedar.CedarLoadError) as err:
+        cedar.load_handles(schema_text=schema.base_text(), owner_text=allowed + hosts(70), gate_text="")
+    (problem,) = err.value.problems
+    assert (problem.kind, problem.policy_id, problem.index) == ("parse", "deny.hosts", 1)
+    assert "deny.hosts" in problem.message
+    assert "too deep" in problem.message
+
+
+def test_a_long_chain_cedar_can_rebuild_still_loads() -> None:
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=hosts(40), gate_text="")
+    assert loaded.owner.rules["deny.hosts"].reads == {"action", "target"}
+
+
+def test_the_rebuild_limit_matches_the_binding() -> None:
+    """The longest ``&&`` chain the binding can rebuild loads; one more term is refused before it."""
+    longest = rule_when(" && ".join(["true"] * 61))
+    assert cedar.load_handles(schema_text=schema.base_text(), owner_text=longest, gate_text="").owner.rules
+    with pytest.raises(cedar.CedarLoadError, match="too deep for Cedar to load"):
+        cedar.parse_json(rule_when(" && ".join(["true"] * 62)))
+
+
+def test_reading_a_rule_does_not_recurse() -> None:
+    """``_reads`` walks the parsed form with its own stack: deeper than Python's recursion limit is fine."""
+    target = {".": {"left": {"Var": "context"}, "attr": "target"}}
+    node: dict[str, Any] = {"Value": True}
+    for _ in range(sys.getrecursionlimit() * 2):
+        node = {"&&": {"left": node, "right": target}}
+    policy = {"action": {"op": "All"}, "conditions": [{"kind": "when", "body": node}]}
+    assert cedar._reads(policy) == {"target"}
+
+
 def test_the_shipped_policy_is_well_inside_the_limits() -> None:
     for path in sorted((PACKAGE / "data" / "policy").rglob("*.cedar")):
         cedar.check_nesting(path.read_text(encoding="utf-8"))
