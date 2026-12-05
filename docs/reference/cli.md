@@ -90,7 +90,7 @@ Installs agentgovern for the project in the current directory: it writes `.agent
 | Flag | What |
 |---|---|
 | `--profile` | `solo` (default), `team`, `compliance` or `ci` |
-| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile. Since M3 it also writes the policy scaffold, `policy.toml` and `posture.cedar`, into `.agentgovern/policy/` through the same plan (see [the policy guide](../guides/policy.md#presets-and-init---posture)). A file there with different bytes is `init_conflict` (exit 2). A profile alone writes no policy files |
+| `--posture` | `strict`, `balanced` or `permissive`; overrides the profile. Since M3 it also writes the policy scaffold, `policy.toml` and `posture.cedar`, into `.agentgovern/policy/` through the same plan (see [the policy guide](../guides/policy.md#presets-and-init---posture)). A file there with different bytes is `init_conflict` (exit 2). So is `AGENTGOVERN_POLICY_PATH` naming a root other than `<store>/policy`, since the engine would read that root and never the scaffold; nothing is written. A profile alone writes no policy files |
 | `--set KEY=VALUE` | sets a config key, repeatable; overrides the profile and `--posture`. The value is read as a TOML scalar, else kept as a string. |
 | `--enforce` | sets `capture.enforce = true` |
 | `--dry-run` | prints the plan, writes nothing; wins over everything else |
@@ -123,7 +123,7 @@ M0 installs no harness hooks. That arrives in M2.
 
 ### `agentgovern uninstall`
 
-Restores every file `init` changed and removes what it created. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
+Restores every file `init` changed and removes what it created. One exception: when the store's policy root (`.agentgovern/policy/`) holds policy files `init` did not write (what `agentgovern policy init` wrote, or your own rules), uninstall keeps them, and also keeps the `policy.toml` and `posture.cedar` that `init --posture` wrote there, so that policy still loads. The plan prints one line naming the policy root and the files it keeps. Flags: `--dry-run`, `--yes`, `--plain`, `--no-color`. It prints the plan first. The consent rules are the same as for `init`.
 
 | Situation | Exit |
 |---|---|
