@@ -82,7 +82,7 @@ Built from the `pytest.mark.req(...)` markers in `tests/`. "M0 part" means the r
 
 ## Requirement to test, 0.1.0-M1
 
-Built from the `pytest.mark.req(...)` markers in `tests/`. The third column names the modules under `src/agentgovern/` that implement the requirement. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part1-foundation-ledger.md#milestone-010-m1--ledger-signing--event-registry).
+Built from the `pytest.mark.req(...)` markers in `tests/`. The third column names the modules under `src/agentgovern/` that implement the requirement. Work items are in the [0.1.0 WBS](../wbs/v0.1.0/wbs-v0.1.0-part1-foundation-ledger.md#milestone-010-m1--ledger-signing--event-registry--done-2026-11-30).
 
 | Requirement | Test files | Scope in M1 |
 |---|---|---|
