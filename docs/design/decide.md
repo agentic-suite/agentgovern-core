@@ -762,27 +762,25 @@ golden flip: case "refund in prod asks" (tests/golden/support.json): expected as
 
 ### 18.1 Budget (local, warm, p99)
 
-Measured by the CI bench job (3.19) on GitHub-hosted runners, CI run 47489213906 at commit 0ae3d100, Python 3.11 to 3.13. At that commit the benchmark measured a test policy (17 owner rules, default ask) with the shipped gate set (9 gate rules). It now measures the shipped balanced preset and gate set (§18.2); these numbers are not yet measured again on it **[CONFIRM]**. Each part is its own distribution, so the parts do not add up to the whole.
+Measured by the CI bench job (3.19) on GitHub-hosted runners, CI run 47498808246 at commit d25117a0, Python 3.11 to 3.13, on the shipped balanced preset and gate set (8 preset rules, 9 gate rules, default ask; §18.2). The results files are committed in `tests/results/bench/` (`decide-<os>-<arch>-py<ver>.json`, `agentgovern.results.v1`), copied from the job's artifacts. Each cell is the range of the three Python versions.
 
 | Step | Budget | Linux x86_64 | macOS arm64 |
 |---|---|---|---|
-| snapshot check (stat fingerprint) | 0.5 ms | 0.05 to 0.06 ms | 0.27 to 0.38 ms |
-| session read (registry) | 2 ms | 0.32 to 0.55 ms | 2.4 to 13.1 ms (over) |
-| context build | 0.5 ms | 0.03 ms | 0.09 to 0.13 ms |
-| Cedar, one pair, both phases | 0.5 ms | 0.18 to 0.27 ms | 0.73 to 1.02 ms (over) |
-| combine, shape, explain | 0.5 ms | 0.04 to 0.06 ms | 0.14 to 0.20 ms |
-| `decide`, one pair | 5 ms | 0.62 to 0.83 ms | 2.0 to 4.7 ms |
-| `decide`, worst shell line (84 distinct pairs) | 50 ms (the `evaluation_timeout` budget, Q17) | 11.9 to 14.5 ms | 40.0 to 74.8 ms (over on one runner) |
-| whole decision, normalize included (G4) | 100 ms (intake §6.4 deadline = DE-8) | 0.71 to 0.93 ms | 2.2 to 5.1 ms |
+| snapshot check (stat fingerprint) | 0.5 ms | 0.03 ms | 0.07 to 0.10 ms |
+| session read (registry) | 2 ms | 0.33 to 0.47 ms | 3.3 to 5.7 ms (over) |
+| context build | 0.5 ms | 0.06 ms | 0.14 to 0.17 ms |
+| Cedar, one pair, both phases | 0.5 ms | 0.26 to 0.41 ms | 0.64 to 0.91 ms (over) |
+| combine, shape, explain | 0.5 ms | 0.07 to 0.10 ms | 0.12 to 0.18 ms |
+| `decide`, one pair | 5 ms | 0.77 to 1.2 ms | 3.7 to 7.2 ms (over) |
+| `decide`, worst shell line (84 distinct pairs) | 50 ms (the `evaluation_timeout` budget, Q17) | 18.2 to 34.6 ms | 35.7 to 59.8 ms (over on one runner) |
+| whole decision, normalize included (G4) | 100 ms (intake §6.4 deadline = DE-8) | 0.93 to 1.38 ms | 3.9 to 7.3 ms |
 | intake, ledger append (K31: ≤ 5 ms), reply | the rest | M2 numbers | M2 numbers |
 
-Not on the budget, measured apart: `cold_load` (a new loader and engine, the policy load and the first decision, in a process that already imported the binding) is 44 to 56 ms p99 on Linux and 83 to 257 ms on macOS; `import_decide` (the decide modules and the binding, in a new interpreter) is 99 to 138 ms on Linux and 252 to 1,580 ms on macOS. The load is not counted against the evaluation budget (§8.3).
+Not on the budget, measured apart: `cold_load` (a new loader and engine, the policy load and the first decision, in a process that already imported the binding) is 47 to 64 ms p99 on Linux and 88 to 226 ms on macOS; `import_decide` (the decide modules and the binding, in a new interpreter) is 131 to 184 ms on Linux and 216 to 412 ms on macOS. Loading is not counted against the evaluation budget (§8.3).
 
-Only G4 is gated. A part at or over its budget is printed "over budget (shown, not gated)". On the macOS runners the session read and the Cedar call are over their part budgets, and on one runner the 84-pair line is over 50 ms; such a decision is `evaluation_timeout`. The macOS numbers vary from run to run more than the Linux ones.
+Only G4 is gated. A part at or over its budget is printed "over budget (shown, not gated)". On the macOS runners the session read, the Cedar call and one-pair `decide` are over their part budgets, and on one runner the 84-pair line is over 50 ms; such a decision is `evaluation_timeout`. The macOS legs counted 3 to 9 `evaluation_timeout` decisions over all passes (21,570 decisions each, the 84-pair pass included); the Linux legs counted none. The macOS numbers vary from run to run more than the Linux ones.
 
 PRD 12 §3 says the decision budget "excludes nothing: normalize, evaluate, budgets, explain", so the G4 number includes normalize.
-
-No results file is committed for these numbers. They are copied from the job's artifacts (`bench-decide-py<version>-<os>`, the `tests/results/bench/` files of each leg), so they break the docs rule that a headline number comes from a committed results file **[CONFIRM]** where the release keeps them.
 
 ### 18.2 Harness
 

@@ -43,7 +43,7 @@ A milestone is **closed** only when all of these hold:
 | 0.1.0-M0 | Foundation, shared base & CLI | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-12-01) |
 | 0.1.0-M1 | Ledger, signing & event registry | [Part 1](wbs-v0.1.0-part1-foundation-ledger.md) | **Done** (2026-11-30) |
 | 0.1.0-M2 | Intake: hooks, daemon, SDK & adapters | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | **Done** (2026-12-04) |
-| 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | Not started |
+| 0.1.0-M3 | Decide: policy engine, policy from tools & refusals | [Part 2](wbs-v0.1.0-part2-intake-decide.md) | **Done** (2026-12-05) |
 | 0.1.0-M4 | Decide: explanations, shadow mode & signed policy | [Part 3](wbs-v0.1.0-part3-controls-supplychain.md) | Not started |
 | 0.1.0-M6 | Approve: lifecycle, card, answers & channels | [Part 4](wbs-v0.1.0-part4-approve.md) | Not started |
 | 0.1.0-M7 | Approve: scenario proof | [Part 4](wbs-v0.1.0-part4-approve.md) | Not started |
@@ -66,7 +66,7 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 | 0.1.0-M0 | 22 (all closed) |
 | 0.1.0-M1 | 24 (all closed) |
 | 0.1.0-M2 | 28 (all closed) |
-| 0.1.0-M3 | 22 |
+| 0.1.0-M3 | 22 (all closed) |
 | 0.1.0-M4 | 11 |
 | 0.1.0-M6 | 27 |
 | 0.1.0-M7 | 8 |
@@ -80,10 +80,11 @@ Every work item ships as a **GitHub issue** under milestone `0.1.0-M<n> <name>` 
 
 ## Progress
 
-0.1.0-M0 done (2026-12-01), 0.1.0-M1 done (2026-11-30), 0.1.0-M2 done (2026-12-04). 0.1.0-M3 is next.
+0.1.0-M0 done (2026-12-01), 0.1.0-M1 done (2026-11-30), 0.1.0-M2 done (2026-12-04), 0.1.0-M3 done (2026-12-05). 0.1.0-M4 is next.
 
 ### Checkpoints
 
+- **2026-12-05 — 0.1.0-M3 done.** All 22 issues closed on `feat-v0.1.0` (CI run 47498808246 at `d25117a0`, 23 of 23 jobs green). Gates: 6443 tests pass, 2 skipped; coverage 98.40%; `ruff`, `mypy --strict`, one-of-each, schema check and `uv lock --check` clean. G2 fault matrix 0 allows; G3 acceptance matrix 100% for the three shipped presets; determinism green over 10,000 fixtures; G4 whole-decision p99 under 7.4 ms on every leg (`tests/results/bench/`); G17 planted flip fails the build. Code review: 49 findings (3 critical, 9 high, 19 medium, 18 low), all fixed with a failing-first test ([codereview-log.md](codereview-log.md#010-m3)). Owner decisions (2026-12-04, 2026-12-05): `reload` stays policy-only and refuses a changed config with `config_ambiguous`; `uninstall` keeps policy files `init` did not write and the scaffold beside them; declared tools stay `Tool` with a `DeclaredTool` parent (schema change made in M3). Carried: config reload is 0.1.1 (#185, AP-73); macOS runners show 3 to 9 `evaluation_timeout` decisions in 21,570 bench decisions, counted over every pass, the 84-pair stress pass included, whose p99 reaches 59.8 ms (decide.md §18.1).
 - **2026-12-04 — 0.1.0-M2 done.** #244 closed on `feat-v0.1.0`: the owner's local Claude Code 2.1.337 capture is in the golden corpus (`a710c8a7`; scrubbed, gitleaks and trufflehog clean, no personal paths); the scrub and replay fixes it led to (`d096679e`); M2-CR-SES-7 and M2-CR-SES-9 fixed against the capture transcripts (`f716b056`). Gates: 4436 tests pass, 2 skipped; coverage 97.89%; `ruff`, `mypy --strict`, one-of-each, schema check and `uv lock --check` clean. Claude Code stays fixture-verified, not run live (design Q24). Fork parent link not captured (design §10, [CONFIRM]). Learnings in [docs/articles/learnings.md](../../articles/learnings.md).
 - **2026-12-04 — 0.1.0-M2 done except #244.** All work items but 2.17's one local Claude Code capture (#244, owner) on `feat-v0.1.0`. Gates: 4414 tests pass, 2 skipped; coverage 97.89%; `ruff`, `mypy --strict`, one-of-each, schema check, `uv lock --check` and library caps (import 2.4 ms, 9 base deps) clean; LangGraph range CI green; schema `agentgovern.action.v2` (keyed `args_digest`). Code review: 82 findings, 62 fixed, 9 decided by the owner, 3 deferred to M3/M6, 2 moved to #244 ([codereview-log.md](codereview-log.md#010-m2)). Claude Code is fixture-verified, not run live (design Q24). Carried: 10-minute paced soak to 0.1.0-M15.
 - **2026-11-30 — 0.1.0-M1 done.** All work items and the eight standing gates on `feat-v0.1.0` (head `6af07ccb`). Gates: 2937 tests pass, 1 skipped; every M1 record module ≥ 95% coverage; `ruff`, `mypy --strict`, one-of-each, schema stewardship and `gitleaks` clean; CI green. Code review: 67 findings, 60 fixed and 7 closed by design or documented ([codereview-log.md](codereview-log.md#010-m1)). Open for the owner: M1-CR-VER-18 (raw-bytes reject digest) and the design §3.3 wording on keyed digests. Carried to M2: call `recover_transactions` at writer start; coverage-window and recorder-state call sites need the daemon; `init` does not record `recorder-installed`; authorization wiring into tool-call events.

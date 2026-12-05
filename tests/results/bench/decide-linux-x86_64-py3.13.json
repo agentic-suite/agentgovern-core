@@ -1,0 +1,442 @@
+{
+  "baselines": [
+    {
+      "metrics": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "snapshot_check_p99",
+          "unit": "ms",
+          "value": "0.5"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "session_read_p99",
+          "unit": "ms",
+          "value": "2"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "context_build_p99",
+          "unit": "ms",
+          "value": "0.5"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "cedar_p99",
+          "unit": "ms",
+          "value": "0.5"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "combine_shape_explain_p99",
+          "unit": "ms",
+          "value": "0.5"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "decide_p99",
+          "unit": "ms",
+          "value": "5"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "decide_84_pairs_p99",
+          "unit": "ms",
+          "value": "50"
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "ci_method": null,
+          "n": 0,
+          "name": "total_p99",
+          "unit": "ms",
+          "value": "100"
+        }
+      ],
+      "name": "budget"
+    }
+  ],
+  "code_rev": "d25117a0379720aa543afc5400609c9628bf5b36",
+  "cost": {
+    "money": "0",
+    "tokens": 0
+  },
+  "does_not_prove": [
+    "latency on other hardware, operating systems or Pythons: measured on linux x86_64, CPython 3.13.18; agentgovern-core 0.1.0.dev0, cedarpy 4.12.2, pydantic 2.14.4, pydantic-core 2.50.5, cryptography 47.0.0, packaging 26.4",
+    "latency with any other policy: the policy measured is the shipped balanced preset and gate set (version agentgovern-0.1.0.dev0, sha256:8be72f90765e7d91ef3c5de4c0ef2a6df2a8bae5243a83b15f8122000d24d3c3, 8 preset rules, 9 gate rules, default ask)",
+    "latency of other calls: the workload is the 3.8 acceptance-matrix calls (tests/fixtures/decide/matrix.toml) in an order shuffled with seed 7",
+    "latency under concurrent load: decisions ran one at a time, in one process",
+    "hook process start-up (published separately, design/intake.md Q6)",
+    "end-to-end harness latency: the timed span is normalize plus Engine.decide; no harness, hook client, daemon socket, intake pipeline or ledger append is in it",
+    "shell lines split by the dispatcher: each matrix call carries one pair, and decide_84_pairs times Engine.decide on an Action built with every pair as a segment",
+    "a cold start in a new process: cold_load is a new policy load and first decision in a process that already imported the binding; import_decide is the import alone",
+    "that the parts add up to the whole: each part is its own distribution, and cedar and combine_shape_explain are re-run on a decision's own requests right after it"
+  ],
+  "experiment": "decide-latency",
+  "generated_at": "2026-12-05T08:23:57Z",
+  "manifest_ref": null,
+  "metrics": [
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "normalize_p50",
+      "unit": "ms",
+      "value": "0.1192"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "normalize_p95",
+      "unit": "ms",
+      "value": "0.1951"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "normalize_p99",
+      "unit": "ms",
+      "value": "0.2234"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decide_p50",
+      "unit": "ms",
+      "value": "0.9161"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decide_p95",
+      "unit": "ms",
+      "value": "0.9614"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decide_p99",
+      "unit": "ms",
+      "value": "1.2152"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "total_p50",
+      "unit": "ms",
+      "value": "1.0412"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "total_p95",
+      "unit": "ms",
+      "value": "1.1323"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "total_p99",
+      "unit": "ms",
+      "value": "1.3840"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "snapshot_check_p50",
+      "unit": "ms",
+      "value": "0.0111"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "snapshot_check_p95",
+      "unit": "ms",
+      "value": "0.0116"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "snapshot_check_p99",
+      "unit": "ms",
+      "value": "0.0285"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "session_read_p50",
+      "unit": "ms",
+      "value": "0.4086"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "session_read_p95",
+      "unit": "ms",
+      "value": "0.4406"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "session_read_p99",
+      "unit": "ms",
+      "value": "0.4626"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "context_build_p50",
+      "unit": "ms",
+      "value": "0.0367"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "context_build_p95",
+      "unit": "ms",
+      "value": "0.0452"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "context_build_p99",
+      "unit": "ms",
+      "value": "0.0642"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "cedar_p50",
+      "unit": "ms",
+      "value": "0.3322"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "cedar_p95",
+      "unit": "ms",
+      "value": "0.3766"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "cedar_p99",
+      "unit": "ms",
+      "value": "0.4019"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "combine_shape_explain_p50",
+      "unit": "ms",
+      "value": "0.0592"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "combine_shape_explain_p95",
+      "unit": "ms",
+      "value": "0.0788"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "combine_shape_explain_p99",
+      "unit": "ms",
+      "value": "0.0971"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 500,
+      "name": "decide_84_pairs_p50",
+      "unit": "ms",
+      "value": "28.5955"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 500,
+      "name": "decide_84_pairs_p95",
+      "unit": "ms",
+      "value": "29.2707"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 500,
+      "name": "decide_84_pairs_p99",
+      "unit": "ms",
+      "value": "30.8707"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 20,
+      "name": "cold_load_p50",
+      "unit": "ms",
+      "value": "61.8099"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 20,
+      "name": "cold_load_p95",
+      "unit": "ms",
+      "value": "62.4232"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 20,
+      "name": "cold_load_p99",
+      "unit": "ms",
+      "value": "62.5339"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10,
+      "name": "import_decide_p50",
+      "unit": "ms",
+      "value": "171.2643"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10,
+      "name": "import_decide_p95",
+      "unit": "ms",
+      "value": "173.9584"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10,
+      "name": "import_decide_p99",
+      "unit": "ms",
+      "value": "173.9584"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decisions_allow",
+      "unit": "decisions",
+      "value": "1989"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decisions_ask",
+      "unit": "decisions",
+      "value": "7805"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 10000,
+      "name": "decisions_deny",
+      "unit": "decisions",
+      "value": "206"
+    },
+    {
+      "ci_high": null,
+      "ci_low": null,
+      "ci_method": null,
+      "n": 21570,
+      "name": "evaluation_timeouts",
+      "unit": "decisions",
+      "value": "0"
+    }
+  ],
+  "models": [],
+  "n": 10000,
+  "schema": "agentgovern.results.v1",
+  "seeds": [
+    7
+  ],
+  "version": "0.1.0.dev0"
+}

@@ -61,7 +61,7 @@
 
 ---
 
-## Milestone 0.1.0-M3 — Decide: policy engine, policy from tools & refusals
+## Milestone 0.1.0-M3 — Decide: policy engine, policy from tools & refusals — **Done (2026-12-05)**
 
 **Goal:** the deterministic decision function `(principal, action, resource, context) → Decision` with six outcomes, Cedar policy loaded, checked and versioned, contextual decisions over environment, data class and the declared tool classes, the mandatory human-gate class, posture presets, a starting policy generated from declared tools, refusals the model can replan around, golden decisions that fail the build when a deny flips, fail-closed on every error, and p99 under 100 ms.
 
@@ -98,12 +98,14 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] All six outcomes demonstrated; acceptance matrix 100% (G3); determinism test green
-- [ ] Fault matrix: zero allows on any failure (G2); p99 < 100 ms in a results file (G4)
-- [ ] A golden deny that flips to allow fails the build (G17); a generated policy loads and checks valid
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
+- [x] All six outcomes demonstrated; acceptance matrix 100% (G3); determinism test green
+- [x] Fault matrix: zero allows on any failure (G2); p99 < 100 ms in a results file (G4)
+- [x] A golden deny that flips to allow fails the build (G17); a generated policy loads and checks valid
 
-**Docs (3.D, planned):** `docs/design/decide.md` · `docs/guides/policy.md` · `docs/reference/cedar-schema.md` · `docs/reference/policy-init.md` · `docs/reference/refusals.md`
+**Status:** every work item is done and its issue closed. Gates: full suite 6443 passed, 2 skipped; coverage 98.40%, every M3 module at 95% or more; `ruff` and `mypy --strict` clean; CI run 47498808246 at `d25117a0` green on all 23 jobs. G2: the fault matrix gives 0 allows. G3: the acceptance matrix matches the oracle 100% for strict, balanced and permissive, each loaded as shipped. Determinism: 10,000 fixtures give the recorded digest. G4: whole-decision p99 0.93 to 1.38 ms on Linux and 3.9 to 7.3 ms on macOS, in the results files in `tests/results/bench/`. G17: a planted golden flip fails the build naming the rule and the case. A policy from `policy init --from-tools` loads and `check` reports it valid. Code review: 49 findings, all fixed ([codereview-log.md](codereview-log.md#010-m3)). `.CI` pushed to `feat-v0.1.0`; `.W` checkpoint in the [index](wbs-v0.1.0-index.md#checkpoints).
+
+**Docs (3.D):** `docs/design/decide.md` · `docs/guides/policy.md` · `docs/reference/cedar-schema.md` · `docs/reference/policy-init.md` · `docs/reference/refusals.md`
 
 ---
 
