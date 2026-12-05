@@ -54,6 +54,12 @@ AgentStatus = Literal["probation", "classified", "retired"]
 #: How long :func:`lookup` waits for a locked database: well inside the 50 ms decide
 #: budget, so a locked registry is ``session_store_unavailable``, not a timeout (design/decide.md §8).
 LOOKUP_TIMEOUT_S = 0.02
+#: How long :class:`AgentRegistry` waits for a locked database by default. Every caller is on a
+#: latency-bound path: the daemon's one intake worker reads and writes run records for each hook frame
+#: (a hook waits 100 ms by default), library mode opens a registry, and the decision path creates a
+#: missing one. A registry held locked longer fails ``store_unwritable`` and the frame is denied; it never
+#: stalls the worker. Its writes take milliseconds, so ordinary contention stays inside the bound.
+BUSY_TIMEOUT_S = 0.05
 
 
 def _invalid(what: str) -> AgentgovernError:
@@ -216,10 +222,17 @@ def lookup(store: Path, agent_id: str, *, timeout: float = LOOKUP_TIMEOUT_S) -> 
 
 
 class AgentRegistry:
-    """SQLite-backed agent registry. Each call opens its own connection, so it is thread safe."""
+    """SQLite-backed agent registry. Each call opens its own connection, so it is thread safe.
 
-    def __init__(self, store_path: Path, clock: Clock | None = None) -> None:
+    ``timeout`` is how long a call waits for a locked database before it fails ``store_unwritable``:
+    :data:`BUSY_TIMEOUT_S` unless a caller off the hook and decide paths chooses to wait longer.
+    """
+
+    def __init__(
+        self, store_path: Path, clock: Clock | None = None, *, timeout: float = BUSY_TIMEOUT_S
+    ) -> None:
         self._clock: Clock = clock if clock is not None else SystemClock()
+        self._timeout = timeout
         ensure_store(store_path)
         ensure_dir(store_path, "registry")
         self._path = registry_db(store_path)
@@ -233,7 +246,7 @@ class AgentRegistry:
         finally:
             os.umask(old)
         uri = f"{self._path.absolute().as_uri()}?mode=rw"
-        return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+        return sqlite3.connect(uri, uri=True, timeout=self._timeout, isolation_level=None)
 
     def _init_db(self) -> None:
         try:
