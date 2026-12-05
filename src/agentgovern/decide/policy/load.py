@@ -15,9 +15,12 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   denies every call ``policy_unavailable`` (``engine_unavailable`` when the fault is ours: the binding,
   the schema or a shipped file). A later good load replaces it. Every error carries file, line and
   column when something names a place (§9.4), and its message passes the redactor.
-* **No policy written (Q3).** A store root with no ``policy.toml``, no ``.cedar`` and no ``tools.toml``
-  applies the ``[policy] posture`` preset, labelled ``source: preset``. An explicit root
-  (``AGENTGOVERN_POLICY_PATH``) never falls back: missing means denied.
+* **No policy written (Q3).** A store root that does not exist, or holds no ``policy.toml``, no
+  ``.cedar`` and no ``tools.toml``, applies the ``[policy] posture`` preset, labelled ``source: preset``.
+  An explicit root (``AGENTGOVERN_POLICY_PATH``) never falls back: missing means denied. A root that
+  is there but cannot be used, and a policy file that is not a regular file (a link, a directory, a
+  fifo), deny ``policy_unavailable``: an unreachable policy is never replaced by the preset or loaded
+  in part.
 * **Events (Q15).** ``policy-loaded`` when a good load has a new hash (or follows a failure),
   ``policy-changed`` (``reviewed: false`` until signed policy, DE-12) when it differs from the last good
   hash, and ``policy-load-failed`` once per distinct failing hash. The loader does no ledger I/O: the
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -252,37 +256,69 @@ class _Load:
             return self._failed()
 
     def _list(self) -> dict[str, Path] | None:
-        """The policy files of the root by name, or None when the posture preset applies (Q3)."""
-        path = self.root.path
-        if not path.is_dir():
-            if self.root.explicit:
-                self.error(
-                    "policy_unavailable", f"the policy path set in {POLICY_PATH_ENV} is not a directory"
-                )
-                return {}
-            return None
-        found: dict[str, Path] = {}
-        extras: list[str] = []
+        """The policy files of the root by name, or None when the posture preset applies (Q3).
+
+        The preset applies only when a store root does not exist, or holds no entry with a policy file
+        name. A root that is there but cannot be used (a dangling link, a link loop, a file, no access)
+        and a policy-named entry that is not a regular file (a link, a directory, a fifo) are the
+        owner's policy, unreachable: ``policy_unavailable``, never the preset and never a partial load.
+        """
+        state = self._root_state()
+        if state != "dir":
+            return None if state == "absent" else {}
         try:
-            entries = sorted(os.scandir(path), key=lambda e: e.name)
+            entries = sorted(os.scandir(self.root.path), key=lambda e: e.name)
         except OSError as exc:
             self.error("policy_unavailable", f"the policy directory cannot be listed ({type(exc).__name__})")
             return {}
-        for entry in entries:
-            name = entry.name
-            if name.startswith("."):
-                continue
-            is_file = entry.is_file()
-            if is_file and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
-                found[name] = Path(entry.path)
-            else:
-                extras.append(name if is_file else f"{name}/")
-        self.extras = tuple(extras)
+        found = self._entries(entries)
+        if self.errors:
+            return found
         if MANIFEST not in found:
             if found or self.root.explicit:
                 self.error("policy_unavailable", f"{MANIFEST} is missing from the policy root", MANIFEST)
                 return found
             return None
+        return found
+
+    def _root_state(self) -> Literal["dir", "absent", "failed"]:
+        """``dir`` when the root is a usable directory (a link to one included), ``absent`` when nothing
+        is at a store root's path (not even a link), ``failed`` (with the error noted) otherwise."""
+        path = self.root.path
+        where = f"the policy path set in {POLICY_PATH_ENV}" if self.root.explicit else "the policy root"
+        try:
+            is_dir = stat.S_ISDIR(os.stat(path).st_mode)
+        except OSError as exc:
+            if not self.root.explicit and _absent(path, exc):
+                return "absent"
+            why = "is not a directory" if self.root.explicit else f"cannot be used ({type(exc).__name__})"
+            self.error("policy_unavailable", f"{where} {why}")
+            return "failed"
+        if not is_dir:
+            self.error("policy_unavailable", f"{where} is not a directory")
+            return "failed"
+        return "dir"
+
+    def _entries(self, entries: Sequence[os.DirEntry[str]]) -> dict[str, Path]:
+        """Policy files by name; other names go to ``extras``. A policy name decides first: such an
+        entry that is not a regular file is an error, never an extra."""
+        found: dict[str, Path] = {}
+        extras: list[str] = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            if not (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
+                extras.append(name if entry.is_file() else f"{name}/")
+            elif _regular(entry):
+                found[name] = Path(entry.path)
+            else:
+                self.error(
+                    "policy_unavailable",
+                    f"{name} is not a regular file (a link, a directory or another kind), so it is not read",
+                    name,
+                )
+        self.extras = tuple(extras)
         return found
 
     def _read(self, name: str, path: Path) -> bytes | None:
@@ -528,6 +564,27 @@ class _Load:
 
 def _index(positional: str) -> int:
     return int(positional.removeprefix("policy"))
+
+
+def _absent(path: Path, exc: OSError) -> bool:
+    """True when nothing is at ``path``: not even a link (``lstat``). A dangling link is there."""
+    if not isinstance(exc, FileNotFoundError):
+        return False
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _regular(entry: os.DirEntry[str]) -> bool:
+    """A regular file itself, not through a link (``lstat``)."""
+    try:
+        return entry.is_file(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def _same_rules(statements: Sequence[Statement], doc: Mapping[str, Any]) -> bool:

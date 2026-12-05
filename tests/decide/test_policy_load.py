@@ -39,6 +39,7 @@ from agentgovern.record.events.definitions_decide import (
     PolicyChanged,
     PolicyLoaded,
     PolicyLoadFailed,
+    RootKind,
 )
 from agentgovern.record.events.registry import EventPayload, default_registry
 from tests.canary import CANARIES
@@ -200,6 +201,86 @@ def test_rule_files_without_a_manifest_are_refused_not_replaced_by_the_preset(tm
     assert (err.code, err.file, err.line) == ("policy_unavailable", "policy.toml", None)
 
 
+# ---- a root or a policy file that is there but cannot be used (§8.4) ------------------------------
+
+
+def _unusable_root(kind: str, tmp_path: Path) -> Path:
+    """``<store>/policy`` present but unusable: a dangling link, a link loop, a regular file, or a
+    directory whose policy files are all dangling links."""
+    root = tmp_path / "store" / "policy"
+    root.parent.mkdir(parents=True)
+    if kind == "dangling link":
+        root.symlink_to(tmp_path / "unmounted")
+    elif kind == "link loop":
+        root.symlink_to(root)
+    elif kind == "regular file":
+        root.write_text("not a directory\n", encoding="utf-8")
+    else:
+        root.mkdir()
+        for name in ("policy.toml", "rules.cedar"):
+            (root / name).symlink_to(tmp_path / "gone" / name)
+    return root
+
+
+@pytest.mark.parametrize("kind", ["dangling link", "link loop", "regular file", "dangling policy files"])
+@pytest.mark.parametrize("posture", ["balanced", "permissive"])
+def test_a_store_root_that_is_there_but_unusable_denies_instead_of_the_preset(
+    tmp_path: Path, kind: str, posture: str
+) -> None:
+    """Only a root that does not exist means "no policy written" (Q3); anything else that cannot be
+    read is the owner's policy, unreachable, so every call is denied (§8.4)."""
+    root = _unusable_root(kind, tmp_path)
+    failed = _failed(load(_store_root(root), Settings(posture=posture)))
+    assert failed.code == "policy_unavailable"
+    assert {e.code for e in failed.errors} == {"policy_unavailable"}
+    assert all(str(tmp_path) not in e.message for e in failed.errors)
+    d = _decide_with(root, tmp_path, "fs", "read", kind="store")
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+
+
+def test_a_store_root_that_links_to_a_good_directory_loads_it(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "policy").symlink_to(_copy(GOOD, tmp_path, "checkout"))
+    snap = _ok(load(_store_root(store / "policy"), SETTINGS))
+    assert snap.source == "files"
+
+
+def _policy_file(kind: str, path: Path, tmp_path: Path) -> None:
+    if kind == "dangling link":
+        path.symlink_to(tmp_path / "share" / path.name)
+    elif kind == "link to a file outside the root":
+        target = tmp_path / "share" / path.name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(
+            '@id("deny.delete") @reason_code("policy_match")\n'
+            'forbid (principal, action == Agentgovern::Action::"fs.delete", resource);\n',
+            encoding="utf-8",
+        )
+        path.symlink_to(target)
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+
+
+@pytest.mark.parametrize("kind", ["dangling link", "link to a file outside the root", "directory", "fifo"])
+def test_a_policy_file_that_is_not_a_regular_file_refuses_the_load(tmp_path: Path, kind: str) -> None:
+    """A rule file that cannot be read is never dropped as an extra, which would load the rest of the
+    policy as a partial one; a link may lead outside the protected root, so it is refused too."""
+    root = _rules_root(
+        tmp_path, '@id("allow.all") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+    )
+    _policy_file(kind, root / "deny.cedar", tmp_path)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    assert failed.code == "policy_unavailable"
+    ((err),) = failed.errors
+    assert (err.code, err.file) == ("policy_unavailable", "deny.cedar")
+    assert "deny.cedar/" not in failed.extras
+    d = _decide_with(root, tmp_path, "fs", "delete")
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+
+
 # ---- AGENTGOVERN_POLICY_PATH (Q2) -----------------------------------------------------------------
 
 
@@ -348,8 +429,9 @@ def _rules_root(tmp_path: Path, rules: str) -> Path:
     return root
 
 
-def _decide_with(root: Path, tmp_path: Path, domain: str, verb: str) -> Any:
-    engine = Engine(tmp_path / "store", settings=SETTINGS, source=PolicyLoader(_env_root(root), SETTINGS))
+def _decide_with(root: Path, tmp_path: Path, domain: str, verb: str, *, kind: RootKind = "env") -> Any:
+    source = PolicyLoader(PolicyRoot(root, kind), SETTINGS)
+    engine = Engine(tmp_path / "store", settings=SETTINGS, source=source)
     return engine.decide(make_action(domain, verb), make_ctx())
 
 
