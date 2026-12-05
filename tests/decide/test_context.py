@@ -582,6 +582,25 @@ def test_permissive_denies_redacted_home_and_bare_spellings_of_the_store(tmp_pat
         assert (decision.outcome, decision.matched_rule) == (Outcome.DENY, "gate.self_protect"), target
 
 
+@pytest.mark.parametrize(
+    ("stored", "spelled"),
+    [
+        ("\u0390", "\u0399\u0308\u0301"),  # iota with dialytika and tonos; capital iota + two marks
+        ("\u03b0", "\u03a5\u0308\u0301"),  # the same for upsilon
+        ("\u1e9e", "ss"),  # capital sharp s folds to "ss"
+        ("A\u030a", "\u212b"),  # A + ring above; the angstrom sign
+    ],
+)
+def test_canonically_equal_caseless_spellings_of_the_store_match(stored: str, spelled: str) -> None:
+    """M3-CR-CTX-6: a case- and normalization-insensitive disk (APFS) sees these as one directory.
+    casefold can leave a decomposed sequence, so the fold is NFD(casefold(NFD(x))), Unicode's canonical
+    caseless match."""
+    store = f"/srv/{stored}/.agentgovern"
+    target = f"/srv/{spelled}/.agentgovern/policy/posture.cedar"
+    assert context.path_scope(target, project=PROJECT, protected=(store,)) == "store"
+    assert context.path_scope(f"/srv/{spelled}", project=PROJECT, protected=(store,)) == "store"
+
+
 def test_the_policy_root_is_protected_like_the_store() -> None:
     assert (
         context.path_scope("/etc/agentgovern/policy/x.cedar", project=PROJECT, protected=(STORE,))

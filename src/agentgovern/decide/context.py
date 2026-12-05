@@ -113,8 +113,12 @@ def _within(path: str, root: str) -> bool:
 
 
 def _fold(path: str) -> str:
-    """Case and Unicode form folded, as a case-insensitive, normalization-insensitive disk sees it."""
-    return unicodedata.normalize("NFC", path).casefold()
+    """Case and Unicode form folded, as a case-insensitive, normalization-insensitive disk sees it.
+
+    Unicode's canonical caseless match, NFD(casefold(NFD(x))): casefold alone can leave a sequence that
+    another spelling of the same name has composed (U+0390, and U+0399 U+0308 U+0301).
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
 
 
 def _redacted_form(component: str) -> str:
