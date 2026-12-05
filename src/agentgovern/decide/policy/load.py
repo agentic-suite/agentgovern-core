@@ -620,6 +620,20 @@ class PolicyLoader:
             out, self._outbox = self._outbox, []
             return out
 
+    def seed(self, previous: PolicyVersion | None) -> None:
+        """``previous`` given once the holder of the ledger has read it (after a restart, Q15).
+
+        Before any load it is the last good version the next good load is compared with. A loader that
+        loaded before the ledger was read starts over: what it queued is dropped and the next
+        :meth:`current` loads again, so the ledger gets ``policy-loaded`` (and ``policy-changed`` when
+        it differs from ``previous``) for the policy the next recorded decision uses.
+        """
+        with self._lock:
+            self._last_good = previous
+            if self._result is not None:
+                self._result = self._fingerprint = self._last_failed = None
+                self._outbox = []
+
     def _load(self, found: Fingerprint) -> None:
         try:
             result = load(self._root, self._settings, compose=self._compose)
