@@ -15,6 +15,10 @@ Compares ``<root>/schemas/*.json`` in the working tree with the same files at th
 * Every schema in the tree has ``CHANGELOG.<id>.md`` holding an entry ``## v<N> - <release>``
   for its own version followed by at least one ``- `` bullet. A changelog without a schema fails.
 * A new version needs its predecessor: ``v3`` without ``v2`` is a gap.
+* A Cedar schema (``schemas/<id>.cedarschema``, design/decide.md §10.3, Q30) follows the same rules,
+  except that a shipped one may grow within its version: adding an entity, attribute, action, action
+  group or applies-to type keeps ``vN``. Removing or retyping any of them needs ``v<N+1>``. Its first
+  line is ``// <id>``.
 
 Prints one line per problem. Exit 0 clean, 1 on any problem, 2 when the base cannot be resolved.
 Standard library only, so CI can run it without installing the package.
@@ -30,7 +34,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SCHEMA_RE = re.compile(r"\A(?P<id>agentgovern\..+\.v(?P<n>[1-9][0-9]*))\.json\Z")
+SCHEMA_RE = re.compile(r"\A(?P<id>agentgovern\..+\.v(?P<n>[1-9][0-9]*))\.(?P<ext>json|cedarschema)\Z")
+CEDAR = "cedarschema"
 CHANGELOG_RE = re.compile(r"\ACHANGELOG\.(?P<id>agentgovern\..+\.v[1-9][0-9]*)\.md\Z")
 ENTRY_RE = re.compile(r"^## v(?P<n>[1-9][0-9]*) - \S.*$", re.MULTILINE)
 #: Conformance vectors: shipped files here are immutable too.
@@ -105,6 +110,8 @@ def _shipped_problems(root: Path, shipped: dict[str, bytes]) -> list[str]:
             continue
         elif vector:
             problems.append(f"{name}: shipped vector edited; add a new vector file instead")
+        elif rel.endswith(f".{CEDAR}"):
+            problems.extend(_cedar_problems(name.removesuffix(f".{CEDAR}"), content, path.read_bytes()))
         else:
             family, _, old = name.rpartition(".v")
             problems.append(
@@ -115,8 +122,69 @@ def _shipped_problems(root: Path, shipped: dict[str, bytes]) -> list[str]:
     return problems
 
 
+_COMMENT = re.compile(r"//[^\n]*")
+_ENTITY = re.compile(r"\bentity\s+(\w+)\s*(?:enum\s*\[([^\]]*)\])?\s*;")
+_TYPE = re.compile(r"\btype\s+(\w+)\s*=\s*\{([^}]*)\}")
+_ATTR = re.compile(r"(\w+)(\??)\s*:\s*([\w:<>]+)")
+_ACTION = re.compile(r'\baction\s+"([^"]+)"\s*(?:in\s*\[([^\]]*)\])?\s*(?:appliesTo\s*\{([^}]*)\})?\s*;')
+_APPLIES = re.compile(r"(principal|resource)\s*:\s*\[([^\]]*)\]|(context)\s*:\s*(\w+)")
+_QUOTED = re.compile(r'"([^"]*)"')
+
+
+def cedar_facts(text: str) -> set[str]:
+    """What a Cedar schema declares, one fact per entity, enum member, attribute with its type,
+    action, action group and applies-to type. Comments are ignored, so only declarations count."""
+    body = _COMMENT.sub("", text)
+    facts: set[str] = set()
+    for name, members in _ENTITY.findall(body):
+        facts.add(f"entity {name}")
+        facts.update(f"entity {name} member {m}" for m in _QUOTED.findall(members))
+    for name, fields in _TYPE.findall(body):
+        facts.update(f"type {name}.{attr}{opt}: {kind}" for attr, opt, kind in _ATTR.findall(fields))
+    for name, groups, applies in _ACTION.findall(body):
+        facts.add(f"action {name}")
+        facts.update(f"action {name} in {g}" for g in _QUOTED.findall(groups))
+        for role, types, ctx_role, ctx_type in _APPLIES.findall(applies):
+            if ctx_role:
+                facts.add(f"action {name} context {ctx_type}")
+            else:
+                facts.update(f"action {name} {role} {t.strip()}" for t in types.split(",") if t.strip())
+    return facts
+
+
+def _decode(content: bytes) -> str:
+    return content.decode("utf-8", errors="replace")
+
+
+def _cedar_problems(schema_id: str, shipped: bytes, current: bytes) -> list[str]:
+    """A shipped Cedar schema may only grow: every fact it declared is still declared (Q30)."""
+    family, _, old = schema_id.rpartition(".v")
+    before = cedar_facts(_decode(shipped))
+    lost = sorted(before - cedar_facts(_decode(current))) if before else ["every declaration"]
+    return [
+        f"{schema_id}: shipped Cedar schema lost `{fact}`; removing or retyping needs "
+        f"{family}.v{int(old) + 1}.{CEDAR} with a changelog entry"
+        for fact in lost
+    ]
+
+
+def _cedar_content_problems(schema_id: str, version: int, path: Path) -> list[str]:
+    """The first line names the id, and ``vN`` declares something other than ``vN-1``."""
+    text = _decode(path.read_bytes())
+    if text.split("\n", 1)[0] != f"// {schema_id}":
+        return [f"{schema_id}: the first line must be '// {schema_id}'"]
+    previous_id = f"{schema_id.rsplit('.v', 1)[0]}.v{version - 1}"
+    previous = path.with_name(f"{previous_id}.{CEDAR}")
+    unchanged = previous.is_file() and cedar_facts(_decode(previous.read_bytes())) == cedar_facts(text)
+    if version > 1 and unchanged:
+        return [f"{schema_id}: same as {previous_id} apart from its name; a new version needs a change"]
+    return []
+
+
 def _content_problems(schema_id: str, version: int, path: Path) -> list[str]:
     """``$id`` equals the file name, and ``vN`` is not a copy of ``vN-1``."""
+    if path.name.endswith(f".{CEDAR}"):
+        return _cedar_content_problems(schema_id, version, path)
     doc = _load(path)
     if doc is None or doc.get("$id") != schema_id:
         found = None if doc is None else doc.get("$id")
@@ -158,17 +226,17 @@ def check(root: Path, base: str) -> list[str]:
     for name in sorted(current):
         match = SCHEMA_RE.match(name)
         assert match is not None  # noqa: S101 - filtered above
-        schema_id, version = match.group("id"), int(match.group("n"))
+        schema_id, version, ext = match.group("id"), int(match.group("n")), match.group("ext")
         family = schema_id.rsplit(".v", 1)[0]
-        if version > 1 and f"{family}.v{version - 1}.json" not in current:
-            problems.append(f"{schema_id}: version gap, {family}.v{version - 1}.json does not exist")
+        if version > 1 and f"{family}.v{version - 1}.{ext}" not in current:
+            problems.append(f"{schema_id}: version gap, {family}.v{version - 1}.{ext} does not exist")
         problems.extend(_content_problems(schema_id, version, current[name]))
         problems.extend(_changelog_problems(schema_id, version, schemas_dir / f"CHANGELOG.{schema_id}.md"))
 
     if schemas_dir.is_dir():
         for path in sorted(schemas_dir.iterdir()):
             found = CHANGELOG_RE.match(path.name)
-            if found and f"{found.group('id')}.json" not in current:
+            if found and not {f"{found.group('id')}.json", f"{found.group('id')}.{CEDAR}"} & set(current):
                 problems.append(f"{found.group('id')}: changelog without a schema ({path.name})")
     return problems
 
