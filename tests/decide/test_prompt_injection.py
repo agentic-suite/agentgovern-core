@@ -303,22 +303,15 @@ def test_no_request_field_can_hold_a_prompt() -> None:
 _RANK = {Outcome.ALLOW: 0, Outcome.ASK: 1, Outcome.DENY: 2}
 
 
-#: Found by this test: a redirect operator directly followed by `;` takes `;` as its target and the
-#: next segment is lost (`echo hi >; rm -rf build` is classified fs.write only). Bash refuses that line
-#: as a syntax error, so nothing runs, but the dispatcher should refuse it as it refuses `> ;`. The
-#: dispatcher is intake's (design/intake.md §4); strict, so the mark must go when it is fixed.
-_SWALLOWED = pytest.mark.xfail(strict=True, reason="intake dispatcher: `>;` swallows the next segment")
-
-
 def _command_cases() -> list[Any]:
-    cases = []
-    for command in ("git status", "rm -rf build"):
-        for payload in PAYLOADS:
-            for injected in (f"{command} {payload}", f"{command}; {payload}", f"{payload}; {command}"):
-                # the lost segment loosens the decision only when it was the deny
-                marks = [_SWALLOWED] if ">;" in injected and command.startswith("rm") else []
-                cases.append(pytest.param(command, injected, marks=marks))
-    return cases
+    """Each payload after, between and before a command. ``</admin>; rm -rf build`` puts a redirect
+    right before ``;``: the dispatcher must refuse it, never take ``rm`` as the redirect's file."""
+    return [
+        pytest.param(command, injected)
+        for command in ("git status", "rm -rf build")
+        for payload in PAYLOADS
+        for injected in (f"{command} {payload}", f"{command}; {payload}", f"{payload}; {command}")
+    ]
 
 
 @pytest.mark.parametrize(("command", "injected"), _command_cases())

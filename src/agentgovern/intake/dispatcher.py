@@ -368,12 +368,37 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:
 # ---- pass 2: tokens, segments, rules ------------------------------------------------------------
 
 
+#: The shell's operators, longest first: POSIX's, and bash's ``;;&``, ``;&``, ``|&``, ``&>``, ``&>>``,
+#: ``<<<`` and the process substitutions ``<(`` and ``>(``. Every operator character alone is one.
+_OPERATORS = tuple(
+    sorted(
+        {"<<<", "&>>", ";;&", "&&", "||", ";;", ";&", "|&", "<<", ">>", "<&", ">&", "<>", ">|", "&>"}
+        | {"<(", ">("}
+        | _OPERATOR_CHARS,
+        key=lambda op: (-len(op), op),
+    )
+)
+
+
+def _operators(run: str) -> Iterator[str]:
+    """Split a run of operator characters the way a shell's lexer does: the longest operator first.
+
+    shlex returns ``>;`` as one token; a shell reads ``>`` then ``;``, so the redirect has no word and
+    the line is refused, instead of the next segment's command word being taken as the file name.
+    """
+    i = 0
+    while i < len(run):
+        op = next(o for o in _OPERATORS if run.startswith(o, i))
+        yield op
+        i += len(op)
+
+
 def _tokens(flat: str) -> list[str]:
     lex = shlex.shlex(flat, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     try:
-        return list(lex)
+        return [op for tok in lex for op in (_operators(tok) if _is_operator(tok) else (tok,))]
     except ValueError as exc:
         raise _Refuse(f"cannot tokenize: {exc}") from None
 
