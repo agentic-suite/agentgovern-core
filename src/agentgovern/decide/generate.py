@@ -854,8 +854,7 @@ def _patched_inventory(
     expected = {k: v for k, v in parsed.items() if k != "tools"}
     tables = dict(parsed.get("tools", {}))
     tables.update({e.name: e.table() for e in (*updates.values(), *additions)})
-    if tables:
-        expected["tools"] = tables
+    expected["tools"] = tables  # never empty: the plan patches only when it updates or adds an entry
     try:
         written = parse_toml(text)
     except ValueError:  # tomllib.TOMLDecodeError: the owner's form cannot take a new table
