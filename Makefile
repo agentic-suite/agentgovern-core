@@ -31,3 +31,9 @@ check:
 # changelog entry. BASE defaults to the integration branch, then main.
 check-schemas:
 	uv run python scripts/check_schema_changes.py $(if $(BASE),--base $(BASE),)
+
+# Decide latency benchmark, gate G4 (3.19): writes tests/results/bench/decide-<os>-<arch>-py<ver>.json and
+# fails when the p99 of a whole decision is 100 ms or more. Only the CI job's results file counts for G4.
+.PHONY: bench
+bench:
+	uv run python scripts/bench_decide.py
