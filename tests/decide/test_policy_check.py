@@ -319,7 +319,11 @@ def test_without_a_golden_runner_the_golden_path_is_a_note(tmp_path: Path) -> No
 
 
 def test_the_golden_runner_is_found_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert golden_replay() is None  # 3.21 has not shipped it in this tree
+    from agentgovern.testing import golden  # noqa: PLC0415 - the runner 3.21 ships
+
+    assert golden_replay() is golden.replay
+    monkeypatch.setitem(sys.modules, check_mod.GOLDEN_MODULE, None)  # an agentgovern without it
+    assert golden_replay() is None
     fake = types.ModuleType(check_mod.GOLDEN_MODULE)
 
     def replay(_snap: Snapshot, _path: Path) -> list[GoldenResult]:
