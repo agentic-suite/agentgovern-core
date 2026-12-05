@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from agentgovern.canonical import FloatNotAllowedError, canonical_bytes, digest
+from agentgovern.canonical import FloatNotAllowedError, bytes_digest, canonical_bytes, digest
 
 pytestmark = pytest.mark.req("IN-1")
 
@@ -92,3 +92,10 @@ def test_float_error_is_a_value_error_with_guidance() -> None:
 def test_decimal_with_absurd_exponent_is_rejected() -> None:
     with pytest.raises(ValueError, match="exponent"):
         canonical_bytes(Decimal("1E+100000"))
+
+
+def test_bytes_digest_is_sha256_of_the_raw_bytes() -> None:
+    # sha256 of b"abc" (FIPS 180-2 test vector); bytes that are not UTF-8 are hashed as they are.
+    assert bytes_digest(b"abc") == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert bytes_digest(b"\xff\xfe") != bytes_digest(b"\xfe\xff")
+    assert bytes_digest(b"") == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

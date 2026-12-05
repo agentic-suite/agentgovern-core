@@ -103,6 +103,12 @@ def digest(obj: Any) -> str:  # noqa: ANN401 - any JSON-like value
     return "sha256:" + hashlib.sha256(canonical_bytes(obj)).hexdigest()
 
 
+def bytes_digest(data: bytes) -> str:
+    """``"sha256:" + hex`` of ``data`` itself, for content read as bytes (policy files,
+    design/decide.md §10.1). Not a digest of canonical data: the bytes are hashed as they are."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
 def text_sha256(text: str) -> str:
     """Hex SHA-256 of the UTF-8 bytes of ``text`` itself (no JSON quoting), for ids defined as
     ``sha256(text)`` such as the trace id (design/intake.md 10). Not a digest of canonical data."""
