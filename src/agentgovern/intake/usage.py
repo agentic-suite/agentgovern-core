@@ -6,12 +6,15 @@ logged, so no prompt or tool text can reach a record (design/intake.md §11, §1
 
 The transcript format is not a documented contract. A missing or malformed allow-listed field is
 ``None`` (unknown), never zero, and marks the turn as drifted (``gap:transcript-format-drift``).
+The paths and the shapes below were checked against the Claude Code 2.1.337 capture transcripts
+(#244): every assistant line, main and subagent, has all of them.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,8 +43,17 @@ TOKEN_FIELDS: tuple[str, ...] = (
 
 DRIFT_GAP = "gap:transcript-format-drift"
 MAX_LINE_BYTES = 4 * 1024 * 1024  # a longer line is skipped unread
-MAX_TEXT = 128  # cap for model, uuid and timestamp strings
+MAX_TEXT = 128  # longest model id kept
 _CHUNK = 64 * 1024
+
+#: The shape each text field must have (M2-CR-SES-9). A value of any other shape is unknown, so free
+#: text placed in one of these fields (a prompt, a secret) never reaches a record. Model ids allow the
+#: provider forms (``us.anthropic.…-v1:0``, ``…@20250514``) but no spaces.
+_SHAPES: dict[str, re.Pattern[str]] = {
+    "uuid": re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
+    "timestamp": re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})"),
+    "message.model": re.compile(rf"[A-Za-z0-9][A-Za-z0-9._:@/-]{{0,{MAX_TEXT - 1}}}"),
+}
 
 
 @dataclass(frozen=True)
@@ -78,20 +90,28 @@ class UsageRead:
     next_offset: int
 
 
-def _text(value: object) -> str | None:
-    if not isinstance(value, str) or not value:
+def _pick(obj: dict[str, Any]) -> dict[str, Any]:
+    """The value at each ``ALLOW_LIST`` path (``None`` if absent). No other path is ever read (SES-7)."""
+    out: dict[str, Any] = {}
+    for path in ALLOW_LIST:
+        value: Any = obj
+        for part in path.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        out[path] = value
+    return out
+
+
+def _text(path: str, value: object) -> str | None:
+    """``value`` if it has the real shape of ``path`` and nothing in it needs redacting, else unknown."""
+    if not isinstance(value, str) or not _SHAPES[path].fullmatch(value):
         return None
-    return redact_text(value[:MAX_TEXT])
+    return value if redact_text(value) == value else None
 
 
 def _count(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
-
-
-def _dict(value: object) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
 
 
 def extract_turn(line: bytes) -> TurnUsage | None:
@@ -103,18 +123,19 @@ def extract_turn(line: bytes) -> TurnUsage | None:
         obj = json.loads(line)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(obj, dict) or obj.get("type") != "assistant":
+    if not isinstance(obj, dict):
         return None
-    message = _dict(obj.get("message"))
-    usage = _dict(message.get("usage"))
-    turn_id = _text(obj.get("uuid"))
-    model = _text(message.get("model"))
-    tokens = {name: _count(usage.get(name)) for name in TOKEN_FIELDS}
+    fields = _pick(obj)
+    if fields.get("type") != "assistant":
+        return None
+    turn_id = _text("uuid", fields.get("uuid"))
+    model = _text("message.model", fields.get("message.model"))
+    tokens = {name: _count(fields.get(f"message.usage.{name}")) for name in TOKEN_FIELDS}
     drift = turn_id is None or model is None or any(v is None for v in tokens.values())
     return TurnUsage(
         turn_id=turn_id,
         model=model,
-        timestamp=_text(obj.get("timestamp")),
+        timestamp=_text("timestamp", fields.get("timestamp")),
         drift=drift,
         **tokens,
     )

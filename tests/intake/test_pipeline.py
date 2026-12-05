@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid as uuid_mod
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -516,7 +517,12 @@ def _transcript(home: Path, lines: list[dict[str, Any]]) -> Path:
     return path
 
 
-def _turn(uuid: str, tokens: int | None = 5) -> dict[str, Any]:
+def _uid(tag: str) -> str:
+    """A real-shaped transcript uuid (M2-CR-SES-9) for a readable test tag."""
+    return str(uuid_mod.uuid5(uuid_mod.NAMESPACE_URL, tag))
+
+
+def _turn(tag: str, tokens: int | None = 5) -> dict[str, Any]:
     usage = {
         "input_tokens": tokens,
         "output_tokens": 2,
@@ -525,7 +531,7 @@ def _turn(uuid: str, tokens: int | None = 5) -> dict[str, Any]:
     }
     return {
         "type": "assistant",
-        "uuid": uuid,
+        "uuid": _uid(tag),
         "timestamp": "2026-12-03T12:00:00Z",
         "message": {"model": "m", "usage": usage},
     }
@@ -537,7 +543,7 @@ def test_stop_reads_usage_once_per_turn_from_the_offset(r: Rig, monkeypatch: pyt
     path = _transcript(home, [_turn("u1"), _turn("u2")])
     stop = raw_event("Stop", transcript_path=str(path))
     r.pipeline.handle("event", payload(stop, mode="record"))
-    assert [x["payload"]["turn_id"] for x in r.of_type("usage.v1")] == ["u1", "u2"]
+    assert [x["payload"]["turn_id"] for x in r.of_type("usage.v1")] == [_uid("u1"), _uid("u2")]
     r.clock.advance(2)
     r.pipeline.handle("event", payload(stop, mode="record"))
     assert len(r.of_type("usage.v1")) == 2  # nothing new to read
