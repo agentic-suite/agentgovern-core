@@ -58,6 +58,18 @@ def test_a_trailing_statement_without_semicolon_is_kept_unterminated() -> None:
     assert (stmts[1].line, stmts[1].column) == (2, 1)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+def test_a_comment_ends_at_a_carriage_return_as_in_cedar(ending: str) -> None:
+    """Cedar ends a ``//`` comment at ``\\r`` as well as ``\\n``; so does the splitter, or a rule after
+    a lone ``\\r`` would be hidden in a comment the splitter never ends."""
+    text = f"permit (principal, action, resource); // c{ending}forbid (principal, action, resource);\n"
+    assert [s.text for s in split(text)] == [
+        "permit (principal, action, resource);",
+        "forbid (principal, action, resource);",
+    ]
+    assert len(split(text)) == _cedar_count(text)
+
+
 @pytest.mark.parametrize("text", ["", "   \n\t\n", "// only a comment\n// and another", "\n// x;\n"])
 def test_whitespace_and_comments_alone_are_no_statement(text: str) -> None:
     assert split(text) == []
@@ -133,6 +145,33 @@ def test_locate_falls_back_to_the_statement_start() -> None:
     (stmt,) = split('permit (principal, action, resource) when { context.risk == "high" };')
     assert locate(stmt, "the types Long and String are not compatible", _reparse) == 0
     assert locate(stmt, "unexpected token `nowhere`", _reparse) == 0
+
+
+def test_locate_reparses_a_bounded_number_of_prefixes() -> None:
+    """The bad token is the last of many: found with a binary search, not one parse per occurrence
+    (the loader holds its lock while it places an error)."""
+    conditions = " && ".join(["context.risk > 1"] * 1000)
+    (stmt,) = split(f"permit (principal, action, resource) when {{ {conditions} 1 }};")
+    calls: list[str] = []
+
+    def counting(text: str) -> str | None:
+        calls.append(text)
+        return _reparse(text)
+
+    message = _reparse(stmt.text)
+    assert message == "unexpected token `1`"
+    assert locate(stmt, message, counting) == stmt.text.rindex(" 1 }") + 1
+    assert len(calls) <= 12
+
+
+def test_locate_without_reparse_takes_the_first_occurrence() -> None:
+    """A validation message is never a parse error, so the loader places it without reparsing."""
+    (stmt,) = split(
+        "permit (principal, action, resource) "
+        'when { context.enviroment == "a" || context.enviroment == "b" };'
+    )
+    message = "attribute `enviroment` in context for policy `policy0` not found"
+    assert locate(stmt, message, None) == stmt.text.index("enviroment")
 
 
 def test_locate_ignores_tokens_inside_comments() -> None:

@@ -36,20 +36,21 @@ permit (
 )
 when { context.environment == "prod" || context.environment == "unknown" };
 
-// Sends that leave the organization ask: email, every notification channel, and a tool declared as
-// an external send. D-31: external sends (email, chat, webhooks to outside hosts).
+// Sends that leave the organization ask: email, every notification channel, an external-send tool,
+// and any tool declared with the external_send class, whatever pair it names (a webhook declared on
+// http.post). D-31: external sends (email, chat, webhooks to outside hosts); §14.
 @id("gate.external_send")
 @reason_code("human_gate_required")
 @criticality("high")
-permit (
-  principal,
+permit (principal, action, resource)
+when {
   action in [
     Agentgovern::Action::"email.send",
     Agentgovern::Action::"notify",
     Agentgovern::Action::"tool.external_send"
-  ],
-  resource
-);
+  ] ||
+  context.action_class == "external_send"
+};
 
 // Writing, rotating or deleting a secret asks. D-31: secrets write, rotate and revoke.
 @id("gate.secrets_write")
@@ -112,9 +113,9 @@ when {
 permit (principal, action, resource)
 when { context.human_gate == "required" };
 
-// File tools may not change the agentgovern store or the policy root: writes, appends, moves,
-// deletes and permission changes there are denied. Shell commands that write there are not caught
-// (their target is the command word). Q27.
+// File tools may not change the agentgovern store or the policy root: writes, appends, copies,
+// moves, deletes and permission changes there are denied (every fs verb but read, list and stat).
+// Shell commands that write there are not caught (their target is the command word). Q27.
 @id("gate.self_protect")
 @reason_code("policy_match")
 @criticality("critical")
@@ -123,6 +124,7 @@ forbid (
   action in [
     Agentgovern::Action::"fs.write",
     Agentgovern::Action::"fs.append",
+    Agentgovern::Action::"fs.copy",
     Agentgovern::Action::"fs.move",
     Agentgovern::Action::"fs.delete",
     Agentgovern::Action::"fs.chmod"

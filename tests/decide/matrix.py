@@ -14,8 +14,9 @@ How the oracle reads the tables (each reading is named where it is used):
 * "Secret data: any non-read" means a pair outside the §12 Reads group.
 * "HTTP GET: allow-listed hosts": no host allow-list ships in 0.1.0, so no host is allow-listed.
 * Q7 adds declared irreversible and money tools to the gate: `gate.irreversible` matches the declared
-  ``action_class`` irreversible (the §11.1 sketch), `gate.money` the class money. External send is
-  by pair only.
+  ``action_class`` irreversible (the §11.1 sketch), `gate.money` the class money. `gate.external_send`
+  matches the class external_send on any pair too: §14 says the gate set makes money, irreversible and
+  external_send ask, and D-31 names webhooks to outside hosts.
 * Which rule wins among several asks depends on the shipped ``@criticality`` values (§4.2), so the
   oracle accepts any of the ask sources it found; for a deny or an allow the sources are exact.
   A preset's own rules are ``<preset>.<name>`` (the §17.1 example ``balanced.deny_prod_destructive``).
@@ -285,7 +286,9 @@ def gate_asks(case: Case) -> frozenset[str]:
     rules = {
         "gate.destructive_shell": case.pair == "shell.exec_destructive",
         "gate.prod_infra": case.pair in PROD_INFRA and case.environment in PROD_LIKE,
-        "gate.external_send": case.pair in {"email.send", "tool.external_send"} or domain == "notify",
+        "gate.external_send": case.pair in {"email.send", "tool.external_send"}
+        or domain == "notify"
+        or case.action_class == "external_send",
         "gate.secrets_write": case.pair in {"secrets.write", "secrets.rotate", "secrets.delete"},
         "gate.iam": case.pair in {"iam.grant", "iam.issue_token"},
         "gate.money": case.pair in MONEY or case.pair == "tool.money" or case.action_class == "money",
@@ -298,8 +301,9 @@ def gate_asks(case: Case) -> frozenset[str]:
 
 
 def gate_denies(case: Case) -> frozenset[str]:
-    """``gate.self_protect`` (Q27): file-tool writes into the store or the policy root."""
-    writes = {"fs.write", "fs.append", "fs.move", "fs.delete", "fs.chmod"}
+    """``gate.self_protect`` (Q27): file-tool writes into the store or the policy root. A copy into the
+    store is a write there, so every fs verb but read, list and stat is one."""
+    writes = {"fs.write", "fs.append", "fs.copy", "fs.move", "fs.delete", "fs.chmod"}
     return (
         frozenset({"gate.self_protect"})
         if case.pair in writes and case.path_scope == "store"

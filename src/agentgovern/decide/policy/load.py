@@ -9,15 +9,21 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   file, line, column, text and annotations, the manifest, the ``PolicyRef`` and the pins. The loader
   swaps it in one assignment.
 * **Reload (Q13).** Each call compares a stat fingerprint (name, size, mtime_ns, inode of the root
-  and every entry in it); only a change reads again. :meth:`~PolicyLoader.reload` forces a read
-  (``agentgovern reload``, SIGHUP).
+  and every entry in it); only a change reads again. A same-size rewrite in the same timestamp tick
+  keeps that fingerprint, so a policy file whose mtime was within :data:`RACY_NS` of the load is
+  "racy": its bytes are compared with the loaded digest on each call until its tick is past. Files
+  older than that cost a stat only. :meth:`~PolicyLoader.reload` forces a read (``agentgovern
+  reload``, SIGHUP).
 * **Malformed (DE-11).** A failed load gives :class:`Failed`; the engine sees ``Unavailable`` and
   denies every call ``policy_unavailable`` (``engine_unavailable`` when the fault is ours: the binding,
   the schema or a shipped file). A later good load replaces it. Every error carries file, line and
   column when something names a place (§9.4), and its message passes the redactor.
-* **No policy written (Q3).** A store root with no ``policy.toml``, no ``.cedar`` and no ``tools.toml``
-  applies the ``[policy] posture`` preset, labelled ``source: preset``. An explicit root
-  (``AGENTGOVERN_POLICY_PATH``) never falls back: missing means denied.
+* **No policy written (Q3).** A store root that does not exist, or holds no ``policy.toml``, no
+  ``.cedar`` and no ``tools.toml``, applies the ``[policy] posture`` preset, labelled ``source: preset``.
+  An explicit root (``AGENTGOVERN_POLICY_PATH``) never falls back: missing means denied. A root that
+  is there but cannot be used, and a policy file that is not a regular file (a link, a directory, a
+  fifo), deny ``policy_unavailable``: an unreachable policy is never replaced by the preset or loaded
+  in part.
 * **Events (Q15).** ``policy-loaded`` when a good load has a new hash (or follows a failure),
   ``policy-changed`` (``reviewed: false`` until signed policy, DE-12) when it differs from the last good
   hash, and ``policy-load-failed`` once per distinct failing hash. The loader does no ledger I/O: the
@@ -31,7 +37,9 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
@@ -82,6 +90,13 @@ PRESET_LABEL = "agentgovern:presets/{}.cedar"
 SchemaComposer = Callable[[bytes | None], tuple[str, frozenset[str]]]
 Code = Literal["policy_unavailable", "policy_invalid", "engine_unavailable"]
 Fingerprint = tuple[tuple[str, int, int, int], ...]
+
+#: How long after a file's mtime a rewrite may still leave the same mtime: above the coarsest timestamp
+#: granularity a policy root may sit on (FAT 2 s; HFS+ and some network filesystems 1 s; ext4 stamps
+#: from a kernel clock that moves every few milliseconds).
+RACY_NS = 2_000_000_000
+#: The wall clock the racy check reads (file times are wall-clock times); a seam for tests.
+_wall_ns = time.time_ns
 
 _FOR_ACTION = re.compile(r' for Agentgovern::Action::"[^"]*"')
 _FOR_POLICY = re.compile(r"^for policy `[^`]*`, ")
@@ -252,37 +267,69 @@ class _Load:
             return self._failed()
 
     def _list(self) -> dict[str, Path] | None:
-        """The policy files of the root by name, or None when the posture preset applies (Q3)."""
-        path = self.root.path
-        if not path.is_dir():
-            if self.root.explicit:
-                self.error(
-                    "policy_unavailable", f"the policy path set in {POLICY_PATH_ENV} is not a directory"
-                )
-                return {}
-            return None
-        found: dict[str, Path] = {}
-        extras: list[str] = []
+        """The policy files of the root by name, or None when the posture preset applies (Q3).
+
+        The preset applies only when a store root does not exist, or holds no entry with a policy file
+        name. A root that is there but cannot be used (a dangling link, a link loop, a file, no access)
+        and a policy-named entry that is not a regular file (a link, a directory, a fifo) are the
+        owner's policy, unreachable: ``policy_unavailable``, never the preset and never a partial load.
+        """
+        state = self._root_state()
+        if state != "dir":
+            return None if state == "absent" else {}
         try:
-            entries = sorted(os.scandir(path), key=lambda e: e.name)
+            entries = sorted(os.scandir(self.root.path), key=lambda e: e.name)
         except OSError as exc:
             self.error("policy_unavailable", f"the policy directory cannot be listed ({type(exc).__name__})")
             return {}
-        for entry in entries:
-            name = entry.name
-            if name.startswith("."):
-                continue
-            is_file = entry.is_file()
-            if is_file and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX)):
-                found[name] = Path(entry.path)
-            else:
-                extras.append(name if is_file else f"{name}/")
-        self.extras = tuple(extras)
+        found = self._entries(entries)
+        if self.errors:
+            return found
         if MANIFEST not in found:
             if found or self.root.explicit:
                 self.error("policy_unavailable", f"{MANIFEST} is missing from the policy root", MANIFEST)
                 return found
             return None
+        return found
+
+    def _root_state(self) -> Literal["dir", "absent", "failed"]:
+        """``dir`` when the root is a usable directory (a link to one included), ``absent`` when nothing
+        is at a store root's path (not even a link), ``failed`` (with the error noted) otherwise."""
+        path = self.root.path
+        where = f"the policy path set in {POLICY_PATH_ENV}" if self.root.explicit else "the policy root"
+        try:
+            is_dir = stat.S_ISDIR(os.stat(path).st_mode)
+        except OSError as exc:
+            if not self.root.explicit and _absent(path, exc):
+                return "absent"
+            why = "is not a directory" if self.root.explicit else f"cannot be used ({type(exc).__name__})"
+            self.error("policy_unavailable", f"{where} {why}")
+            return "failed"
+        if not is_dir:
+            self.error("policy_unavailable", f"{where} is not a directory")
+            return "failed"
+        return "dir"
+
+    def _entries(self, entries: Sequence[os.DirEntry[str]]) -> dict[str, Path]:
+        """Policy files by name; other names go to ``extras``. A policy name decides first: such an
+        entry that is not a regular file is an error, never an extra."""
+        found: dict[str, Path] = {}
+        extras: list[str] = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            if not _policy_name(name):
+                extras.append(name if entry.is_file() else f"{name}/")
+            elif _regular(entry):
+                found[name] = Path(entry.path)
+            else:
+                self.error(
+                    "policy_unavailable",
+                    f"{name} is not a regular file (a link, a directory or another kind), so it is not read",
+                    name,
+                )
+        self.extras = tuple(extras)
         return found
 
     def _read(self, name: str, path: Path) -> bytes | None:
@@ -400,9 +447,18 @@ class _Load:
         templates: Mapping[str, Any] = doc.get("templates", {})
         if len(statics) + len(templates) != len(unit.statements):
             self.error(
-                "engine_unavailable",
+                unit.code,
                 f"Cedar read {len(statics) + len(templates)} rules where agentgovern found "
-                f"{len(unit.statements)} statements, so their places are unknown",
+                f"{len(unit.statements)} statements, so the file is not loaded; rewrite it with plain "
+                "line endings",
+                unit.label,
+            )
+            return []
+        if not _same_rules(unit.statements, doc):
+            self.error(
+                unit.code,
+                "Cedar reads the rules of this file differently from how agentgovern splits them, so "
+                "the file is not loaded; rewrite it with plain line endings",
                 unit.label,
             )
             return []
@@ -453,7 +509,7 @@ class _Load:
                 continue
             reported.add((index, message))
             name = p.meta.id if p.meta is not None else f"#{index}"
-            self.at(p.unit, p.stmt, locate(p.stmt, message, _reparse), f"rule {name}: {message}")
+            self.at(p.unit, p.stmt, locate(p.stmt, message, None), f"rule {name}: {message}")
         self.errors.sort(key=_error_order)
 
     # ---- outcomes
@@ -519,6 +575,36 @@ class _Load:
 
 def _index(positional: str) -> int:
     return int(positional.removeprefix("policy"))
+
+
+def _absent(path: Path, exc: OSError) -> bool:
+    """True when nothing is at ``path``: not even a link (``lstat``). A dangling link is there."""
+    if not isinstance(exc, FileNotFoundError):
+        return False
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _regular(entry: os.DirEntry[str]) -> bool:
+    """A regular file itself, not through a link (``lstat``)."""
+    try:
+        return entry.is_file(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _same_rules(statements: Sequence[Statement], doc: Mapping[str, Any]) -> bool:
+    """The split statements, joined as validation and the handles join them, are the rules Cedar read
+    in the whole file. The engine evaluates the joined text, so any disagreement fails closed."""
+    try:
+        return cedar.parse_json("\n".join(s.text for s in statements)) == doc
+    except cedar.CedarLoadError:
+        return False
 
 
 def _error_order(e: LoadError) -> tuple[int, str, int, int]:
@@ -587,6 +673,8 @@ class PolicyLoader:
         self._lock = threading.Lock()
         self._fingerprint: Fingerprint | None = None
         self._result: Loaded | None = None
+        #: Policy files loaded within RACY_NS of their mtime: name -> (loaded digest or None, mtime).
+        self._racy: dict[str, tuple[str | None, int]] = {}
         self._last_good = previous
         self._last_failed: str | None = None
         self._outbox: list[EventPayload] = []
@@ -601,17 +689,20 @@ class PolicyLoader:
         return self._result
 
     def current(self) -> Snapshot | Unavailable:
-        """The snapshot to decide with, read again only when the fingerprint changed."""
+        """The snapshot to decide with, read again only when the fingerprint changed or a racy file's
+        bytes differ from what was loaded."""
         with self._lock:
+            since = _wall_ns()
             found = fingerprint(self._root.path)
-            if self._result is None or found != self._fingerprint:
-                self._load(found)
+            if self._result is None or found != self._fingerprint or self._racy_changed(since):
+                self._load(found, since)
             return _for_engine(self._result)
 
     def reload(self) -> Snapshot | Unavailable:
         """Read the root again whatever the fingerprint says (``agentgovern reload``, SIGHUP)."""
         with self._lock:
-            self._load(fingerprint(self._root.path))
+            since = _wall_ns()
+            self._load(fingerprint(self._root.path), since)
             return _for_engine(self._result)
 
     def drain_events(self) -> list[EventPayload]:
@@ -632,15 +723,39 @@ class PolicyLoader:
             self._last_good = previous
             if self._result is not None:
                 self._result = self._fingerprint = self._last_failed = None
+                self._racy = {}
                 self._outbox = []
 
-    def _load(self, found: Fingerprint) -> None:
+    def _load(self, found: Fingerprint, since: int) -> None:
+        """Load, and keep the fingerprint taken before it (a change during the load shows next call).
+        ``since`` is the wall time taken before that fingerprint, so before any byte was read."""
         try:
             result = load(self._root, self._settings, compose=self._compose)
         except Exception as exc:  # the loader never raises into the engine (§8)
             result = _broken(self._root, self._settings, exc)
         previous, self._result, self._fingerprint = self._result, result, found
+        self._racy = _racy(found, result.files, since)
         self._note(previous, result)
+
+    def _racy_changed(self, now: int) -> bool:
+        """Whether a racy file's bytes differ from the bytes loaded (or cannot be compared).
+
+        ``now`` was read before this check reads any file. A file whose mtime is more than
+        :data:`RACY_NS` before ``now`` cannot have been rewritten since with the same mtime without
+        this read seeing it, so once it compares equal it is dropped: from then on stat alone decides.
+        """
+        for name, (digest, mtime) in list(self._racy.items()):
+            if digest is None:
+                return True
+            try:
+                data = (self._root.path / name).read_bytes()
+            except OSError:
+                return True
+            if bytes_digest(data) != digest:
+                return True
+            if mtime < now - RACY_NS:
+                del self._racy[name]
+        return False
 
     def _note(self, previous: Loaded | None, result: Loaded) -> None:
         if isinstance(result, Failed):
@@ -675,6 +790,21 @@ class PolicyLoader:
                 PolicyChanged(from_=self._last_good, to=now, reviewed=False, review="unsigned")
             )
         self._last_good = now
+
+
+def _racy(found: Fingerprint, files: Sequence[FileDigest], since: int) -> dict[str, tuple[str | None, int]]:
+    """The policy files of ``found`` whose mtime is within :data:`RACY_NS` of ``since``, with the
+    digest of the bytes loaded (None when the load did not read the file: it is then read again)."""
+    loaded = {f.path: f.sha256 for f in files}
+    return {
+        name: (loaded.get(name), mtime)
+        for name, _size, mtime, _inode in found[1:]
+        if mtime >= since - RACY_NS and _policy_name(name)
+    }
+
+
+def _policy_name(name: str) -> bool:
+    return not name.startswith(".") and (name in (MANIFEST, TOOLS) or name.endswith(RULES_SUFFIX))
 
 
 def _for_engine(result: Loaded | None) -> Snapshot | Unavailable:

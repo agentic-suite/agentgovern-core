@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from agentgovern.action import load_vocabulary
 from agentgovern.decide import gate
 from agentgovern.decide.engine import Engine, Settings
 from agentgovern.decide.policy.check import render, run_check
@@ -94,6 +95,10 @@ SELF_PROTECT = {"gate.self_protect": "deny"}
         ("external send: every notify", call("notify.chat"), {"gate.external_send"}),
         ("external send: webhook", call("notify.webhook"), {"gate.external_send"}),
         ("external send: declared tool", call("tool.external_send", kind="declared"), {"gate.external_send"}),
+        ("external send: declared class on a webhook pair",
+         call("http.post", kind="declared", action_class="external_send"), {"gate.external_send"}),
+        ("external send: mcp class on a webhook pair",
+         call("http.post", kind="mcp", action_class="external_send"), {"gate.external_send"}),
         ("secrets write", call("secrets.write"), {"gate.secrets_write"}),
         ("secrets rotate", call("secrets.rotate"), {"gate.secrets_write"}),
         ("secrets delete", call("secrets.delete"), {"gate.secrets_write", "gate.irreversible"}),
@@ -118,6 +123,9 @@ SELF_PROTECT = {"gate.self_protect": "deny"}
         ("self protect: write into the store", call("fs.write", target=IN_STORE), SELF_PROTECT),
         ("self protect: chmod in the store", call("fs.chmod", target=IN_STORE), SELF_PROTECT),
         ("self protect: delete in the store", call("fs.delete", target=IN_STORE), SELF_PROTECT),
+        ("self protect: copy into the store", call("fs.copy", target=IN_STORE), SELF_PROTECT),
+        ("self protect: move into the store", call("fs.move", target=IN_STORE), SELF_PROTECT),
+        ("self protect: append in the store", call("fs.append", target=IN_STORE), SELF_PROTECT),
         ("self protect: read in the store", call("fs.read", target=IN_STORE), set()),
         ("self protect: write in the project", call("fs.write", target=IN_PROJECT), set()),
         ("self protect: write outside", call("fs.write", target=OUTSIDE), set()),
@@ -130,6 +138,20 @@ def test_each_gate_row_matches_what_the_table_says(
 ) -> None:
     want = matched if isinstance(matched, dict) else dict.fromkeys(matched, "ask")
     assert gate_matches(open_policy, case) == want, name
+
+
+#: The fs verbs that only look: every other fs verb writes, creates, links or changes metadata at its
+#: target, so it must not reach the store or the policy root (Q27).
+FS_LOOKS_ONLY = frozenset({"read", "list", "stat"})
+
+
+def test_self_protect_covers_every_fs_verb_that_changes_its_target(open_policy: Snapshot) -> None:
+    """Read from the vocabulary, so an fs verb added later is protected or named here on purpose."""
+    verbs = sorted(verb for domain, verb in load_vocabulary().pairs() if domain == "fs")
+    assert set(verbs) > FS_LOOKS_ONLY
+    for verb in verbs:
+        want = {} if verb in FS_LOOKS_ONLY else SELF_PROTECT
+        assert gate_matches(open_policy, call(f"fs.{verb}", target=IN_STORE)) == want, verb
 
 
 def test_the_gate_matches_what_the_oracle_says_on_every_matrix_case(open_policy: Snapshot) -> None:

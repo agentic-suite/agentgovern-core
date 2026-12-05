@@ -7,8 +7,10 @@ bytes, and gives the engine either a snapshot or ``Unavailable`` (never an excep
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
+import time
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -31,12 +33,14 @@ from agentgovern.decide.policy.load import (
 )
 from agentgovern.decide.policy.manifest import PRESET_DEFAULTS
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
+from agentgovern.decide.policy.split import Statement, split
 from agentgovern.decision import Outcome
 from agentgovern.record.events.definitions_decide import (
     FileDigest,
     PolicyChanged,
     PolicyLoaded,
     PolicyLoadFailed,
+    RootKind,
 )
 from agentgovern.record.events.registry import EventPayload, default_registry
 from tests.canary import CANARIES
@@ -198,6 +202,86 @@ def test_rule_files_without_a_manifest_are_refused_not_replaced_by_the_preset(tm
     assert (err.code, err.file, err.line) == ("policy_unavailable", "policy.toml", None)
 
 
+# ---- a root or a policy file that is there but cannot be used (§8.4) ------------------------------
+
+
+def _unusable_root(kind: str, tmp_path: Path) -> Path:
+    """``<store>/policy`` present but unusable: a dangling link, a link loop, a regular file, or a
+    directory whose policy files are all dangling links."""
+    root = tmp_path / "store" / "policy"
+    root.parent.mkdir(parents=True)
+    if kind == "dangling link":
+        root.symlink_to(tmp_path / "unmounted")
+    elif kind == "link loop":
+        root.symlink_to(root)
+    elif kind == "regular file":
+        root.write_text("not a directory\n", encoding="utf-8")
+    else:
+        root.mkdir()
+        for name in ("policy.toml", "rules.cedar"):
+            (root / name).symlink_to(tmp_path / "gone" / name)
+    return root
+
+
+@pytest.mark.parametrize("kind", ["dangling link", "link loop", "regular file", "dangling policy files"])
+@pytest.mark.parametrize("posture", ["balanced", "permissive"])
+def test_a_store_root_that_is_there_but_unusable_denies_instead_of_the_preset(
+    tmp_path: Path, kind: str, posture: str
+) -> None:
+    """Only a root that does not exist means "no policy written" (Q3); anything else that cannot be
+    read is the owner's policy, unreachable, so every call is denied (§8.4)."""
+    root = _unusable_root(kind, tmp_path)
+    failed = _failed(load(_store_root(root), Settings(posture=posture)))
+    assert failed.code == "policy_unavailable"
+    assert {e.code for e in failed.errors} == {"policy_unavailable"}
+    assert all(str(tmp_path) not in e.message for e in failed.errors)
+    d = _decide_with(root, tmp_path, "fs", "read", kind="store")
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+
+
+def test_a_store_root_that_links_to_a_good_directory_loads_it(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "policy").symlink_to(_copy(GOOD, tmp_path, "checkout"))
+    snap = _ok(load(_store_root(store / "policy"), SETTINGS))
+    assert snap.source == "files"
+
+
+def _policy_file(kind: str, path: Path, tmp_path: Path) -> None:
+    if kind == "dangling link":
+        path.symlink_to(tmp_path / "share" / path.name)
+    elif kind == "link to a file outside the root":
+        target = tmp_path / "share" / path.name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(
+            '@id("deny.delete") @reason_code("policy_match")\n'
+            'forbid (principal, action == Agentgovern::Action::"fs.delete", resource);\n',
+            encoding="utf-8",
+        )
+        path.symlink_to(target)
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+
+
+@pytest.mark.parametrize("kind", ["dangling link", "link to a file outside the root", "directory", "fifo"])
+def test_a_policy_file_that_is_not_a_regular_file_refuses_the_load(tmp_path: Path, kind: str) -> None:
+    """A rule file that cannot be read is never dropped as an extra, which would load the rest of the
+    policy as a partial one; a link may lead outside the protected root, so it is refused too."""
+    root = _rules_root(
+        tmp_path, '@id("allow.all") @reason_code("policy_match")\npermit (principal, action, resource);\n'
+    )
+    _policy_file(kind, root / "deny.cedar", tmp_path)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    assert failed.code == "policy_unavailable"
+    ((err),) = failed.errors
+    assert (err.code, err.file) == ("policy_unavailable", "deny.cedar")
+    assert "deny.cedar/" not in failed.extras
+    d = _decide_with(root, tmp_path, "fs", "delete")
+    assert (d.outcome, d.reason_code) == (Outcome.DENY, "policy_unavailable")
+
+
 # ---- AGENTGOVERN_POLICY_PATH (Q2) -----------------------------------------------------------------
 
 
@@ -310,6 +394,31 @@ def test_validation_errors_are_reported_once_per_rule_and_message(tmp_path: Path
     assert "Agentgovern::Action::" not in failed.errors[0].message
 
 
+def test_a_validation_error_is_placed_without_reparsing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Placing a validation error never reparses prefixes: one misspelt attribute read many times
+    once took seconds under the loader's lock."""
+    cond = " || ".join(f'context.enviroment == "v{i}"' for i in range(200))
+    rules = f'@id("a") @reason_code("policy_match") permit (principal, action, resource) when {{ {cond} }};\n'
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text('version = "1"\n', encoding="utf-8")
+    (root / "rules.cedar").write_text(rules, encoding="utf-8")
+    calls: list[str] = []
+    real = load_mod._reparse
+
+    def counting(text: str) -> str | None:
+        calls.append(text)
+        return real(text)
+
+    monkeypatch.setattr(load_mod, "_reparse", counting)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    ((err),) = failed.errors
+    assert (err.line, err.column) == (1, rules.index("enviroment") + 1)
+    assert calls == []
+
+
 def test_error_messages_are_redacted(tmp_path: Path) -> None:
     canary = next(c for c in CANARIES if c.cls == "github-token")
     secret = canary.text.split()[-1]
@@ -320,6 +429,88 @@ def test_error_messages_are_redacted(tmp_path: Path) -> None:
     failed = _failed(load(_env_root(root), SETTINGS))
     assert failed.errors[0].line == 1
     assert canary.marker not in failed.errors[0].message
+
+
+# ---- the rules evaluated are the rules Cedar reads in the file (§9.4) -----------------------------
+
+#: A permit, then a forbid of everything after a comment that a lone CR ends (Cedar ends ``//`` at CR).
+#: The string in the permit holds a newline and a ``;``, so a splitter that ends comments only at LF
+#: still finds two statements, but not the forbid.
+HIDDEN_FORBID = (
+    '@id("a") @reason_code("policy_match") permit (principal, action, resource) '
+    'when { context.target != "" // \r|| "\n;\n\\"" == "" };\n'
+    '// \r@id("f") @reason_code("policy_match") forbid (principal, action, resource);\n'
+)
+HIDDEN_GATE = (
+    '// note\r@human_gate("required")\n'
+    '@id("w") @reason_code("policy_match") permit (principal, action, resource);\n'
+)
+
+
+def _rules_root(tmp_path: Path, rules: str) -> Path:
+    root = tmp_path / "policy"
+    root.mkdir()
+    (root / "policy.toml").write_text('version = "1"\ndefault = "deny"\n', encoding="utf-8")
+    (root / "rules.cedar").write_bytes(rules.encode())
+    return root
+
+
+def _decide_with(root: Path, tmp_path: Path, domain: str, verb: str, *, kind: RootKind = "env") -> Any:
+    source = PolicyLoader(PolicyRoot(root, kind), SETTINGS)
+    engine = Engine(tmp_path / "store", settings=SETTINGS, source=source)
+    return engine.decide(make_action(domain, verb), make_ctx())
+
+
+def test_a_rule_after_a_comment_ended_by_a_carriage_return_is_evaluated(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, HIDDEN_FORBID)
+    snap = _ok(load(_env_root(root), SETTINGS))
+    assert sorted(snap.handles.owner.rules) == sorted(snap.rules) == ["a", "f"]
+    d = _decide_with(root, tmp_path, "fs", "delete")
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "f")
+
+
+def test_an_annotation_after_a_comment_ended_by_a_carriage_return_is_evaluated(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, HIDDEN_GATE)
+    snap = _ok(load(_env_root(root), SETTINGS))
+    assert snap.rules["w"].meta.human_gate
+    assert snap.handles.owner.rules["w"].human_gate
+    d = _decide_with(root, tmp_path, "fs", "read")
+    assert (d.outcome, d.matched_rule) == (Outcome.ASK, "w")
+
+
+def _swap_second(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
+    """Make the splitter disagree with Cedar: drop the second statement, or give it other text."""
+
+    def wrong(source: str) -> list[Statement]:
+        stmts = split(source)
+        if source.startswith("// The human-gate set"):  # the shipped gate is split as usual
+            return stmts
+        if text is None:
+            return stmts[:1]
+        return [stmts[0], dataclasses.replace(stmts[1], text=text)]
+
+    monkeypatch.setattr(load_mod, "split", wrong)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, '@id("b") @reason_code("policy_match") permit (principal, action, resource);'],
+    ids=["count", "content"],
+)
+def test_a_file_the_splitter_reads_differently_from_cedar_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None
+) -> None:
+    """Fail closed: the handles are built from the split statements, so they must be the rules Cedar
+    reads in the whole file. A disagreement is the owner's file to rewrite, not a retry."""
+    root = _rules_root(
+        tmp_path,
+        '@id("a") @reason_code("policy_match") permit (principal, action, resource);\n'
+        '@id("f") @reason_code("policy_match") forbid (principal, action, resource);\n',
+    )
+    _swap_second(monkeypatch, text)
+    failed = _failed(load(_env_root(root), SETTINGS))
+    assert failed.code == "policy_unavailable"
+    assert [(e.code, e.file) for e in failed.errors] == [("policy_invalid", "rules.cedar")]
 
 
 # ---- engine faults are engine_unavailable (§8.4) --------------------------------------------------
@@ -448,6 +639,85 @@ def test_a_new_file_triggers_a_reload(tmp_path: Path) -> None:
     first = loader.current()
     (root / "more.cedar").write_text("// a new, empty rule file\n", encoding="utf-8")
     assert loader.current().policy.hash != first.policy.hash
+
+
+PERMIT_DELETE = (
+    '@id("r") @reason_code("policy_match")\n'
+    'permit (principal, action == Agentgovern::Action::"fs.delete", resource);\n'
+)
+
+
+def _same_tick_rewrite(path: Path, old: bytes, new: bytes) -> None:
+    """Rewrite in place with the same size, and leave the timestamps as they were: what stat shows for
+    a rewrite in the same tick of a coarse filesystem clock (ext4 stamps mtime from a clock that moves
+    every few milliseconds)."""
+    before = path.stat()
+    data = path.read_bytes()
+    assert len(old) == len(new)
+    with path.open("r+b") as handle:
+        handle.write(data.replace(old, new))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ino,
+    )
+
+
+def _age(root: Path, seconds: int = 3600) -> None:
+    """Move every file's mtime back, as for a policy written long before the engine started."""
+    old = time.time_ns() - seconds * 1_000_000_000
+    for path in root.iterdir():
+        os.utime(path, ns=(old, old))
+
+
+def test_a_same_size_rewrite_in_the_tick_of_the_load_is_seen(tmp_path: Path) -> None:
+    root = _rules_root(tmp_path, PERMIT_DELETE)  # written just now, as the owner saves and the agent acts
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    engine = Engine(tmp_path / "store", settings=SETTINGS, source=loader)
+    assert engine.decide(make_action("fs", "delete"), make_ctx()).outcome is Outcome.ALLOW
+    _same_tick_rewrite(root / "rules.cedar", b"permit", b"forbid")
+    d = engine.decide(make_action("fs", "delete"), make_ctx())
+    assert (d.outcome, d.matched_rule) == (Outcome.DENY, "r")
+
+
+def test_a_racy_file_is_compared_until_its_tick_is_past_then_only_stat_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Steady state stays a stat check: a file is read again only while a same-tick rewrite could
+    still hide behind its mtime, and once the window is past it is never read on a check."""
+    root = _rules_root(tmp_path, PERMIT_DELETE)
+    now = [time.time_ns()]
+    monkeypatch.setattr(load_mod, "_wall_ns", lambda: now[0])
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    first = loader.current()
+    reads: list[str] = []
+    real = Path.read_bytes
+
+    def counting(self: Path) -> bytes:
+        reads.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    assert loader.current() is first
+    assert sorted(set(reads)) == ["policy.toml", "rules.cedar"]  # within the window: compared
+    now[0] += load_mod.RACY_NS + 1_000_000_000
+    assert loader.current() is first  # one last comparison past the window
+    reads.clear()
+    assert loader.current() is first
+    assert reads == []
+
+
+def test_files_older_than_the_window_are_not_read_on_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(GOOD, tmp_path)
+    _age(root)
+    loader = PolicyLoader(_env_root(root), SETTINGS)
+    first = loader.current()
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail(f"{self.name} was read"))
+    assert loader.current() is first
 
 
 def test_reload_forces_a_read(tmp_path: Path) -> None:

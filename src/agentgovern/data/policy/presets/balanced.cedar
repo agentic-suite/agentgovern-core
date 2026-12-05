@@ -115,6 +115,7 @@ when {
   ) ||
   context.action_class == "money" ||
   context.action_class == "irreversible" ||
+  context.action_class == "external_send" ||
   context.risk >= 4 ||
   context.human_gate == "required"
 };

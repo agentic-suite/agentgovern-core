@@ -25,7 +25,7 @@ from agentgovern.decide.engine import Engine, Settings
 from agentgovern.decide.policy.annotations import REASON_CODES
 from agentgovern.decide.policy.check import render, run_check
 from agentgovern.decide.policy.manifest import PRESET_DEFAULTS, parse_manifest
-from agentgovern.decide.policy.root import PolicyRoot
+from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
 from agentgovern.decide.policy.split import split
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError, ExitCode
@@ -84,6 +84,10 @@ def test_check_is_clean_on_each_preset(name: str, tmp_path: Path) -> None:
     assert f"the {name} preset applies" in render(report, cwd=tmp_path)
 
 
+#: A webhook tool declared ``external_send`` on a pair outside the gate's list (§14, D-31).
+WEBHOOK = call("http.post", kind="declared", action_class="external_send")
+
+
 @pytest.mark.parametrize(
     ("name", "case", "outcome", "rule"),
     [
@@ -102,6 +106,9 @@ def test_check_is_clean_on_each_preset(name: str, tmp_path: Path) -> None:
         ("permissive", call("shell.exec"), Outcome.ALLOW, "permissive.allow_all"),
         ("permissive", call("secrets.read"), Outcome.DENY, "permissive.deny_secret_read"),
         ("permissive", call("email.send"), Outcome.ASK, "gate.external_send"),
+        ("strict", WEBHOOK, Outcome.ASK, "gate.external_send"),
+        ("balanced", WEBHOOK, Outcome.ASK, "gate.external_send"),
+        ("permissive", WEBHOOK, Outcome.ASK, "gate.external_send"),
     ],
 )
 def test_presets_decide_as_the_table_says(
@@ -278,6 +285,56 @@ def test_a_linked_policy_directory_is_refused(project: Path, tmp_path: Path) -> 
     (store / "policy").symlink_to(tmp_path / "elsewhere")
     with pytest.raises(AgentgovernError):
         _init(project)
+
+
+def test_init_posture_refuses_when_the_env_names_another_policy_root(project: Path, tmp_path: Path) -> None:
+    """The engine reads ``AGENTGOVERN_POLICY_PATH`` first (§9.1), so a scaffold in ``<store>/policy``
+    would never be read; and the install plan writes only inside the project, so init refuses."""
+    elsewhere = tmp_path / "shared" / "policy"
+    with pytest.raises(AgentgovernError) as err:
+        plan_init(
+            project_dir=project,
+            profile="solo",
+            posture="strict",
+            overrides={},
+            env={POLICY_PATH_ENV: str(elsewhere)},
+        )
+    assert err.value.reason == "init_conflict"
+    assert err.value.code == ExitCode.USAGE
+    message = err.value.message
+    assert f"{POLICY_PATH_ENV} is set to {elsewhere}" in message
+    assert str(project / ".agentgovern" / "policy") in message
+    assert "Nothing was written." in message
+    assert message.endswith(".")
+    assert not (project / ".agentgovern").exists()
+    assert not elsewhere.exists()
+
+
+@pytest.mark.parametrize("named", ["", "store root"])
+def test_init_posture_goes_ahead_when_the_env_is_empty_or_names_the_store_root(
+    project: Path, named: str
+) -> None:
+    root = project / ".agentgovern" / "policy"
+    env = {POLICY_PATH_ENV: str(root) if named else ""}
+    plan = plan_init(project_dir=project, profile="solo", posture="strict", overrides={}, env=env)
+    assert {root / "policy.toml", root / "posture.cedar"} <= {w.path for w in plan.writes}
+
+
+def test_init_without_posture_does_not_mind_the_env_root(project: Path, tmp_path: Path) -> None:
+    env = {POLICY_PATH_ENV: str(tmp_path / "shared" / "policy")}
+    plan = plan_init(project_dir=project, profile="solo", posture=None, overrides={}, env=env)
+    assert not [w for w in plan.writes if "policy" in w.path.parts]
+
+
+def test_cli_init_posture_refuses_when_the_env_names_another_root(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(project)
+    monkeypatch.setattr("agentgovern.cli._stdin_is_tty", lambda: False)
+    monkeypatch.setenv(POLICY_PATH_ENV, str(tmp_path / "shared" / "policy"))
+    assert main(["init", "--yes", "--posture", "strict"]) == ExitCode.USAGE
+    assert f"{POLICY_PATH_ENV} is set to" in capsys.readouterr().err
+    assert not (project / ".agentgovern").exists()
 
 
 def test_cli_init_posture_writes_the_scaffold(
