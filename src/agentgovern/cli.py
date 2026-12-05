@@ -383,7 +383,7 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
         "Check policy files.",
         read=True,
         handler=_cmd_check,
-        options=(("--strict", "strict mode (PRD 19)"),),
+        options=(("--strict", "also count files the policy root ignores as findings"),),
         values=(("--policy", _POLICY_ROOT_HELP, False),),
     )
     add(
