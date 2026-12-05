@@ -813,3 +813,56 @@ def test_ansi_c_quoting_without_a_backslash_reads_like_single_quotes() -> None:
     assert parse("echo \\$'a'; ls").segments == (("shell", "exec_readonly"), ("fs", "list"))
     assert parse("echo 'a$'\\''b'; ls").segments == (("shell", "exec_readonly"), ("fs", "list"))
     assert parse("cat <<EOF\n$'\\'\nEOF\nls").segments == (("fs", "read"), ("fs", "list"))  # body text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<EOF+x\nEOF+x\nrm -rf build\nEOF\n",  # the delimiter is the whole word, `EOF+x`
+        "cat <<EOF:x\nEOF:x\nrm -rf build\nEOF\n",
+        "cat <<EOF/x\nEOF/x\nrm -rf build\nEOF\n",
+        "cat <<EOF@x\nEOF@x\nrm -rf build\nEOF\n",
+        "cat << EOF+x\nEOF+x\nrm -rf build\nEOF\n",
+        "cat <<-EOF+x\n\tEOF+x\nrm -rf build\nEOF\n",
+        'cat <<E"OF"\nEOF\nrm -rf build\nE\n',  # quotes are removed: the delimiter is `EOF`
+        "cat <<E\\OF\nEOF\nrm -rf build\nE\n",
+        "cat <<'E'OF\nEOF\nrm -rf build\nE\n",
+        'cat <<"E"OF\nEOF\nrm -rf build\nE\n',
+        "cat <<EOF \r; rm -rf build\nEOF\n",  # the body starts after the newline, not after the CR
+        "cat <<EOF\r; rm -rf build\nEOF\r\n",  # a CR is part of the word: the delimiter is `EOF\r`
+        "cat <<EOF\r\nx\r\nEOF\r\nrm -rf build\n",  # CRLF lines: `EOF\r` ends it
+    ],
+)
+def test_a_heredoc_delimiter_is_the_word_the_shell_reads(command: str) -> None:
+    """M3-CR-REF-3: the body ends at the line the shell ends it at, so nothing after it is skipped."""
+    p = parse(command)
+    assert p.refused is None, p.refused
+    assert p.pair == DESTRUCTIVE, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(( y = 1 <<x ))\nrm -rf build\nx\n",  # bash, zsh and ksh: a shift; dash: a heredoc
+        "((y=1<<x))\nrm -rf build\nx\n",
+        "for ((i=0; i<<x; i++)); do :; done\nrm -rf build\nx\n",
+        "echo $[1 <<x]\nrm -rf build\nx\n",
+        "(( y = 1 << 2 ))\nrm -rf build\n2\n",
+    ],
+)
+def test_a_shift_inside_arithmetic_is_refused_not_read_as_a_heredoc(command: str) -> None:
+    """M3-CR-REF-3: `<<` inside `(( ))` or `$[ ]` is a shift to some shells and a heredoc to others."""
+    p = parse(command)
+    assert p.pair == REFUSED, command
+    assert p.refused == "<< inside (( )) or $[ ], which shells read differently"
+
+
+def test_heredoc_delimiters_are_read_like_the_shell_reads_them() -> None:
+    assert parse('cat <<E"OF"\n$(rm -rf /)\nEOF\nls').segments == (("fs", "read"), ("fs", "list"))
+    assert parse("cat <<EOF+x\n$(rm -rf /)\nEOF+x").pair == DESTRUCTIVE  # unquoted: it runs
+    assert parse("cat <<1\nrm -rf /\n1\nls").segments == (("fs", "read"), ("fs", "list"))
+    assert parse("cat <<1\n'\n1\nrm -rf build\n'\n").pair == REFUSED  # rm then an open quote
+    assert parse("cat <<EOF;ls\nhi\nEOF").segments == (("fs", "read"), ("fs", "list"))
+    assert parse("echo $((1 << 2))\nls").segments == (("shell", "exec_readonly"), ("fs", "list"))
+    for command in ("cat <<$x\n$x\nls", "cat <<E`x`\nE`x`\nls", "cat <<#x\n#x\nls", 'cat <<"E\\"F"\nx'):
+        assert parse(command).refused == "a heredoc delimiter this parser does not read", command
