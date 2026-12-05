@@ -34,6 +34,9 @@ How a case is replayed:
 * Offline and deterministic: no daemon, no ledger, no registry, no network, the fake clock, and fixed
   ids. The project is :data:`PROJECT` and the store :data:`STORE`; they are names only, never read, so
   a relative path in a case's arguments is a path in the project.
+
+PYTEST_DONT_REWRITE: this module has no ``assert`` for pytest to rewrite, so a suite that imports it
+before pytest loads it as a plugin gets no warning.
 """
 
 from __future__ import annotations
