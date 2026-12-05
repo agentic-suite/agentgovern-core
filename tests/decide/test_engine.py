@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -452,14 +453,37 @@ def test_default_decider_is_one_engine_per_store(tmp_path: Path) -> None:
     assert a.store == (tmp_path / "a").absolute()
 
 
-def test_default_decider_is_safe_across_threads(tmp_path: Path) -> None:
+def test_default_decider_is_safe_across_threads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eight threads ask for one store at the same moment and exactly one Engine is built (§16).
+
+    Building is slowed and the threads start together, so a check-then-set without the lock builds
+    several (M3-CR-ENG-7: without both, the test passed with the lock removed).
+    """
+    built: list[Engine] = []
+    plain_init = Engine.__init__
+
+    def slow_init(self: Engine, *args: Any, **kwargs: Any) -> None:
+        time.sleep(0.02)
+        plain_init(self, *args, **kwargs)
+        built.append(self)
+
+    monkeypatch.setattr(Engine, "__init__", slow_init)
+    monkeypatch.setattr(engine_mod, "_ENGINES", {})
+    together = threading.Barrier(8)
     got: list[Engine] = []
-    threads = [threading.Thread(target=lambda: got.append(default_decider(tmp_path / "t"))) for _ in range(8)]
+
+    def ask() -> None:
+        together.wait()
+        got.append(default_decider(tmp_path / "t"))
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert len({id(e) for e in got}) == 1
+    assert len(got) == 8
+    assert len(built) == 1
+    assert {id(e) for e in got} == {id(built[0])}
 
 
 def test_default_decider_resolves_the_store_like_library_mode(
