@@ -104,7 +104,8 @@ def _lines(text: str) -> dict[tuple[str, ...], int]:
     return found
 
 
-def _syntax(exc: ValueError) -> ManifestProblem:
+def syntax_problem(exc: ValueError) -> ManifestProblem:
+    """A TOML syntax error as a problem, with its line and column when the parser gives them."""
     message = str(exc)
     at = _AT.search(message)
     if at:
@@ -200,7 +201,7 @@ def parse_manifest(text: str) -> Manifest:
     try:
         data = parse_toml(text)
     except ValueError as exc:  # tomllib.TOMLDecodeError
-        raise ManifestError([_syntax(exc)]) from None
+        raise ManifestError([syntax_problem(exc)]) from None
     r = _Reader(text)
     for key in data:
         if key not in _TOP:

@@ -54,6 +54,8 @@ from agentgovern.decide.policy.manifest import (
 )
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot, resolve_root
 from agentgovern.decide.policy.split import Statement, find, locate, position, split
+from agentgovern.decide.policy.tools import TOOLS, ToolsError
+from agentgovern.decide.policy.tools import compose as compose_tools
 from agentgovern.decision import Outcome, PolicyRef
 from agentgovern.record.events.definitions_decide import (
     FileDigest,
@@ -70,24 +72,19 @@ if TYPE_CHECKING:
     from agentgovern.decide.engine import Settings
     from agentgovern.record.events.registry import EventPayload
 
-TOOLS = "tools.toml"
 RULES_SUFFIX = ".cedar"
 #: Labels of the shipped files, so that an error in one is never taken for an owner file.
 GATE_LABEL = "agentgovern:gate.cedar"
 PRESET_LABEL = "agentgovern:presets/{}.cedar"
 
-#: ``compose(tools.toml bytes or None) -> (schema text, declared tool names)``. The default composes
-#: nothing (the base schema, no declared tools); declared-tool composition is WBS 3.8 and 3.22 (§6.3).
+#: ``compose(tools.toml bytes or None) -> (schema text, declared tool names)``. The default reads the
+#: inventory in ``tools.toml`` and composes the ``DeclaredTool`` enum into the base schema (§6.3, Q12).
 SchemaComposer = Callable[[bytes | None], tuple[str, frozenset[str]]]
 Code = Literal["policy_unavailable", "policy_invalid", "engine_unavailable"]
 Fingerprint = tuple[tuple[str, int, int, int], ...]
 
 _FOR_ACTION = re.compile(r' for Agentgovern::Action::"[^"]*"')
 _FOR_POLICY = re.compile(r"^for policy `[^`]*`, ")
-
-
-def _compose_base(_tools: bytes | None) -> tuple[str, frozenset[str]]:
-    return base_schema.base_text(), frozenset()
 
 
 def _gate_bytes() -> bytes:
@@ -138,6 +135,12 @@ class Snapshot:
     pins: Pins
     #: Root entries that are not policy files (``check`` findings); directories end in ``/``.
     extras: tuple[str, ...] = ()
+
+    @property
+    def policy_root(self) -> Path:
+        """The resolved policy root, also when a preset applies. The request builder protects it like
+        the store (Q27), so the loader and the builder never disagree on where the policy is."""
+        return self.root.path
 
 
 @dataclass(frozen=True)
@@ -339,6 +342,10 @@ class _Load:
     def _schema(self, tools: bytes | None) -> None:
         try:
             self.schema_text, self.declared = self.compose(tools)
+        except ToolsError as exc:
+            for p in exc.problems:
+                self.error("policy_invalid", p.message, TOOLS, p.line, p.column)
+            return
         except ValueError as exc:
             self.error("policy_invalid", f"{TOOLS}: {exc}", TOOLS)
             return
@@ -531,7 +538,7 @@ def _rules(parsed: Sequence[_Parsed]) -> dict[str, Rule]:
 
 def load(root: PolicyRoot, settings: Settings, *, compose: SchemaComposer | None = None) -> Loaded:
     """Load ``root`` once: a :class:`Snapshot`, or :class:`Failed` with every error found."""
-    return _Load(root, settings, compose or _compose_base).run()
+    return _Load(root, settings, compose or compose_tools).run()
 
 
 # ---- the source the engine holds ------------------------------------------------------------------
