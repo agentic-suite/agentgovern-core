@@ -497,6 +497,21 @@ def test_an_error_next_to_a_satisfied_permit_still_fails_closed_alone() -> None:
     assert outcomes(cands) == [("ask", "deny.overflow", "policy_evaluation_error")]
 
 
+@pytest.mark.parametrize("order", ["as written", "reversed"])
+def test_the_failing_rule_named_does_not_depend_on_rule_order(order: str) -> None:
+    """M3-CR-ENG-6: with several failing rules, the error names the first by id bytes (§4.2), not by file
+    order."""
+    rules = [
+        f'@id("allow.r{i:02d}") @reason_code("policy_match")\n'
+        f"permit (principal, action, resource) when {{ context.risk * 3074457345618258603 > {i} }};\n"
+        for i in range(12)
+    ]
+    text = "\n".join(rules if order == "as written" else rules[::-1])
+    loaded = cedar.load_handles(schema_text=schema.base_text(), owner_text=text, gate_text="")
+    cands = cedar.evaluate(loaded, request("db.drop", risk=4), default=Outcome.DENY)
+    assert outcomes(cands) == [("deny", "allow.r00", "policy_evaluation_error")]
+
+
 def test_a_request_that_does_not_fit_the_schema_is_engine_unavailable(handles: cedar.Handles) -> None:
     bad = Request(principal="a", pair="fs.read", resource="Read", context={"tool_category": "fs"})
     cands = cedar.evaluate(handles, bad, default=Outcome.DENY)

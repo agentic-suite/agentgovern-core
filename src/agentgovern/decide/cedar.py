@@ -407,9 +407,9 @@ def _failed(
 ) -> Candidate:
     if any(e.startswith(_BUILD_FAILED) for e in errors):  # our request does not fit the schema: our bug
         return failure.candidate("engine_unavailable", on_error=on_error, request=request)
-    rule = next(
-        (m.group(1) for e in errors for m in _FAILING_POLICY.finditer(e) if m.group(1) in handle.rules), None
-    )
+    # Cedar lists errors in the rules' file order; the first failing id by bytes does not depend on it.
+    failing = {m.group(1) for e in errors for m in _FAILING_POLICY.finditer(e) if m.group(1) in handle.rules}
+    rule = min(failing, key=lambda rule_id: rule_id.encode("utf-8"), default=None)
     return failure.candidate("policy_evaluation_error", on_error=on_error, rule=rule, request=request)
 
 
