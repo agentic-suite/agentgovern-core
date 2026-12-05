@@ -45,6 +45,11 @@ _NO_TARGET = re.compile(r"^(\d+|-|/dev/(null|stdout|stderr|tty))$")
 _WORD_BREAK = frozenset(" \t\n;&|()")
 #: Text in a comment that a shell not reading it as a comment would act on (quotes, nesting, escapes).
 _ACTIVE_IN_COMMENT = frozenset("'\"`$\\(){}<")
+#: An IO number (``2`` of ``2>x``, ``{fd}`` of ``{fd}>x``): a whole word joined to a redirect. It names the
+#: descriptor, so it is neither the command word nor an argument. A private-use mark keeps it a word of
+#: its own through tokenizing, and the segment splitter drops it.
+_IO_NUMBER = re.compile(r"(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")
+_IO_MARK = ""
 _MAX_SEGMENTS = 256
 _MAX_SUBST_DEPTH = 3
 _MAX_SHELL_DEPTH = 1
@@ -461,6 +466,9 @@ def _flatten(text: str, st: _State, subst: int, shell: int) -> str:  # noqa: PLR
             out.append("$[")
             bracket += 1
             i += 2
+        elif not quote and not brace and word_start and (io := _IO_NUMBER.match(text, i)) is not None:
+            out.append(_IO_MARK + io.group())  # `2` of `2>x`: part of the redirect, dropped in _split
+            i = io.end()
         elif c == "<" and not quote and not brace and (hd := _heredoc_at(text, i)) is not None:
             if arith_at >= 0 or bracket:
                 raise _Refuse("<< inside (( )) or $[ ], which shells read differently")
@@ -547,6 +555,8 @@ def _split(tokens: Sequence[str]) -> Iterator[tuple[list[str], list[str]]]:
     redirects: list[str] = []
     it = iter(tokens)
     for tok in it:
+        if tok.startswith(_IO_MARK):
+            continue  # the descriptor of the redirect that follows
         if not _is_operator(tok):
             words.append(tok.translate(_SHOW))
         elif ("<" in tok or ">" in tok) and "(" not in tok:  # `<(cmd)` starts a segment, like `(`
