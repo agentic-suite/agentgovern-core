@@ -14,7 +14,6 @@ import pytest
 
 from agentgovern.canonical import sorted_json
 from agentgovern.config import Config
-from agentgovern.decide.engine import NoPolicyDecider
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake.pipeline import FALLBACK_TYPES
 from agentgovern.intake.registry import AdapterRegistry
@@ -23,7 +22,16 @@ from agentgovern.layout import ensure_store
 from agentgovern.record.events.registry import default_registry
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
-from tests.intake.hook_support import Daemon, FakeHook, FixedDecider, payload, raw_event, tool_raw, wait_for
+from tests.intake.hook_support import (
+    Daemon,
+    FakeHook,
+    FixedDecider,
+    no_policy,
+    payload,
+    raw_event,
+    tool_raw,
+    wait_for,
+)
 from tests.tx_participant import FilePart
 
 pytestmark = pytest.mark.req("IN-8", "X-6")
@@ -34,7 +42,7 @@ def types(records: list[dict[str, Any]]) -> list[str]:
 
 
 def test_a_guard_frame_is_decided_recorded_and_answered(rt: Path, tmp_path: Path) -> None:
-    with Daemon(tmp_path / "s", decider=NoPolicyDecider()) as d:
+    with Daemon(tmp_path / "s", decider=no_policy()) as d:
         reply = d.send("pre", payload(tool_raw()))
         assert reply["ok"] is True
         assert json.loads(reply["payload"]["answer"])["deny"] == "policy_unavailable"

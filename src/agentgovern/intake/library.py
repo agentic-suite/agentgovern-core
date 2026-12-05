@@ -109,7 +109,8 @@ class _Current:
         from agentgovern.decide.engine import default_decider  # noqa: PLC0415
 
         chosen = self._engine.decider
-        return (chosen if chosen is not None else default_decider()).decide(action, ctx)
+        decider = chosen if chosen is not None else default_decider(self._engine.store_path)
+        return decider.decide(action, ctx)
 
 
 class Library:
@@ -123,6 +124,8 @@ class Library:
         env: Mapping[str, str] | None = None,
     ) -> None:
         self._store = store
+        #: The store this library opened (resolved on first local use); the default decider is its engine.
+        self.store_path: Path | None = None
         self.decider = decider
         self._env = dict(os.environ if env is None else env)
         self._worker = _Worker("agentgovern-library")
@@ -204,6 +207,7 @@ class Library:
         cwd, home = Path.cwd(), Path.home()
         path = self._store_path(cwd, home)
         ensure_store(path)
+        self.store_path = path
         config = load_default(cwd=cwd, home=home, env=self._env, flags={}, home_flag=path).config
         guard = TimeGuard(_CLOCK)
         ledger = open_ledger(path, config, guard=guard)

@@ -20,7 +20,8 @@ from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCal
 from agentgovern.clock import FakeClock, SystemClock, TimeGuard
 from agentgovern.config import Config
 from agentgovern.context import HarnessName, RunContext
-from agentgovern.decide.engine import Decider
+from agentgovern.decide import failure
+from agentgovern.decide.engine import Decider, Engine, FixedSource, Settings, Unavailable
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.intake.contract import (
     AdapterManifest,
@@ -115,6 +116,13 @@ class FakeHook:
         if decision.outcome is Outcome.ALLOW:
             return HookAnswer(stdout="")
         return HookAnswer(stdout=json.dumps({"deny": decision.reason_code, "surface": surface}))
+
+
+def no_policy() -> Engine:
+    """The engine with no valid policy: every call is denied ``policy_unavailable`` (DE-11)."""
+    return Engine(
+        settings=Settings(), source=FixedSource(Unavailable(failure.unavailable_policy("balanced")))
+    )
 
 
 class FixedDecider:

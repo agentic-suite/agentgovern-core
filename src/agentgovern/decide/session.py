@@ -1,61 +1,41 @@
-"""Session state for one decision (design/decide.md §6.2, §6.4; Q10, Q11).
+"""Session state read from the registry (design/decide.md §6.2, §6.4; Q10, Q11; WBS 3.8).
 
-In 0.1.0 session state is the agent's registry ``status`` and whether the run is a subagent; the
-agent's ``agent_class`` comes from the same registry read, because a human sets it there (Q10). The
-class a harness reports (Claude Code's ``agent_type``) is never used.
+:func:`open_reader` is the seam the engine opens once per store. In 0.1.0 session state is the
+agent's registry ``status`` and whether the run is a subagent; the agent's ``agent_class`` comes from
+the same registry read, because a human sets it there (Q10). The class a harness reports (Claude
+Code's ``agent_type``, carried in ``principal.agent_class``) is never used.
 
 The session store is the registry. The entry is read once per decision with no cache, so no cached
 value can change an outcome (PRD 12 §4). Any failure to read it raises
-:class:`SessionStoreUnavailable`, which the engine turns into a deny with
-``session_store_unavailable`` (§8.1). An agent the registry does not know reads as ``unknown``.
+:class:`SessionStoreUnavailable`, which the engine denies ``session_store_unavailable`` (§8.1). An
+agent the registry does not know reads as ``unknown``.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import TYPE_CHECKING, ClassVar
 
-from agentgovern.context import RunContext
+from agentgovern.decide.candidate import SessionState
 from agentgovern.registry import AgentRegistry, lookup, registry_db
 
-__all__ = [
-    "UNKNOWN",
-    "RegistrySessions",
-    "SessionReader",
-    "SessionState",
-    "SessionStoreUnavailable",
-    "StaticSessions",
-]
+if TYPE_CHECKING:
+    from agentgovern.action import Action
+    from agentgovern.clock import Clock
+    from agentgovern.context import RunContext
+
+__all__ = ["UNKNOWN", "RegistrySessions", "SessionStoreUnavailable", "StaticSessions", "open_reader"]
 
 #: The status and class of an agent the registry has no entry or no class for.
 UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True)
-class SessionState:
-    """What the registry and the run context say about the agent, for one decision."""
-
-    #: ``probation``, ``classified``, ``retired``, or ``unknown`` when the registry has no entry.
-    agent_status: str
-    #: ``RunContext.parent_run_id is not None``.
-    is_subagent: bool
-    #: The class a human set in the registry, else ``unknown``.
-    agent_class: str = UNKNOWN
 
 
 class SessionStoreUnavailable(Exception):  # noqa: N818 - named for its reason code
     """The registry could not be read; the decision is denied ``session_store_unavailable``."""
 
     reason_code: ClassVar[str] = "session_store_unavailable"
-
-
-class SessionReader(Protocol):
-    """Reads the session state of one decision. Raises :class:`SessionStoreUnavailable` only."""
-
-    def read(self, ctx: RunContext) -> SessionState: ...
 
 
 class RegistrySessions:
@@ -67,8 +47,9 @@ class RegistrySessions:
     (a LangGraph store has none until then). A registry removed or damaged after that is unavailable.
     """
 
-    def __init__(self, store: Path) -> None:
+    def __init__(self, store: Path, clock: Clock | None = None) -> None:
         self._store = store
+        self._clock = clock
         self._ready = False
         self._lock = threading.Lock()
 
@@ -77,10 +58,10 @@ class RegistrySessions:
             if self._ready:
                 return
             if not os.path.lexists(registry_db(self._store)):
-                AgentRegistry(self._store)
+                AgentRegistry(self._store, self._clock)
             self._ready = True
 
-    def read(self, ctx: RunContext) -> SessionState:
+    def read(self, action: Action, ctx: RunContext) -> SessionState:
         try:
             self._prepare()
             entry = lookup(self._store, ctx.agent_id)
@@ -88,17 +69,22 @@ class RegistrySessions:
             raise SessionStoreUnavailable(type(exc).__name__) from exc
         subagent = ctx.parent_run_id is not None
         if entry is None:
-            return SessionState(agent_status=UNKNOWN, is_subagent=subagent)
+            return SessionState(agent_status=UNKNOWN, agent_class=UNKNOWN, is_subagent=subagent)
         return SessionState(
-            agent_status=entry.status, is_subagent=subagent, agent_class=entry.agent_class or UNKNOWN
+            agent_status=entry.status, agent_class=entry.agent_class or UNKNOWN, is_subagent=subagent
         )
 
 
 class StaticSessions:
-    """A fixed session state, for offline replays (golden decisions take it from the case)."""
+    """A fixed session state, for offline replays (golden decisions take it from the case, §17.2)."""
 
     def __init__(self, state: SessionState) -> None:
         self._state = state
 
-    def read(self, ctx: RunContext) -> SessionState:
+    def read(self, action: Action, ctx: RunContext) -> SessionState:
         return self._state
+
+
+def open_reader(store: Path, clock: Clock) -> RegistrySessions:
+    """The session reader for ``store``: the agent's registry entry, once per decision."""
+    return RegistrySessions(store, clock)
