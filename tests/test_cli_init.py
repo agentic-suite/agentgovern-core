@@ -68,13 +68,9 @@ def test_init_yes_writes_then_uninstall_restores(project: Path) -> None:
     assert {k: v for k, v in after.items() if k not in kept} == before
 
 
-def test_uninstall_keeps_the_policy_init_files_and_names_the_policy_root(
-    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """M3-CR-T49-8 (owner decision 2026-12-04): policy init's files are the owner's policy."""
+def _policy_init_from_tools(project: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``policy init --from-tools`` with the shop fixture, run in the fixture's folder like a user would."""
     tools_dir = Path(__file__).resolve().parent / "fixtures" / "decide" / "tools"
-    root = project / ".agentgovern" / "policy"
-    assert main(["init", "--yes", "--posture", "balanced"]) == 0
     monkeypatch.setenv("AGENTGOVERN_HOME", str(project / ".agentgovern"))
     monkeypatch.delenv("AGENTGOVERN_POLICY_PATH", raising=False)
     monkeypatch.delitem(sys.modules, "shop_tools", raising=False)
@@ -84,13 +80,56 @@ def test_uninstall_keeps_the_policy_init_files_and_names_the_policy_root(
     finally:
         sys.modules.pop("shop_tools", None)
     monkeypatch.chdir(project)
-    written = {name: (root / name).read_bytes() for name in ("tools.toml", "tools.cedar")}
+
+
+def test_uninstall_after_policy_init_keeps_a_policy_root_that_still_loads(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """M3-CR-T49-8 (owner decision 2026-12-04): policy init's files are the owner's policy, and they
+    load only with a ``policy.toml``, so uninstall keeps the scaffold ``init --posture`` wrote there too
+    and names each file it keeps. Removing it would leave rules with no manifest: every call denied
+    ``policy_unavailable``."""
+    from agentgovern.decide.engine import Settings, Unavailable  # noqa: PLC0415 - decide is lazy
+    from agentgovern.decide.policy.load import PolicyLoader  # noqa: PLC0415
+    from agentgovern.decide.policy.root import resolve_root  # noqa: PLC0415
+
+    store = project / ".agentgovern"
+    root = store / "policy"
+    assert main(["init", "--yes", "--posture", "balanced"]) == 0
+    _policy_init_from_tools(project, root, monkeypatch)
+    before = {p.name: p.read_bytes() for p in root.iterdir() if not p.name.startswith(".")}
+    assert set(before) == {"policy.toml", "posture.cedar", "tools.toml", "tools.cedar"}
     capsys.readouterr()
     assert main(["uninstall", "--yes"]) == 0
     out = capsys.readouterr().out
-    assert out.count(f"keep {root}") == 1
-    assert f"  keep {root}: it holds policy files agentgovern init did not write\n" in out
-    assert {p.name: p.read_bytes() for p in root.iterdir()} == written
+    keep = [line for line in out.splitlines() if line.startswith("  keep ")]
+    assert keep == [
+        f"  keep {root}: it holds policy files agentgovern init did not write; "
+        "init's policy.toml and posture.cedar stay with them so that policy still loads"
+    ]
+    assert f"remove {root / 'policy.toml'}" not in out
+    assert f"remove {root / 'posture.cedar'}" not in out
+    assert {p.name: p.read_bytes() for p in root.iterdir() if not p.name.startswith(".")} == before
+    current = PolicyLoader(resolve_root(store=store, env={}), Settings(posture="balanced")).current()
+    assert not isinstance(current, Unavailable), current.code
+    assert current.source == "files"
+    assert not (store / "install").exists()  # the install record and its backups are gone
+    assert main(["uninstall", "--yes"]) == 2  # nothing left to restore
+
+
+def test_uninstall_after_plain_init_posture_still_removes_the_scaffold(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no policy init, the root holds only the plan's own files: uninstall removes them as before."""
+    root = project / ".agentgovern" / "policy"
+    assert main(["init", "--yes", "--posture", "balanced"]) == 0
+    capsys.readouterr()
+    assert main(["uninstall", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert not [line for line in out.splitlines() if line.startswith("  keep ")]
+    assert f"  remove {root / 'policy.toml'}\n" in out
+    assert f"  remove {root / 'posture.cedar'}\n" in out
+    assert not root.exists()
 
 
 def test_init_posture_and_enforce(project: Path) -> None:
