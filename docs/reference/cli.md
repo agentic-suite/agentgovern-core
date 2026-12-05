@@ -167,7 +167,7 @@ Imports the module (this runs its code), reads each tool's declaration, and writ
 |---|---|
 | 0 | written, or nothing to change |
 | 2 `USAGE` | `tools_unresolved`, `policy_invalid`, `init_conflict` or `config_invalid`; nothing is written |
-| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`), or the root cannot be read or created |
+| 4 `FAIL_CLOSED` | a risk-lowering change was refused (`declaration_unsigned`), the root cannot be read or created, or a policy file in the root is not a regular file (`policy_unavailable`) |
 | 14 `LINT_FINDINGS` | a tool lost its declaration and is held; with `--check`, anything pending |
 
 ### `agentgovern reload`
