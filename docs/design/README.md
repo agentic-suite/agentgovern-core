@@ -12,7 +12,7 @@
 | 1 | [`base.md`](base.md) | Package layout, RunContext, Action and Decision models, redactor, clock, errors and exit codes, config layering, `doctor` |
 | 2 | [`ledger.md`](ledger.md) | Envelope, canonical encoding, chain, lock, sinks, checkpoints, signing, verify |
 | 3 | [`intake.md`](intake.md) | Hook adapters (guard and record modes), normalizer, daemon intake, spool, sessions, library, tool declarations, LangGraph, conformance, compatibility table |
-| 3a | [`decide.md`](decide.md) | Cedar evaluation, policy files and `check`, human-gate class, presets, policy from tools, refusals, golden decisions, latency budget (M3) |
+| 3a | [`decide.md`](decide.md) | Cedar evaluation, policy files and `check`, human-gate class, presets, policy from tools, refusals, golden decisions, latency budget (M3). User docs: [policy guide](../guides/policy.md), [Cedar schema](../reference/cedar-schema.md), [refusals](../reference/refusals.md), [policy init](../reference/policy-init.md) |
 | 4 | `approve.md` | Request contract, state machine, claims and the answer pipeline, channels, escalation, flood control, scheduler |
 | 5 | `credentials.md` | References, issuance pipeline, egress drivers, binding, revoke by epoch, backends, scan and import |
 | 6 | `stop.md` | Supervisor and lineage, mode ladder, executors, receipts, snapshots, rehearsal |
