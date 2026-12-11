@@ -32,10 +32,10 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] Actionability test passes for every deny (G5); shadow mode flips to enforce with no code change
-- [ ] Every record made in shadow is marked as shadow; the would-have-blocked report lists every action that would have asked or been denied
-- [ ] Unsigned policy never loads (G40)
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
+- [x] Actionability test passes for every deny (G5); shadow mode flips to enforce with no code change
+- [x] Every record made in shadow is marked as shadow; the would-have-blocked report lists every action that would have asked or been denied
+- [x] Unsigned policy never loads (G40)
 
 **Docs (4.D):** [design/decision-controls.md](../../design/decision-controls.md) · [reference/explain.md](../../reference/explain.md) · [guides/shadow-mode.md](../../guides/shadow-mode.md) · [reference/policy-signing.md](../../reference/policy-signing.md) · [reference/refusals.md](../../reference/refusals.md#allowed-instead) · [reference/keys-and-trust.md](../../reference/keys-and-trust.md#policy-keys) · traceability rows in [PRD 11](../../prd/11-traceability.md#requirement-to-test-010-m4)
 
