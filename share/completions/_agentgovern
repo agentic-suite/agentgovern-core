@@ -6,7 +6,7 @@ for _ag_w in ${words[2,CURRENT-1]}; do
   [[ $_ag_w == -* ]] || _ag_path="${_ag_path:+$_ag_path }$_ag_w"
 done
 case $_ag_path in
-    "") _ag_next=(init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency annotate case report compliance detectors index ui mcp-serve attack serve release) ;;
+    "") _ag_next=(init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency audit annotate case report compliance detectors index ui mcp-serve attack serve release) ;;
     "config") _ag_next=(explain) ;;
     "posture") _ag_next=(diff) ;;
     "pack") _ag_next=(validate test list info) ;;
@@ -28,6 +28,7 @@ case $_ag_path in
     "ledger") _ag_next=(export) ;;
     "event") _ag_next=(emit) ;;
     "import") _ag_next=(transcripts) ;;
+    "audit") _ag_next=(query) ;;
     "report") _ag_next=(manifests) ;;
     "compliance") _ag_next=(report) ;;
     "detectors") _ag_next=(eval) ;;

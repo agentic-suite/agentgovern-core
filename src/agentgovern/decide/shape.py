@@ -126,8 +126,10 @@ def _require(candidate: Candidate) -> None:
         raise ShapeError("a stop decision needs context_ids.stop_id")
 
 
-def shape(winner: Candidate, *, policy: PolicyRef | None) -> Decision:
-    """The Decision for ``winner``. Raises :class:`ShapeError` when its outcome's field is missing."""
+def shape(winner: Candidate, *, policy: PolicyRef | None, shadow: bool = False) -> Decision:
+    """The Decision for ``winner``. Raises :class:`ShapeError` when its outcome's field is missing.
+
+    ``shadow`` marks a decision a shadow policy did not enforce (4.3); the caller decides it."""
     _require(winner)
     outcome = winner.outcome
     return Decision(
@@ -141,5 +143,5 @@ def shape(winner: Candidate, *, policy: PolicyRef | None) -> Decision:
         retry_after=winner.retry_after if outcome is Outcome.RATE_LIMIT else None,
         redactions=list(winner.redactions) if outcome is Outcome.REDACT else [],
         context_ids=ContextIds(stop_id=winner.stop_id) if outcome is Outcome.STOP else None,
-        shadow=False,  # decisions enforce until shadow mode (0.1.0-M4, 4.3)
+        shadow=shadow,
     )

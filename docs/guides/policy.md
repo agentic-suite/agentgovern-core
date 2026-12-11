@@ -2,7 +2,7 @@
 
 How agentgovern decides a tool call, and how you write, check and test the rules it decides with. Source: `src/agentgovern/decide/`. Design: [design/decide.md](../design/decide.md). Requirements: DE-1 to DE-16, DE-63, BX-3, BX-15.
 
-> **0.1.0-M3 state.** Until approvals exist (M6), every `ask` is answered as a deny with `human_approval_required`. `shadow = true` is read but not acted on until M4: every decision is enforced. Signed policy is M4, so nothing can lower the human gate yet.
+> **0.1.0-M3 state.** Until approvals exist (M6), every `ask` is answered as a deny with `human_approval_required`. `shadow = true` lets owner-rule and default denies and asks through and records them as shadow (see the [shadow mode guide](shadow-mode.md)). Policy loads only when it is signed (see [policy signing](../reference/policy-signing.md)).
 
 ## How a call is decided
 
@@ -56,7 +56,7 @@ version = "1"                              # required: your label for this versi
 posture = "balanced"                       # the preset the files were scaffolded with; posture diff compares against it
 schema = "agentgovern.cedar-schema.v1"     # the schema the rules are written against
 default = "ask"                            # what an action no rule decides gets: "deny" or "ask"
-shadow = false                             # read, not acted on until 0.1.0-M4
+shadow = false                             # true: record owner-rule and default denies and asks, enforce none
 golden = "tests/golden"                    # optional: golden decisions check replays
 
 [gate]
@@ -69,7 +69,7 @@ waive = []                                 # refused until signed policy (0.1.0-
 | `posture` | `strict`, `balanced` or `permissive` | `[policy] posture` |
 | `schema` | a schema this engine supports | `agentgovern.cedar-schema.v1` |
 | `default` | `deny` or `ask`. `allow` is refused: to allow everything else, write a catch-all `permit` rule | `deny` |
-| `shadow` | `true` or `false`; `true` gives a note in `check` and changes nothing yet | `false` |
+| `shadow` | `true` or `false`; `true` records owner-rule and default denies and asks as shadow and lets them through; `check` prints a note | `false` |
 | `golden` | a golden file or folder, relative to the working directory | no replay |
 | `[gate] waive` | must be empty: any entry refuses the load | empty |
 
@@ -294,7 +294,7 @@ Name the folder in `policy.toml` (`golden = "tests/golden"`) and `agentgovern ch
 
 ## Shadow mode
 
-`shadow = true` in `policy.toml` is parsed and recorded in the `policy-loaded` event, and `check` prints a note. It changes no decision until 0.1.0-M4: every decision is enforced and `Decision.shadow` is `false`. `agentgovern policy init --from-tools` writes `shadow = true` into the scaffold it creates.
+`shadow = true` in `policy.toml` is recorded in the `policy-loaded` event, and `check` prints a note. A deny or ask decided by an owner rule or the manifest default is let through and carries `Decision.shadow = true`; gate rules, unknown actions and failures still enforce. See the [shadow mode guide](shadow-mode.md). `agentgovern policy init --from-tools` writes `shadow = true` into the scaffold it creates.
 
 ## Related
 

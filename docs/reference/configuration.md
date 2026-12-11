@@ -79,6 +79,8 @@ Types: `int >= 1` is a positive integer; `int >= 0` is a non-negative integer.
 | `environment` | `dev`, `test`, `staging`, `prod`, `unknown`; shipped rules treat `unknown` like `prod` | `unknown` |
 | `signing.required_signers` | int >= 1 | `2` |
 
+`signing.required_signers` is read only from the defaults, the user config and the environment. The project layer, the system layer and flags never set it, so a cloned repo cannot lower the number of reviewers ([policy signing](policy-signing.md)).
+
 ### `[approval]`
 
 | Key | Type | Default |

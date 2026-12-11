@@ -51,9 +51,10 @@ from agentgovern.decide.policy.digest import pins
 from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
 from agentgovern.decision import Criticality, Decision
 from agentgovern.tool import ToolDeclaration
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 from tests.decide.test_fault_matrix import Seeded
 
-pytestmark = pytest.mark.req("DE-4")
+pytestmark = [pytest.mark.req("DE-4"), pytest.mark.usefixtures("content_only")]
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests" / "fixtures" / "decide" / "determinism.toml"
@@ -276,6 +277,7 @@ def worker(out: str, count: int, shift_s: int) -> None:
     """Decide ``count`` fixtures in this process and write what the tests compare to ``out`` (JSON)."""
     roots = write_roots(Path(out).with_suffix(""))
     load_mod._gate_bytes = gate_bytes
+    load_mod.signing_gate = lambda store, env, home=None: None  # type: ignore[attr-defined,assignment,return-value]  # unsigned fixtures: content only (4.11)
     engines = build_engines(roots)
     cases = list(fixtures(count, len(engines)))  # built before the guards: only deciding is guarded
     cedar._binding()  # cedarpy is imported before the guards

@@ -61,8 +61,9 @@ from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.intake.claude_code.adapter import tool_table
 from agentgovern.registry import registry_db
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 
-pytestmark = pytest.mark.req("DE-7", "R-1", "X-7")
+pytestmark = [pytest.mark.req("DE-7", "R-1", "X-7"), pytest.mark.usefixtures("content_only")]
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "decide" / "faults" / "faults.toml"
 DOC: dict[str, Any] = tomllib.loads(FIXTURE.read_text(encoding="utf-8"))

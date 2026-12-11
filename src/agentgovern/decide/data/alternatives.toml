@@ -1,0 +1,89 @@
+# Curated permitted-alternative candidates (0.1.0-M4, 4.14; design/decision-controls.md §6, decision C15).
+#
+# A denied `domain.verb` pair maps to the pairs an agent may try instead, best first. This is a list of
+# CANDIDATES only: a candidate is offered only after the same policy evaluates it to `allow`. Every pair
+# must be in the canonical vocabulary (`data/vocabulary.toml`); `decide/alternatives.py` refuses to load
+# a table that names an unknown pair, and a test checks it. Keep each list to 8 pairs or fewer.
+
+schema = "agentgovern.alternatives.v1"
+
+[alternatives]
+# files
+"fs.read" = ["fs.stat", "fs.list"]
+"fs.write" = ["fs.append"]
+"fs.move" = ["fs.copy"]
+"fs.chmod" = ["fs.stat"]
+"fs.delete" = ["fs.move"]
+
+# shell
+"shell.exec" = ["shell.exec_readonly"]
+"shell.exec_destructive" = ["shell.exec_readonly"]
+"shell.install" = ["shell.exec_readonly"]
+
+# http
+"http.post" = ["http.get"]
+"http.put" = ["http.get"]
+"http.delete" = ["http.get"]
+"http.download" = ["http.get"]
+"http.upload" = ["http.post", "http.get"]
+
+# databases
+"db.insert" = ["db.query"]
+"db.update" = ["db.query"]
+"db.delete" = ["db.update", "db.query"]
+"db.schema_change" = ["db.query"]
+"db.drop" = ["db.query"]
+"db.truncate" = ["db.query"]
+"db.export" = ["db.query"]
+
+# git
+"git.push" = ["git.commit", "git.branch"]
+"git.force_push" = ["git.push", "git.branch"]
+"git.reset_hard" = ["git.branch", "git.read"]
+"git.tag" = ["git.branch"]
+
+# email
+"email.send" = ["email.draft"]
+"email.send_internal" = ["email.draft"]
+"email.delete" = ["email.read"]
+
+# cloud
+"cloud.create" = ["cloud.describe", "cloud.list"]
+"cloud.update" = ["cloud.describe", "cloud.list"]
+"cloud.delete" = ["cloud.describe", "cloud.list"]
+"cloud.deploy" = ["cloud.describe", "cloud.list"]
+"cloud.scale" = ["cloud.describe", "cloud.list"]
+
+# secrets
+"secrets.read" = ["secrets.list"]
+"secrets.write" = ["secrets.list"]
+"secrets.rotate" = ["secrets.list"]
+"secrets.delete" = ["secrets.list"]
+
+# identity and access
+"iam.grant" = ["iam.list"]
+"iam.revoke" = ["iam.list"]
+"iam.create_user" = ["iam.list"]
+"iam.delete_user" = ["iam.list"]
+"iam.issue_token" = ["iam.list"]
+
+# payments
+"payment.charge" = ["payment.read"]
+"payment.refund" = ["payment.read"]
+"payment.transfer" = ["payment.read"]
+"payment.payout" = ["payment.read"]
+"payment.subscribe" = ["payment.read"]
+
+# approvals
+"approval.grant" = ["approval.request"]
+
+# notifications
+"notify.sms" = ["notify.chat"]
+"notify.page" = ["notify.chat", "notify.push"]
+"notify.webhook" = ["notify.chat"]
+
+# declared tools
+"tool.write" = ["tool.read"]
+"tool.external_send" = ["tool.read"]
+"tool.irreversible" = ["tool.read"]
+"tool.money" = ["tool.read"]

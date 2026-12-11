@@ -36,7 +36,7 @@ from agentgovern.layout import (
     safe_identifier,
 )
 
-Purpose = Literal["ledger", "executor", "layer", "webhook", "pack", "attestation", "release"]
+Purpose = Literal["ledger", "executor", "layer", "webhook", "pack", "attestation", "release", "policy"]
 Alg = Literal["ed25519"]
 
 PURPOSES: Final[tuple[str, ...]] = get_args(Purpose)

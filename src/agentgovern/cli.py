@@ -302,6 +302,30 @@ def _cmd_posture_diff(args: argparse.Namespace) -> int:
     return posture.cmd_diff(args)
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    from agentgovern.decide import explain  # noqa: PLC0415
+
+    return explain.cmd_explain(args)
+
+
+def _cmd_policy_sign(args: argparse.Namespace) -> int:
+    from agentgovern.decide.signing import commands  # noqa: PLC0415
+
+    return commands.cmd_sign(args)
+
+
+def _cmd_policy_verify(args: argparse.Namespace) -> int:
+    from agentgovern.decide.signing import commands  # noqa: PLC0415
+
+    return commands.cmd_verify(args)
+
+
+def _cmd_audit_query(args: argparse.Namespace) -> int:
+    from agentgovern.decide import shadow  # noqa: PLC0415
+
+    return shadow.cmd_query(args)
+
+
 def _cmd_policy_init(args: argparse.Namespace) -> int:
     from agentgovern.decide import generate  # noqa: PLC0415
 
@@ -382,7 +406,15 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("demo", "Setup", "Run a local demo in a scratch store.", writes=True, yes=True)
     # Decide
     add("evaluate", "Decide", "Decide one action.", read=True)
-    add("explain", "Decide", "Explain a decision.", read=True)
+    add(
+        "explain",
+        "Decide",
+        "Explain a decision.",
+        read=True,
+        handler=_cmd_explain,
+        positionals=(("action_json", "the call as JSON (a golden-case call), or - for stdin"),),
+        values=(("--policy", _POLICY_ROOT_HELP, False),),
+    )
     add(
         "check",
         "Decide",
@@ -431,8 +463,29 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
             ("--policy", _POLICY_ROOT_HELP, False),
         ),
     )
-    add("policy sign", "Decide", "Sign a policy change.", writes=True)
-    add("policy verify", "Decide", "Verify policy signatures.", read=True)
+    add(
+        "policy sign",
+        "Decide",
+        "Sign a policy change.",
+        writes=True,
+        handler=_cmd_policy_sign,
+        options=(("--new-key", "create a policy signing key and print its public trust stanza"),),
+        values=(
+            ("--policy", _POLICY_ROOT_HELP, False),
+            ("--key", "id of the policy signing key to sign with", False),
+        ),
+    )
+    add(
+        "policy verify",
+        "Decide",
+        "Verify policy signatures.",
+        read=True,
+        handler=_cmd_policy_verify,
+        values=(
+            ("--policy", _POLICY_ROOT_HELP, False),
+            ("--trust", "a trust file to verify against instead of the usual trust sources", False),
+        ),
+    )
     add("rules list", "Decide", "List rules.", read=True)
     add("rules test", "Decide", "Test rules.", read=True)
     add("backtest", "Decide", "Replay recorded actions against a policy.", read=True)
@@ -552,6 +605,27 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
         "outcomes", "concurrency",
     ):  # fmt: skip
         add(name, "Investigate", f"Investigate: {name}.", read=True)
+    add(
+        "audit query",
+        "Investigate",
+        "List what shadow mode would have blocked, and calibrate it.",
+        read=True,
+        handler=_cmd_audit_query,
+        options=(
+            ("--shadow", "list records a shadow policy let through (deny and ask)"),
+            ("--all", "with --shadow, list every shadow record, allows too"),
+            ("--calibration", "print the shadow calibration report"),
+        ),
+        values=(
+            ("--since", "only records at or after this time", False),
+            ("--until", "only records before this time", False),
+            ("--project", "only records of this project", False),
+            ("--session-id", "only records of this session", False),
+            ("--limit", "show at most this many rows", False),
+            ("--labels", "with --calibration, a file of {record id, ok | should_block} labels", False),
+            ("--out", "with --calibration, write the report to this file", False),
+        ),
+    )
     add("annotate", "Investigate", "Annotate a record.", writes=True)
     add("case", "Investigate", "Manage investigation cases.", writes=True)
     add("report", "Investigate", "Build reports from results files.", read=True)

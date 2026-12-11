@@ -13,6 +13,7 @@
 | `pack` | Rule packs and attack packs | The publisher |
 | `attestation` | Attack-run results and attestations (`agentgovern/attack-result/v1`), waivers | The installation or organization running the tests |
 | `release` | Release artifacts and attestations ([PRD 24](24-schemas-release-supply-chain.md)) | The project, separate from all others |
+| `policy` | Policy signature files (`policy.sig.toml`): reviewer signatures that let a policy load (DE-85, D-74) | Each reviewer, trusted only from the user overlay or a pin |
 
 ## 2. Requirements
 
@@ -35,7 +36,7 @@
 ```python
 class Signer(Protocol):
     key_id: str
-    purpose: Literal["ledger", "executor", "layer", "webhook", "pack", "attestation", "release"]
+    purpose: Literal["ledger", "executor", "layer", "webhook", "pack", "attestation", "release", "policy"]
     alg: Literal["ed25519", "sshsig-ed25519", "hmac-sha256"]
     def sign(self, data: bytes) -> bytes: ...
 

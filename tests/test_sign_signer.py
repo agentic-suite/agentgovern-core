@@ -73,7 +73,7 @@ def test_changed_subject_or_label_fails(store: Path) -> None:
 def test_signature_for_one_purpose_never_verifies_as_another(store: Path) -> None:
     signer = create_signer(store, "ledger", FakeClock())
     sig = sign_subject(signer, "ledger", SUBJECT)
-    for other in ("executor", "layer", "webhook", "pack", "attestation", "release"):
+    for other in ("executor", "layer", "webhook", "pack", "attestation", "release", "policy"):
         assert not verify_signature(signer.record.public_raw(), other, SUBJECT, sig)
 
 

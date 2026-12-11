@@ -55,6 +55,7 @@ class Loaded:
     handles: cedar.Handles
     default: Outcome = Outcome.DENY
     declared: frozenset[str] = frozenset()
+    shadow: bool = False
 
 
 class Builder:

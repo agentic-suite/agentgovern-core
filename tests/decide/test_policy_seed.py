@@ -18,9 +18,10 @@ from agentgovern.decide.policy.load import PolicyLoader, Snapshot
 from agentgovern.decide.policy.root import PolicyRoot
 from agentgovern.record.events.definitions_decide import PolicyChanged, PolicyLoaded, PolicyVersion
 from agentgovern.record.events.registry import EventPayload
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 from tests.decide.test_engine import make_action, make_ctx
 
-pytestmark = pytest.mark.req("DE-11", "DE-12")
+pytestmark = [pytest.mark.req("DE-11", "DE-12"), pytest.mark.usefixtures("content_only")]
 
 GOOD = Path(__file__).resolve().parents[1] / "fixtures" / "decide" / "policy" / "good"
 OTHER = PolicyVersion(version="0", hash="sha256:" + "0" * 64)

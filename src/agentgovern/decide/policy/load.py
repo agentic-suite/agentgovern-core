@@ -30,12 +30,22 @@ whose :meth:`~PolicyLoader.current` the engine asks once per decision:
   is there but cannot be used, and a policy file that is not a regular file (a link, a directory, a
   fifo), deny ``policy_unavailable``: an unreachable policy is never replaced by the preset or loaded
   in part.
+* **Signed policy (0.1.0-M4, 4.11, G40).** A loader opened with a :class:`SignatureGate` (``open_source``
+  always opens one) hands the bytes it has read to the gate before it parses any of them. Policy files
+  without enough valid signatures from trusted reviewers are *refused*: the snapshot already held stays in
+  force, and with none held every call is denied ``policy_unavailable``. A signed but malformed policy is
+  not a refusal: it fails and denies everything, as before. The shipped preset, which has no files of the
+  owner's, needs no signature in a store that never held signed policy; a store that did (this process's
+  memory, or a ``policy-verified`` record in its ledger) and now holds no policy files is a refused
+  change. The last good snapshot lives in memory only (decision C13). ``load`` without a gate (``check``,
+  ``posture diff``, golden replay, ``policy init``) judges content only and never refuses.
 * **Events (Q15).** ``policy-loaded`` when a good load has a new hash (or follows a failure),
-  ``policy-changed`` (``reviewed: false`` until signed policy, DE-12) when it differs from the last good
-  hash, and ``policy-load-failed`` once per distinct failing hash. That event lists the first
-  :data:`EVENT_ERRORS` errors and counts the rest (:func:`listed_errors`), so its size does not grow with
-  the number of bad rules. The loader does no ledger I/O: the events wait in its outbox until the holder
-  of the ledger drains them (:func:`pending_events`).
+  ``policy-verified`` beside it for a signed load, ``policy-changed`` (``reviewed: true`` with the label
+  when signed, ``false`` otherwise, DE-12) when it differs from the last good hash, ``policy-refused`` once
+  per distinct refused attempt and ``policy-load-failed`` once per distinct failing hash. The last lists
+  the first :data:`EVENT_ERRORS` errors and counts the rest (:func:`listed_errors`), so its size does not
+  grow with the number of bad rules. The loader does no ledger I/O: the events wait in its outbox until
+  the holder of the ledger drains them (:func:`pending_events`).
 
 Error codes in ``LoadError.code``: ``policy_unavailable`` for the root and file reads,
 ``policy_invalid`` for what the owner wrote, ``engine_unavailable`` for agentgovern's own parts.
@@ -73,6 +83,9 @@ from agentgovern.decide.policy.root import POLICY_PATH_ENV, PolicyRoot, resolve_
 from agentgovern.decide.policy.split import Statement, find, locate, position, split
 from agentgovern.decide.policy.tools import TOOLS, ToolsError, declared_sources
 from agentgovern.decide.policy.tools import compose as compose_tools
+from agentgovern.decide.signing import format as sigfmt
+from agentgovern.decide.signing.format import SIGNATURE_FILE, SignatureError
+from agentgovern.decide.signing.verify import DEFAULT_REQUIRED, SignatureGate, Verified, signing_gate
 from agentgovern.decision import Outcome, PolicyRef
 from agentgovern.record.events.definitions_decide import (
     FileDigest,
@@ -81,7 +94,10 @@ from agentgovern.record.events.definitions_decide import (
     PolicyChanged,
     PolicyLoaded,
     PolicyLoadFailed,
+    PolicyRefused,
+    PolicyVerified,
     PolicyVersion,
+    Signer,
 )
 from agentgovern.redact import redact_text
 
@@ -162,6 +178,14 @@ class Snapshot:
     #: Each declared tool's declaration source in ``tools.toml``; the request builder puts a call in its
     #: ``DeclaredTool`` only when its declaration has that source (M3-CR-CTX-2).
     declared_sources: Mapping[str, str] = field(default_factory=dict)
+    #: The signature check this snapshot passed (label, content digest, reviewers); ``None`` when it was
+    #: loaded without a gate or is the shipped preset (4.11).
+    signature: Verified | None = None
+
+    @property
+    def shadow(self) -> bool:
+        """The manifest sets ``shadow = true`` (DE-52): decisions are recorded but not enforced."""
+        return self.manifest.shadow
 
     @property
     def policy_root(self) -> Path:
@@ -180,6 +204,8 @@ class Failed:
     files: tuple[FileDigest, ...]
     manifest: Manifest | None = None
     extras: tuple[str, ...] = ()
+    #: The files passed the signature check and then failed to load: the store was signed (4.11).
+    signed: bool = False
 
     @property
     def policy(self) -> PolicyRef:
@@ -188,6 +214,17 @@ class Failed:
     @property
     def code(self) -> str:
         return self.unavailable.code
+
+
+@dataclass(frozen=True)
+class Refused(Failed):
+    """A load refused for its signatures (4.11). It is a :class:`Failed`: with no snapshot held every call is
+    denied. ``attempted`` names what was refused: the content digest, as nothing is parsed before the check
+    and so no version is known. ``reason`` is the code that stopped it."""
+
+    reason: str = "policy_unsigned"
+    attempted: PolicyVersion = field(default_factory=lambda: PolicyVersion(version="unverified", hash="none"))
+    required_signers: int = DEFAULT_REQUIRED
 
 
 Loaded = Snapshot | Failed
@@ -291,10 +328,20 @@ def _never_a_resource_message(rule: str, op: str, named: str | None) -> tuple[st
 class _Load:
     """Collects what one load finds: files read, errors, rules. Never touches the snapshot in use."""
 
-    def __init__(self, root: PolicyRoot, settings: Settings, compose: SchemaComposer) -> None:
+    def __init__(
+        self,
+        root: PolicyRoot,
+        settings: Settings,
+        compose: SchemaComposer,
+        gate: SignatureGate | None = None,
+    ) -> None:
         self.root = root
         self.settings = settings
         self.compose = compose
+        self.gate = gate
+        #: The signature file, when the root has a regular one; read only by the signature check.
+        self.sig_path: Path | None = None
+        self.verified: Verified | None = None
         self.errors: list[LoadError] = []
         self.files: list[FileDigest] = []
         self.extras: tuple[str, ...] = ()
@@ -389,6 +436,9 @@ class _Load:
             name = entry.name
             if name.startswith("."):
                 continue
+            if name == SIGNATURE_FILE:  # neither a policy file nor an extra; a link or folder is no signature
+                self.sig_path = Path(entry.path) if _regular(entry) else None
+                continue
             if not policy_name(name):
                 extras.append(name if entry.is_file() else f"{name}/")
             elif _regular(entry):
@@ -420,17 +470,27 @@ class _Load:
             self.error(code, "the file is not UTF-8 text", label, line, column)
             return None
 
-    def _files(self, listing: Mapping[str, Path]) -> Loaded:
-        if self.errors:
-            return self._failed()
+    def _read_all(self, listing: Mapping[str, Path]) -> dict[str, bytes]:
+        """Every policy file's bytes, once, in the order the loader parses them."""
         rule_names = sorted(n for n in listing if n.endswith(RULES_SUFFIX))
         data: dict[str, bytes] = {}
         for name in (MANIFEST, *rule_names, TOOLS):
             raw = self._read(name, listing[name]) if name in listing else None
             if raw is not None:
                 data[name] = raw
+        return data
+
+    def _files(self, listing: Mapping[str, Path]) -> Loaded:
         if self.errors:
             return self._failed()
+        rule_names = sorted(n for n in listing if n.endswith(RULES_SUFFIX))
+        data = self._read_all(listing)
+        if self.errors:
+            return self._failed()
+        if self.gate is not None:  # before anything is decoded or parsed (PRD 06 section 6a)
+            refused = self._signature(data)
+            if refused is not None:
+                return refused
         manifest_text = self._decode(MANIFEST, data[MANIFEST], "policy_invalid")
         if manifest_text is not None:
             try:
@@ -441,6 +501,43 @@ class _Load:
         self._schema(data.get(TOOLS))
         units = [u for u in (self._unit(n, data[n], "policy_invalid") for n in rule_names) if u is not None]
         return self._rules(units, source="files")
+
+    def _signature_bytes(self) -> bytes | None:
+        """The signature file's bytes, or ``None`` when there is none or it cannot be read."""
+        if self.sig_path is None:
+            return None
+        try:
+            return self.sig_path.read_bytes()
+        except OSError:
+            return None
+
+    def _signature(self, data: Mapping[str, bytes]) -> Refused | None:
+        """Check the bytes read against the gate: ``None`` when they pass (``self.verified`` is set)."""
+        assert self.gate is not None  # noqa: S101 - only called with a gate
+        try:
+            self.verified = self.gate.check(sigfmt.KIND_POLICY, data, self._signature_bytes())
+        except SignatureError as exc:
+            return self._refused(exc)
+        return None
+
+    def _refused(self, exc: SignatureError) -> Refused:
+        for code in exc.codes:
+            self.errors.append(
+                LoadError(code=code, file=exc.file, line=None, column=None, message=redact_text(exc.message))
+            )
+        failed = self._failed()
+        content = sigfmt.content_digest(sigfmt.KIND_POLICY, {f.path: f.sha256 for f in self.files})
+        return Refused(
+            failed.unavailable,
+            failed.root,
+            failed.errors,
+            failed.files,
+            failed.manifest,
+            failed.extras,
+            reason=exc.code,
+            attempted=PolicyVersion(version="unverified", hash=content),
+            required_signers=exc.required_signers or DEFAULT_REQUIRED,
+        )
 
     def _preset(self) -> Loaded:
         posture = self.settings.posture
@@ -603,7 +700,13 @@ class _Load:
             "engine_unavailable" if engine_fault else "policy_unavailable",
         )
         return Failed(
-            unavailable, self.root, tuple(self.errors), tuple(self.files), self.manifest, self.extras
+            unavailable,
+            self.root,
+            tuple(self.errors),
+            tuple(self.files),
+            self.manifest,
+            self.extras,
+            signed=self.verified is not None,
         )
 
     def _snapshot(
@@ -648,6 +751,7 @@ class _Load:
             pins=pins(self.settings),
             extras=self.extras,
             declared_sources=MappingProxyType(dict(self.declared_sources)),
+            signature=self.verified,
         )
 
 
@@ -700,9 +804,43 @@ def _rules(parsed: Sequence[_Parsed]) -> dict[str, Rule]:
     return out
 
 
-def load(root: PolicyRoot, settings: Settings, *, compose: SchemaComposer | None = None) -> Loaded:
-    """Load ``root`` once: a :class:`Snapshot`, or :class:`Failed` with every error found."""
-    return _Load(root, settings, compose or compose_tools).run()
+def load(
+    root: PolicyRoot,
+    settings: Settings,
+    *,
+    compose: SchemaComposer | None = None,
+    gate: SignatureGate | None = None,
+) -> Loaded:
+    """Load ``root`` once: a :class:`Snapshot`, or :class:`Failed` with every error found.
+
+    With a ``gate`` the bytes are checked against the policy's signatures before they are parsed, and a
+    policy that does not pass is a :class:`Refused`. Without one only the content is judged (4.11).
+    """
+    return _Load(root, settings, compose or compose_tools, gate).run()
+
+
+@dataclass(frozen=True)
+class RootBytes:
+    """What a signature covers in a policy root: the policy files' bytes, by name, and the signature file's
+    bytes. ``preset`` is true when the root holds no policy files, so the shipped preset applies."""
+
+    files: Mapping[str, bytes]
+    signature: bytes | None
+    preset: bool
+    errors: tuple[LoadError, ...] = ()
+
+
+def read_root(root: PolicyRoot, settings: Settings) -> RootBytes:
+    """Read the policy files of ``root`` once, as a load does, without parsing them (``policy sign`` and
+    ``policy verify``). A root that cannot be used gives ``errors`` and no files."""
+    reader = _Load(root, settings, compose_tools)
+    listing = reader._list()
+    if listing is None:
+        return RootBytes({}, None, True)
+    data = {} if reader.errors else reader._read_all(listing)
+    if reader.errors:
+        return RootBytes({}, None, False, tuple(reader.errors))
+    return RootBytes(data, reader._signature_bytes(), False)
 
 
 # ---- the source the engine holds ------------------------------------------------------------------
@@ -744,10 +882,14 @@ class PolicyLoader:
         *,
         compose: SchemaComposer | None = None,
         previous: PolicyVersion | None = None,
+        signing: SignatureGate | None = None,
     ) -> None:
         self._root = root
         self._settings = settings
         self._compose = compose
+        #: Without a gate policy is judged on content only. ``open_source``, the way the engine opens a
+        #: store, always passes one (4.11, G40).
+        self._signing = signing
         self._lock = threading.Lock()
         self._fingerprint: Fingerprint | None = None
         self._result: Loaded | None = None
@@ -755,6 +897,10 @@ class PolicyLoader:
         self._racy: dict[str, tuple[str | None, int]] = {}
         self._last_good = previous
         self._last_failed: str | None = None
+        self._last_refused: str | None = None
+        self._refusal: Refused | None = None
+        #: A signed policy loaded, or passed its check, in this process: the store was signed (4.11).
+        self._signed_here = False
         self._outbox: list[EventPayload] = []
 
     @property
@@ -763,8 +909,15 @@ class PolicyLoader:
 
     @property
     def result(self) -> Loaded | None:
-        """The last load, with everything ``check`` reports; None before the first."""
+        """The load in force, with everything ``check`` reports; None before the first. After a refused
+        change it is the snapshot that stays in force (the refusal is :attr:`refusal`); when none is held
+        it is the refusal itself, which denies every call."""
         return self._result
+
+    @property
+    def refusal(self) -> Refused | None:
+        """The last load's refusal, or None when the last load was not refused (4.11)."""
+        return self._refusal
 
     @property
     def settings(self) -> Settings:
@@ -809,6 +962,7 @@ class PolicyLoader:
             self._last_good = previous
             if self._result is not None:
                 self._result = self._fingerprint = self._last_failed = None
+                self._last_refused = self._refusal = None
                 self._racy = {}
                 self._outbox = []
 
@@ -816,12 +970,63 @@ class PolicyLoader:
         """Load, and keep the fingerprint taken before it (a change during the load shows next call).
         ``since`` is the wall time taken before that fingerprint, so before any byte was read."""
         try:
-            result = load(self._root, self._settings, compose=self._compose)
+            result = load(self._root, self._settings, compose=self._compose, gate=self._signing)
         except Exception as exc:  # the loader never raises into the engine (§8)
             result = _broken(self._root, self._settings, exc)
-        previous, self._result, self._fingerprint = self._result, result, found
+        previous = self._result
+        result = self._without_signed_policy(previous, result)
+        # A refused change leaves the snapshot in force alone (§5.5); a refusal with none held denies all.
+        held = previous if isinstance(result, Refused) and isinstance(previous, Snapshot) else None
+        self._result, self._fingerprint = held or result, found
         self._racy = _racy(found, result.files, since)
-        self._note(previous, result)
+        self._note(previous, result, held)
+
+    def _without_signed_policy(self, previous: Loaded | None, result: Loaded) -> Loaded:
+        """A store that has ever held signed policy and now holds no policy files is a refused change, never
+        the preset (§5.5; owner decision 2026-12-10). It was signed if a signed policy loaded in this
+        process or the ledger has a ``policy-verified`` record; a store with neither history keeps the
+        preset. A ledger that cannot be read fails closed."""
+        if self._signing is None:
+            return result
+        if (isinstance(result, Snapshot) and result.signature is not None) or (
+            isinstance(result, Failed) and result.signed
+        ):
+            self._signed_here = True
+        if not isinstance(result, Snapshot) or result.source != "preset":
+            return result
+        try:
+            if not (
+                self._signed_here or (self._signing.ever_signed is not None and self._signing.ever_signed())
+            ):
+                return result
+            why = SignatureError(
+                "policy_unsigned",
+                "this store has held signed policy and now holds no policy files, so the "
+                f"{result.policy.posture} preset is not applied in its place",
+                file=None,
+            )
+        except Exception as exc:  # whether the store was signed cannot be told: no policy is loaded
+            why = SignatureError(
+                "policy_unavailable",
+                f"whether this store ever held signed policy cannot be read from its ledger "
+                f"({type(exc).__name__}), so no policy is loaded",
+                file=None,
+            )
+        try:
+            required = self._signing.required_signers()
+        except Exception:  # an unreadable reviewer count does not hide the refusal
+            required = DEFAULT_REQUIRED
+        return Refused(
+            Unavailable(failure.unavailable_policy(result.policy.posture, result.policy.hash)),
+            result.root,
+            (LoadError(code=why.code, file=None, message=redact_text(why.message)),),
+            result.files,
+            result.manifest,
+            result.extras,
+            reason=why.code,
+            attempted=PolicyVersion(version=result.policy.version, hash=result.policy.hash),
+            required_signers=required,
+        )
 
     def _racy_changed(self, now: int) -> bool:
         """Whether a racy file's bytes differ from the bytes loaded (or cannot be compared).
@@ -843,7 +1048,28 @@ class PolicyLoader:
                 del self._racy[name]
         return False
 
-    def _note(self, previous: Loaded | None, result: Loaded) -> None:
+    def _note(self, previous: Loaded | None, result: Loaded, held: Snapshot | None = None) -> None:
+        if isinstance(result, Refused):
+            self._refusal = result
+            key = f"{result.attempted.hash}:{result.reason}"
+            if key != self._last_refused:
+                self._last_refused = key
+                in_force = (
+                    None
+                    if held is None
+                    else PolicyVersion(version=held.policy.version, hash=held.policy.hash)
+                )
+                self._outbox.append(
+                    PolicyRefused(
+                        root_kind=self._root.kind,
+                        attempted=result.attempted,
+                        in_force=in_force,
+                        required_signers=result.required_signers,
+                        errors=listed_errors(result.errors),
+                    )
+                )
+            return
+        self._refusal = self._last_refused = None
         if isinstance(result, Failed):
             if result.policy.hash != self._last_failed:
                 self._last_failed = result.policy.hash
@@ -871,11 +1097,30 @@ class PolicyLoader:
                     shadow_requested=result.manifest.shadow,
                 )
             )
+            if result.signature is not None:
+                self._outbox.append(_verified(now, result.signature))
         if self._last_good is not None and self._last_good.hash != now.hash:
+            signed = result.signature
             self._outbox.append(
-                PolicyChanged(from_=self._last_good, to=now, reviewed=False, review="unsigned")
+                PolicyChanged(
+                    from_=self._last_good,
+                    to=now,
+                    reviewed=signed is not None,
+                    review="unsigned" if signed is None else signed.label,
+                )
             )
         self._last_good = now
+
+
+def _verified(now: PolicyVersion, signature: Verified) -> PolicyVerified:
+    """The ``policy-verified`` event of a signed load (§8.1): the label and who signed."""
+    return PolicyVerified(
+        policy=now,
+        content=signature.content,
+        label=signature.label,
+        required_signers=signature.required_signers,
+        signers=[Signer(signer=s.signer, key_id=s.key_id) for s in signature.signers],
+    )
 
 
 #: Load errors listed in a ``policy-load-failed`` event and a reload reply. The rest are counted, one
@@ -952,9 +1197,18 @@ _OPENED: dict[Path, PolicyLoader] = {}
 _OPENED_LOCK = threading.Lock()
 
 
-def open_source(store: Path, settings: Settings, env: Mapping[str, str]) -> PolicyLoader:
-    """The policy source for ``store``. ``env`` carries ``AGENTGOVERN_POLICY_PATH`` (§9.1)."""
-    loader = PolicyLoader(resolve_root(store=store, env=env), settings)
+def open_source(
+    store: Path, settings: Settings, env: Mapping[str, str], *, signed: bool = True
+) -> PolicyLoader:
+    """The policy source for ``store``. ``env`` carries ``AGENTGOVERN_POLICY_PATH`` (§9.1).
+
+    Policy files load only with the signatures signed policy needs (G40), judged by reviewer keys of the
+    user overlay under ``AGENTGOVERN_HOME`` (or ``~/.agentgovern``) with the reviewer count of the user
+    config and the environment (decision C9). ``signed=False`` is a seam for tests of what the loader does
+    with content; nothing in the product passes it.
+    """
+    gate = signing_gate(store, env) if signed else None
+    loader = PolicyLoader(resolve_root(store=store, env=env), settings, signing=gate)
     with _OPENED_LOCK:
         _OPENED[store] = loader
     return loader

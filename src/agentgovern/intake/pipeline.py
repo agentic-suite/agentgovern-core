@@ -49,6 +49,7 @@ from agentgovern.config import Capture
 from agentgovern.context import RunContext, new_ulid
 from agentgovern.decide.engine import Decider, PolicySource, Settings
 from agentgovern.decide.refusal import refusal_code
+from agentgovern.decide.shadow import lets_through
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, PolicyRef, RecordPhase
 from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
 from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknown
@@ -175,6 +176,11 @@ def unapproved(decision: Decision) -> Decision:
             "explanation": f"{base}. {tail}" if base else tail,
         }
     )
+
+
+def _runs(decision: Decision) -> bool:
+    """The call may run: an allow, a redact, or a deny or ask that a shadow policy let through."""
+    return decision.outcome in (Outcome.ALLOW, Outcome.REDACT) or lets_through(decision)
 
 
 def denied_by(code: str) -> str:
@@ -517,8 +523,8 @@ class Pipeline:
             decision = self._decider.decide(action, ctx)
         except Exception:  # any decider failure is a deny (R-1)
             return deny_decision("engine_unavailable", "The decision engine failed, so the call is denied.")
-        if decision.outcome is Outcome.ASK:  # Q2: no approvals before M6
-            return unapproved(decision)
+        if decision.outcome is Outcome.ASK and not lets_through(decision):  # Q2: no approvals before M6
+            return unapproved(decision)  # a shadow ask runs, so it stays an ask (4.3, C3)
         return decision
 
     def _enforcer(self, f: _Frame, surface: str) -> EnforcedBy:
@@ -563,13 +569,14 @@ class Pipeline:
         if f.hook_answer is not None:
             return self._hook_denied(f, call, c, f.hook_answer)
         action = call.action.model_copy(update={"ctx": c.ctx})
-        decision = self._decide(action, c.ctx).model_copy(
-            update={"record_phase": RecordPhase.PRE, "enforced_by": self._enforcer(f, call.surface)}
-        )
+        decided = self._decide(action, c.ctx)
+        # A call a shadow policy let through runs, and nothing enforced the outcome that was recorded.
+        enforced = EnforcedBy.NONE if lets_through(decided) else self._enforcer(f, call.surface)
+        decision = decided.model_copy(update={"record_phase": RecordPhase.PRE, "enforced_by": enforced})
         failed = self._policy_events()
         if failed is not None:
             return self._guard_deny(f, call.surface, failed)
-        allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
+        allowed = _runs(decision)
         body = self._decision_body(action, decision)
         rec = _Rec(
             T_DECISION if allowed else T_DENIED,
@@ -581,17 +588,23 @@ class Pipeline:
         if isinstance(out, Reply):
             return self._guard_deny(f, call.surface, out)
         if f.mode == "guard":
-            return self._answer(f, decision, call.surface, out) or Reply(
+            # The adapter answers what the call may do: a shadow deny or ask is answered as an allow.
+            said = (
+                decision.model_copy(update={"outcome": Outcome.ALLOW}) if lets_through(decision) else decision
+            )
+            return self._answer(f, said, call.surface, out) or Reply(
                 False, reason="intake_adapter_failed", message="The adapter could not answer."
             )
         return Reply(True, {"ack": True, "seq": out})
 
     def _decision_body(self, action: Action, decision: Decision) -> dict[str, Any]:
         """The body of a decision record: what was asked, what was decided and how it was authorized."""
-        allowed = decision.outcome in (Outcome.ALLOW, Outcome.REDACT)
-        evidence = (
-            Evidence(rule_effect="allow") if allowed else Evidence(denied_by=denied_by(decision.reason_code))
-        )
+        if lets_through(decision):  # run only because shadow let it through: no source is observed (C5)
+            evidence = Evidence()
+        elif decision.outcome in (Outcome.ALLOW, Outcome.REDACT):
+            evidence = Evidence(rule_effect="allow")
+        else:
+            evidence = Evidence(denied_by=denied_by(decision.reason_code))
         return {
             "action": self._action_doc(action),
             "decision": decision.model_dump(mode="json"),
@@ -917,7 +930,7 @@ class Pipeline:
                     message="The record could not be written.",
                     recorded=False,
                 )
-        shown = decision.outcome in (Outcome.ALLOW, Outcome.ASK, Outcome.REDACT)
+        shown = decision.outcome in (Outcome.ALLOW, Outcome.ASK, Outcome.REDACT) or lets_through(decision)
         rec = _Rec(
             T_DECISION if shown else T_DENIED,
             step,

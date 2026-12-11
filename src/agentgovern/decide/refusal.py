@@ -10,7 +10,8 @@ Rules this module keeps:
 * The message and the hint come from a template per reason code (Q21), never from the operator
   explanation or the matched rule, so the agent never sees a rule id or policy text.
 * No refusal holds argument text from the refused call: every part is a fixed sentence, a registered
-  summary, or a number (``retry_after``).
+  summary, a number (``retry_after``), or for a deny the curated vocabulary description of a permitted
+  alternative (4.14).
 * ``retryable`` comes from one table, :data:`RETRYABLE` (§15.2). The hook client's static deny is a
   literal with no imports from here; a test checks it agrees with this table.
 * Until approvals exist (0.1.0-M6) an ``ask`` is refused as ``human_approval_required``, except an ask
@@ -27,6 +28,7 @@ from typing import Final
 from pydantic import Field
 
 from agentgovern._model import Model
+from agentgovern.action import load_vocabulary
 from agentgovern.decide.failure import ON_ERROR_CODES
 from agentgovern.decision import Decision, Outcome
 from agentgovern.errors import REASON_CODES
@@ -157,7 +159,7 @@ class Refusal(Model):
     hint: str
     retryable: bool
     retry_after: int | None = None
-    #: ``Decision.permitted_alternatives``; empty until 0.1.0-M4 (4.14).
+    #: ``Decision.permitted_alternatives`` of a ``deny`` (4.14, C15); empty for every other outcome.
     alternatives: list[str] = Field(default_factory=list)
 
 
@@ -198,16 +200,36 @@ def refusal_for(decision: Decision) -> Refusal:
         hint=hint,
         retryable=retryable,
         retry_after=decision.retry_after,
-        alternatives=list(decision.permitted_alternatives),
+        alternatives=list(decision.permitted_alternatives) if decision.outcome is Outcome.DENY else [],
     )
 
 
+def _alternatives_line(refusal: Refusal) -> str:
+    """``Allowed instead: <description> (<domain.verb>); ...`` for a deny, or ``""`` (4.14, C15, §6.5).
+
+    The text is the vocabulary's curated verb description and the pair id, nothing from the policy or the
+    call. A pair the vocabulary does not know is left out, so no text is ever made up for it.
+    """
+    if refusal.outcome != Outcome.DENY.value:
+        return ""
+    vocabulary = load_vocabulary()
+    shown: list[str] = []
+    for pair in refusal.alternatives:
+        domain, _, verb = pair.partition(".")
+        if vocabulary.is_known(domain, verb):
+            shown.append(f"{vocabulary.verb_description(domain, verb).strip().rstrip('.')} ({pair})")
+    return f" Allowed instead: {'; '.join(shown)}." if shown else ""
+
+
 def render_text(refusal: Refusal) -> str:
-    """The one line the agent reads (§15.1); the hook answer and the LangGraph tool error carry it."""
+    """The one line the agent reads (§15.1); the hook answer and the LangGraph tool error carry it.
+
+    A denied call with permitted alternatives adds ``Allowed instead: ...`` before ``retryable=`` (§6.5).
+    """
     retryable = "true" if refusal.retryable else "false"
     return (
-        f"agentgovern refused this action ({refusal.code}). {refusal.message} {refusal.hint} "
-        f"retryable={retryable}"
+        f"agentgovern refused this action ({refusal.code}). {refusal.message} {refusal.hint}"
+        f"{_alternatives_line(refusal)} retryable={retryable}"
     )
 
 

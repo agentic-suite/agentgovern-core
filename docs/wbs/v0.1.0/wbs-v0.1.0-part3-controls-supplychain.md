@@ -37,7 +37,7 @@
 - [ ] Every record made in shadow is marked as shadow; the would-have-blocked report lists every action that would have asked or been denied
 - [ ] Unsigned policy never loads (G40)
 
-**Docs (4.D, planned):** `docs/design/decision-controls.md` · `docs/reference/explain.md` · `docs/guides/shadow-mode.md` · `docs/reference/policy-signing.md`
+**Docs (4.D):** [design/decision-controls.md](../../design/decision-controls.md) · [reference/explain.md](../../reference/explain.md) · [guides/shadow-mode.md](../../guides/shadow-mode.md) · [reference/policy-signing.md](../../reference/policy-signing.md) · [reference/refusals.md](../../reference/refusals.md#allowed-instead) · [reference/keys-and-trust.md](../../reference/keys-and-trust.md#policy-keys) · traceability rows in [PRD 11](../../prd/11-traceability.md#requirement-to-test-010-m4)
 
 
 ---

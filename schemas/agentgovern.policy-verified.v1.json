@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "PolicyVersion": {
+      "additionalProperties": true,
+      "description": "A policy's owner-set version and its hash.",
+      "properties": {
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "hash"
+      ],
+      "title": "PolicyVersion",
+      "type": "object"
+    },
+    "Signer": {
+      "additionalProperties": true,
+      "description": "One accepted reviewer signature: the trust entry's ``signer`` name and the key that signed.",
+      "properties": {
+        "key_id": {
+          "title": "Key Id",
+          "type": "string"
+        },
+        "signer": {
+          "title": "Signer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "signer",
+        "key_id"
+      ],
+      "title": "Signer",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.policy-verified.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A signed load: who signed the policy content and under which label (0.1.0-M4, 4.11, D-74).",
+  "properties": {
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "label": {
+      "enum": [
+        "signed",
+        "single-signer"
+      ],
+      "title": "Label",
+      "type": "string"
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyVersion"
+    },
+    "required_signers": {
+      "minimum": 1,
+      "title": "Required Signers",
+      "type": "integer"
+    },
+    "signers": {
+      "items": {
+        "$ref": "#/$defs/Signer"
+      },
+      "title": "Signers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "policy",
+    "content",
+    "label",
+    "required_signers",
+    "signers"
+  ],
+  "title": "PolicyVerified",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

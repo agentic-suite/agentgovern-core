@@ -15,6 +15,7 @@ from collections.abc import Callable
 import pytest
 from pydantic import ValidationError
 
+from agentgovern.action import load_vocabulary
 from agentgovern.decide import failure
 from agentgovern.decide import refusal as rf
 from agentgovern.decision import Criticality, Decision, Outcome
@@ -219,6 +220,81 @@ def test_every_template_is_one_sentence_each_for_message_and_hint() -> None:
 def test_alternatives_come_from_the_decision() -> None:
     got = rf.refusal_for(decision(Outcome.DENY, permitted_alternatives=["fs.read"]))
     assert got.alternatives == ["fs.read"]
+
+
+# ---- permitted alternatives (4.14, C15, design/decision-controls.md §6.5) ----------------------------
+
+DENY_TEXT = (
+    "agentgovern refused this action (default_deny). No policy rule allows this action. "
+    "Choose an action the policy allows, or ask the owner to add a rule for this one."
+)
+
+
+def test_a_deny_with_alternatives_adds_one_line_with_the_curated_verb_descriptions() -> None:
+    got = rf.refusal_for(
+        decision(Outcome.DENY, "default_deny", permitted_alternatives=["fs.read", "db.query"])
+    )
+    assert rf.render_text(got) == (
+        f"{DENY_TEXT} Allowed instead: Read file contents (fs.read); "
+        "Read rows with a SELECT or equivalent (db.query). retryable=false"
+    )
+
+
+def test_the_alternatives_line_reads_the_vocabulary_not_a_second_copy() -> None:
+    vocabulary = load_vocabulary()
+    got = rf.refusal_for(decision(Outcome.DENY, permitted_alternatives=["fs.stat"]))
+    assert vocabulary.verb_description("fs", "stat").rstrip(".") in rf.render_text(got)
+
+
+def test_no_alternatives_means_no_line() -> None:
+    text = rf.render_text(rf.refusal_for(decision(Outcome.DENY, "default_deny")))
+    assert "Allowed instead" not in text
+    assert text == f"{DENY_TEXT} retryable=false"
+
+
+@pytest.mark.parametrize("outcome", [Outcome.ASK, Outcome.RATE_LIMIT, Outcome.STOP])
+def test_only_a_deny_offers_alternatives(outcome: Outcome) -> None:
+    extra = {"retry_after": 5} if outcome is Outcome.RATE_LIMIT else {}
+    got = rf.refusal_for(decision(outcome, "default_ask", permitted_alternatives=["fs.read"], **extra))
+    assert got.alternatives == []
+    assert "Allowed instead" not in rf.render_text(got)
+
+
+def test_a_refusal_built_by_hand_for_a_non_deny_still_shows_no_line() -> None:
+    got = rf.refusal_for(decision(Outcome.DENY, "default_deny", permitted_alternatives=["fs.read"]))
+    other = got.model_copy(update={"outcome": "ask"})
+    assert "Allowed instead" not in rf.render_text(other)
+
+
+def test_a_pair_the_vocabulary_does_not_know_is_not_shown() -> None:
+    got = rf.refusal_for(
+        decision(
+            Outcome.DENY, "default_deny", permitted_alternatives=["fs.shred", "fs.read", "nope", "a.b.c"]
+        )
+    )
+    assert (
+        rf.render_text(got) == f"{DENY_TEXT} Allowed instead: Read file contents (fs.read). retryable=false"
+    )
+    only_bad = rf.refusal_for(decision(Outcome.DENY, "default_deny", permitted_alternatives=["fs.shred"]))
+    assert "Allowed instead" not in rf.render_text(only_bad)
+
+
+@pytest.mark.parametrize("code", [*sorted(REASON_CODES), "not_registered"])
+def test_the_alternatives_line_never_shows_the_rule_the_explanation_or_argument_text(code: str) -> None:
+    got = rf.refusal_for(decision(Outcome.DENY, code, permitted_alternatives=["fs.read", "http.get"]))
+    text = rf.render_text(got)
+    assert RULE not in text
+    assert "CANARYargument77" not in text
+    assert "Denied by rule" not in text
+    match = SHAPE.match(text)
+    assert match is not None, text
+    assert match["code"] == got.code
+    assert "Allowed instead: Read file contents (fs.read); " in match["body"]
+
+
+def test_the_text_of_a_refused_exception_carries_the_alternatives_line() -> None:
+    exc = rf.Refused(decision(Outcome.DENY, "default_deny", permitted_alternatives=["fs.list"]))
+    assert "Allowed instead: List directory entries (fs.list)." in str(exc)
 
 
 # ---- the custom-loop exception (Q22) ------------------------------------------------------------

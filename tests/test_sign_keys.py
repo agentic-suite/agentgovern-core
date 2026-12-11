@@ -94,7 +94,7 @@ def test_unknown_purpose_is_refused(store: Path) -> None:
 
 
 def test_every_prd20_purpose_can_hold_a_key(store: Path) -> None:
-    assert PURPOSES == ("ledger", "executor", "layer", "webhook", "pack", "attestation", "release")
+    assert PURPOSES == ("ledger", "executor", "layer", "webhook", "pack", "attestation", "release", "policy")
     for purpose in PURPOSES:
         assert generate_key(store, purpose, FakeClock()).purpose == purpose
     assert {r.purpose for r in list_keys(store)} == set(PURPOSES)

@@ -798,6 +798,8 @@ CI runs it on Linux and macOS for Python 3.11, 3.12 and 3.13, and uploads the re
 | 4.11 signing | no signature step is built in M3: every change is `review: "unsigned"` (§10.4), a `[gate] waive` entry is refused, and so is a risk-lowering re-run of `policy init`. M4 adds verification to the loader and "keep last good" for signature failures only |
 | 4.14 alternatives | `Engine.evaluate` re-checks a candidate alternative; `Refusal.alternatives` renders them when present |
 
+How M4 used these seams, and the owner decisions that settled each open choice, are in [decision-controls.md](decision-controls.md). Its "Owner decisions" table wins over the text of this section. The references are [explain](../reference/explain.md), [shadow mode](../guides/shadow-mode.md), [policy signing](../reference/policy-signing.md) and [refusals](../reference/refusals.md#allowed-instead).
+
 ## 20. New events and reason codes
 
 **Events** (`record/events/definitions_decide.py`; system events, `ctx` null like the recorder events; written by the holder of the ledger before the decision record that used the policy, §9.5) **[DECIDE Q15]**:

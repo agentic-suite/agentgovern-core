@@ -593,6 +593,23 @@ def load_default(  # noqa: PLR0913 - the standard locations need these inputs
     )
 
 
+def policy_required_signers(*, user_dir: Path | None, env: Mapping[str, str]) -> int:
+    """``[policy.signing] required_signers`` as signed policy reads it (0.1.0-M4, decision C9, M0-CR-13).
+
+    Only the defaults, the user config (``<user_dir>/config.toml``) and the environment are read. The project
+    layer comes from a cloned repo and can be written by an agent, so it never lowers the number of
+    reviewers a policy needs; nor does the system layer or a flag. Pure apart from reading that one file.
+    """
+    effective = load_config(
+        system=None,
+        user=user_dir / "config.toml" if user_dir is not None else None,
+        project=None,
+        env=env,
+        flags={},
+    )
+    return effective.config.policy.signing.required_signers
+
+
 # ---------------------------------------------------------------------------- explain
 
 

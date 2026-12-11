@@ -44,6 +44,7 @@ from agentgovern.record.events.definitions_decide import (
 )
 from agentgovern.record.events.registry import EventPayload, default_registry
 from tests.canary import CANARIES
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture used by name
 from tests.decide.test_engine import make_action, make_ctx
 
 pytestmark = pytest.mark.req("DE-11", "DE-12", "DE-63")
@@ -351,7 +352,9 @@ def test_a_malformed_fixture_denies_every_call(case: str, tmp_path: Path) -> Non
     engine = Engine(
         tmp_path / "store",
         settings=SETTINGS,
-        source=open_source(tmp_path / "store", SETTINGS, {POLICY_PATH_ENV: str(MALFORMED / case)}),
+        source=open_source(
+            tmp_path / "store", SETTINGS, {POLICY_PATH_ENV: str(MALFORMED / case)}, signed=False
+        ),
     )
     for domain, verb in (("fs", "read"), ("fs", "write"), ("db", "drop"), ("payment", "refund")):
         d = engine.decide(make_action(domain, verb), make_ctx())
@@ -848,6 +851,7 @@ def test_open_source_resolves_the_root_and_pending_events_drains_it(tmp_path: Pa
     assert env_source.root == PolicyRoot(GOOD, "env")
 
 
+@pytest.mark.usefixtures("content_only")  # the malformed fixture is unsigned; this test is about its content
 def test_the_default_engine_of_a_store_uses_the_loader(tmp_path: Path) -> None:
     store = tmp_path / "store"
     shutil.copytree(MALFORMED / "parse_error", store / "policy")

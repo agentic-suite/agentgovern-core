@@ -44,7 +44,9 @@ def _policy(project: Path, *edits: tuple[str, str]) -> None:
 
 def _check(capsys: pytest.CaptureFixture[str], *flags: str) -> tuple[int, list[str]]:
     code = main(["check", "--policy", ROOT, *flags])
-    return code, capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    # the sample policy is unsigned: its signature note (4.11) is not what these tests are about
+    return code, [line for line in lines if ": note: signature: " not in line]
 
 
 def test_the_golden_set_replays_clean(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -74,7 +76,7 @@ def test_a_planted_flip_in_json(project: Path, capsys: pytest.CaptureFixture[str
     code = main(["check", "--policy", ROOT, "--json"])
     doc = json.loads(capsys.readouterr().out)
     assert (code, doc["exit"]) == (ExitCode.USAGE, 2)
-    (item,) = doc["items"]
+    (item,) = [i for i in doc["items"] if not i["message"].startswith("signature:")]  # not the 4.11 note
     assert (item["level"], item["code"], item["file"], item["line"]) == (
         "error",
         "policy_invalid",

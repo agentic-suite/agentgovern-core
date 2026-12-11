@@ -88,7 +88,7 @@ What the generated policy decides, with no hand edits:
 
 ### The scaffold
 
-When the policy root has no `policy.toml`, the command also writes the posture scaffold of `--posture`: `policy.toml` and `posture.cedar`, the same files `agentgovern init --posture` writes (see the [policy guide](../guides/policy.md#presets-and-init---posture)), except that `policy.toml` has `shadow = true`. Shadow mode is read but not acted on until 0.1.0-M4: every decision is still enforced, and `agentgovern check` prints a note.
+When the policy root has no `policy.toml`, the command also writes the posture scaffold of `--posture`: `policy.toml` and `posture.cedar`, the same files `agentgovern init --posture` writes (see the [policy guide](../guides/policy.md#presets-and-init---posture)), except that `policy.toml` has `shadow = true`. In shadow mode a deny or ask from an owner rule or the default is recorded and let through (see the [shadow mode guide](../guides/shadow-mode.md)); `agentgovern check` prints a note.
 
 A `posture.cedar` already in the root with other bytes is the owner's file: the run stops with `init_conflict` and writes nothing. A root that has a `policy.toml` keeps it and its rules; the command writes only `tools.toml` and `tools.cedar`.
 

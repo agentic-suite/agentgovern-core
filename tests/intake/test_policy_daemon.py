@@ -33,6 +33,7 @@ from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
 from agentgovern.service import daemon
 from agentgovern.service import socket as svc
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 from tests.intake.hook_support import Daemon, FakeHook, FixedDecider, payload, rig, tool_raw, wait_for
 from tests.intake.test_policy_events import (
     ALLOW_READS,
@@ -51,7 +52,7 @@ from tests.intake.test_policy_events import (
 )
 from tests.test_sdk import make_action
 
-pytestmark = pytest.mark.req("DE-11", "DE-12", "IN-8")
+pytestmark = [pytest.mark.req("DE-11", "DE-12", "IN-8"), pytest.mark.usefixtures("content_only")]
 
 
 @pytest.fixture

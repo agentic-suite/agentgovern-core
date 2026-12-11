@@ -28,6 +28,8 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="lock_drift"></a>`lock_drift` | 3 `DENIED` | The supply-chain lock no longer matches what is installed |
 | <a id="egress_denied"></a>`egress_denied` | 3 `DENIED` | Outbound traffic to this destination is not allowed |
 | <a id="policy_unsigned"></a>`policy_unsigned` | 4 `FAIL_CLOSED` | The policy is not signed and signing is required |
+| <a id="policy_under_signed"></a>`policy_under_signed` | 4 `FAIL_CLOSED` | The policy has fewer distinct trusted reviewer signatures than required |
+| <a id="policy_signature_invalid"></a>`policy_signature_invalid` | 6 `INTEGRITY` | A policy signature does not verify or does not match the policy content |
 | <a id="canary_touched"></a>`canary_touched` | 3 `DENIED` | The action touched a canary |
 | <a id="fleet_budget_exhausted"></a>`fleet_budget_exhausted` | 3 `DENIED` | The fleet-wide budget is used up |
 | <a id="safe_variant_applied"></a>`safe_variant_applied` | by outcome | A safer variant of the action was applied |

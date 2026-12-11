@@ -1,6 +1,6 @@
 # fish completion for agentgovern (generated; do not edit)
 complete -c agentgovern -f
-complete -c agentgovern -n '__fish_use_subcommand' -a 'init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency annotate case report compliance detectors index ui mcp-serve attack serve release'
+complete -c agentgovern -n '__fish_use_subcommand' -a 'init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency audit annotate case report compliance detectors index ui mcp-serve attack serve release'
 complete -c agentgovern -n '__fish_seen_subcommand_from config' -a 'explain'
 complete -c agentgovern -n '__fish_seen_subcommand_from posture' -a 'diff'
 complete -c agentgovern -n '__fish_seen_subcommand_from pack' -a 'validate test list info'
@@ -22,6 +22,7 @@ complete -c agentgovern -n '__fish_seen_subcommand_from retention' -a 'apply'
 complete -c agentgovern -n '__fish_seen_subcommand_from ledger' -a 'export'
 complete -c agentgovern -n '__fish_seen_subcommand_from event' -a 'emit'
 complete -c agentgovern -n '__fish_seen_subcommand_from import' -a 'transcripts'
+complete -c agentgovern -n '__fish_seen_subcommand_from audit' -a 'query'
 complete -c agentgovern -n '__fish_seen_subcommand_from report' -a 'manifests'
 complete -c agentgovern -n '__fish_seen_subcommand_from compliance' -a 'report'
 complete -c agentgovern -n '__fish_seen_subcommand_from detectors' -a 'eval'

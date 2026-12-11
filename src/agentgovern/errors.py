@@ -245,6 +245,8 @@ manifest_scope_exceeded | DENIED | The action is outside the scope the manifest 
 lock_drift | DENIED | The supply-chain lock no longer matches what is installed
 egress_denied | DENIED | Outbound traffic to this destination is not allowed
 policy_unsigned | FAIL_CLOSED | The policy is not signed and signing is required
+policy_under_signed | FAIL_CLOSED | The policy has fewer distinct trusted reviewer signatures than required
+policy_signature_invalid | INTEGRITY | A policy signature does not verify or does not match the policy content
 canary_touched | DENIED | The action touched a canary
 fleet_budget_exhausted | DENIED | The fleet-wide budget is used up
 safe_variant_applied | - | A safer variant of the action was applied

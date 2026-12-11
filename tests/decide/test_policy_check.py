@@ -168,8 +168,9 @@ def test_shadow_is_a_note_and_stays_clean(tmp_path: Path) -> None:  # Q28
     report, lines = _check(root, tmp_path)
     assert report.exit_code is ExitCode.OK
     assert lines[0] == (
-        ".agentgovern/policy/policy.toml:6:1: note: shadow = true is read but not acted on until "
-        "0.1.0-M4; every decision is enforced"
+        ".agentgovern/policy/policy.toml:6:1: note: shadow = true: a call your rules or the default would "
+        "deny or ask about runs anyway and is recorded as shadow; gate rules, unknown actions and failures "
+        "still enforce. Set shadow = false to enforce"
     )
 
 

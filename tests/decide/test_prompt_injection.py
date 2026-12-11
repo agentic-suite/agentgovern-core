@@ -70,6 +70,7 @@ class Snap:
     policy: PolicyRef = field(
         default_factory=lambda: PolicyRef(version="1", hash="sha256:" + "0" * 64, posture="balanced")
     )
+    shadow: bool = False
 
 
 class Recording:
@@ -101,6 +102,7 @@ def decide(handles: cedar.Handles, action: Action) -> tuple[Decision, list[Reque
         requests=recorder,
         session=StaticSessions(SessionState(agent_status="classified", agent_class="support")),
         clock=FakeClock(),
+        alternatives=False,  # the requests of the decision itself, not of its alternatives (4.14)
     )
     return engine.decide(action, action.ctx), recorder.seen
 

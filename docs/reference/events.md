@@ -62,6 +62,8 @@ is a new type; old types stay readable.
 | `agentgovern.policy-fired.v1` | 0.1.0 | no | none | A policy rule matched. |
 | `agentgovern.policy-load-failed.v1` | 0.1.0 | yes | `root_kind`, `hash`, `files`, `errors` | A policy load failed, so every call is denied ``policy_unavailable`` until a good load. |
 | `agentgovern.policy-loaded.v1` | 0.1.0 | yes | `policy`, `source`, `root_kind`, `files`, `schema`, `schema_digest`, `pins`, `shadow_requested` | A policy load succeeded: what was loaded, from where, and the pins. |
+| `agentgovern.policy-refused.v1` | 0.1.0 | yes | `root_kind`, `attempted`, `in_force`, `required_signers`, `errors` | A signature failure: the attempted policy was refused and the last good one stays (0.1.0-M4, 4.11). |
+| `agentgovern.policy-verified.v1` | 0.1.0 | yes | `policy`, `content`, `label`, `required_signers`, `signers` | A signed load: who signed the policy content and under which label (0.1.0-M4, 4.11, D-74). |
 | `agentgovern.privacy-mode-changed.v1` | 0.1.0 | yes | none | The privacy mode changed. |
 | `agentgovern.prompt.submitted.v1` | 0.1.0 | no | `length` | A user prompt was submitted. Content only when privacy and capture flags both allow (§11). |
 | `agentgovern.recorder-installed.v1` | 0.1.0 | yes | none | The recorder was installed into a harness. |

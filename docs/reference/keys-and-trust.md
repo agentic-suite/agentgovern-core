@@ -2,7 +2,7 @@
 
 > **BLUF:** `agentgovern` signs ledger checkpoints and segment seals with an Ed25519 key that `init` creates in `secrets/`. What it writes itself is labelled `self`: it proves the chain was not edited since signing, and nothing about who wrote it. A signature is labelled `keyed` only if a `trust.toml` lists the key. An unknown key fails closed. This page is checked against `src/agentgovern/record/sign/`, `install.py` and `layout.py`, not against the design. Where they differ, see [Differs from the design](#differs-from-the-design).
 
-Scope: keys, signing, trust files, rotation. How `verify` reports the results is in [verify.md](verify.md#results). The shape of checkpoints and seals is in [ledger-format.md](ledger-format.md). Background and reasons: [design/ledger.md](../design/ledger.md) §11. There is no `key` command in 0.1.0: rotation and trust files are a library call and a hand-edited file.
+Scope: keys, signing, trust files, rotation. How `verify` reports the results is in [verify.md](verify.md#results). The shape of checkpoints and seals is in [ledger-format.md](ledger-format.md). Background and reasons: [design/ledger.md](../design/ledger.md) §11. There is no `key` command in 0.1.0: rotation and trust files are a library call and a hand-edited file. The one command that makes a key is `agentgovern policy sign --new-key`, which makes a `policy` key.
 
 ## Keys
 
@@ -12,6 +12,7 @@ One key, one purpose. A key never signs for another purpose.
 |---|---|
 | `ledger` | Yes. Signs checkpoints, segment seals and the rotation of its own key. |
 | `executor`, `layer`, `webhook`, `pack`, `attestation`, `release` | Type level only: the purpose is accepted, enforced and keyed in the trust file. Later milestones use them. |
+| `policy` | Added in 0.1.0-M4 for signed policy (4.11, DE-85). Signs `policy.sig.toml`. Reviewer keys are trusted only from the user overlay or a pin. See [Policy keys](#policy-keys) and [policy signing](policy-signing.md). |
 
 The only algorithm is `ed25519`. Other values are reserved and refused (`bad_signature`).
 
@@ -45,11 +46,23 @@ The OS keychain is not built. It would sit behind the `Signer` protocol.
 
 `uninstall` never removes a key. Only the files listed in the install manifest are removed, and the key files are not in it. `secrets/` stays behind.
 
+### Policy keys
+
+A `policy` key is a reviewer's key for signed policy. It is made by `agentgovern policy sign --new-key`, which creates the key in `secrets/`, signs the policy with it and prints a `[[key]]` trust stanza with `purpose = "policy"`. The command never edits a trust file and never prints key material. `init` does not make a `policy` key.
+
+Policy keys differ from `ledger` keys in three ways:
+
+- **Trust.** A `policy` key counts only when `$AGENTGOVERN_HOME/trust.toml` (the user overlay) or a pin lists it for the `policy` purpose. The repo `<store>/trust.toml` is never read for policy, because an agent can write it.
+- **Time.** A policy signature is judged at load time, not at `signed_at`. A key revoked or expired since it signed stops counting.
+- **Names.** Two reviewers are distinct when their trust entries have distinct `signer` names, not when their key ids differ.
+
+The signing input is in [Subjects](#subjects). Everything else is in [policy signing](policy-signing.md).
+
 ### Publishing
 
 A published key is the public record, written as JSON to `<store>/keys/published/<key_id>.pub` (`0600`, directory private). It is never overwritten and never deleted, so old signatures stay verifiable. Writing the same record again does nothing. Writing a different record for an existing `key_id` is refused (`init_conflict`).
 
-Publishing happens at rotation. `init` does not publish. Until then the verifier on the same machine finds the public key in the key's own `.json` file.
+Publishing happens at rotation. `init` does not publish, and neither does `policy sign`. Until then the verifier on the same machine finds the public key in the key's own `.json` file. A reviewer on another machine needs their public record in `keys/published/` of the store that loads the policy.
 
 ### Resolving a public key
 
@@ -82,6 +95,7 @@ Domain separation: a signer refuses to sign any input that does not start with i
 | Checkpoint | `{seq, head_hash, count, at, key_id, alg, attestation}` |
 | Segment seal | `{id, first_seq, last_seq, head_hash, anchor_prev, sealed_at, key_id, alg, attestation}` |
 | Key rotation | `{purpose, old_key_id, new_key_id, new_public_key, alg, rotated_at}` under `agentgovern.sign.rotation.v1` |
+| Policy signature | `{format, kind, content, key_id, alg, signed_at}` under `agentgovern.sign.policy.v1`, one per reviewer, in `policy.sig.toml` |
 
 `key_id`, `alg` and `attestation` are inside the signed subject, so the label cannot be edited without breaking the signature. `sig` is added next to them in the checkpoint or seal file.
 
@@ -124,6 +138,8 @@ Rules:
 - A file that cannot be read as UTF-8, is not valid TOML, or breaks a rule below is an error (`config_invalid`, exit 2). It is never an empty store.
 - The report names the file that vouched for each key (`trust_file`).
 
+For policy signatures the table above differs: only the user overlay and a pin are read, and only `policy verify` takes a pin. The repo file is never proof of a reviewer. See [policy signing](policy-signing.md#reviewers-keys-and-trust).
+
 A committed trust file in a cloned repo is input from whoever wrote the repo. It can introduce a key that signs a forged ledger. Read `trust_file` in the report, or pin a file you chose with `--trust`. Self-attested results do not depend on the trust file.
 
 ### Format
@@ -143,7 +159,7 @@ revoked_at = "2026-09-01T00:00:00.000000Z"   # optional
 | Field | Required | Rule |
 |---|---|---|
 | `key_id` | yes | A safe identifier: the 64 hex characters in the name of `secrets/key-<id>.json`, or `key_id` in a report. |
-| `purpose` | yes | One of the seven purposes. |
+| `purpose` | yes | One of the purposes in the [Keys](#keys) table. |
 | `signer` | yes | A non-blank name. This is who the signature is attributed to. |
 | `not_before` | yes | UTC time. |
 | `not_after` | no | UTC time, not before `not_before`. |

@@ -1,7 +1,8 @@
 """Decide events (0.1.0-M3, design/decide.md §20, Q15).
 
-Registered up front so that parallel M3 work does not collide on this file or on ``schemas/``. All three
-are system events (``ctx`` may be null, like the recorder events): a policy load is not about one run.
+Registered up front so that parallel M3 work does not collide on this file or on ``schemas/``. M4 adds
+``policy-verified`` and ``policy-refused`` the same way (4.11). All are system events (``ctx`` may be
+null, like the recorder events): a policy load is not about one run.
 
 * ``policy-loaded``: a policy load succeeded; carries the ``PolicyRef``, the file digests and the pins
   a re-run must match (DE-4, Q14).
@@ -99,4 +100,43 @@ class PolicyChanged(EventPayload):
     review: str
 
 
-EVENTS: tuple[type[EventPayload], ...] = (PolicyLoaded, PolicyLoadFailed, PolicyChanged)
+class Signer(Model):
+    """One accepted reviewer signature: the trust entry's ``signer`` name and the key that signed."""
+
+    signer: str
+    key_id: str
+
+
+class PolicyVerified(EventPayload):
+    """A signed load: who signed the policy content and under which label (0.1.0-M4, 4.11, D-74)."""
+
+    SCHEMA_ID = "agentgovern.policy-verified.v1"
+    CTX_NULLABLE = True
+
+    policy: PolicyVersion
+    content: str
+    label: Literal["signed", "single-signer"]
+    required_signers: StrictInt = Field(ge=1)
+    signers: list[Signer]
+
+
+class PolicyRefused(EventPayload):
+    """A signature failure: the attempted policy was refused and the last good one stays (0.1.0-M4, 4.11)."""
+
+    SCHEMA_ID = "agentgovern.policy-refused.v1"
+    CTX_NULLABLE = True
+
+    root_kind: RootKind
+    attempted: PolicyVersion
+    in_force: PolicyVersion | None
+    required_signers: StrictInt = Field(ge=1)
+    errors: list[LoadError]
+
+
+EVENTS: tuple[type[EventPayload], ...] = (
+    PolicyLoaded,
+    PolicyLoadFailed,
+    PolicyChanged,
+    PolicyVerified,
+    PolicyRefused,
+)

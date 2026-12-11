@@ -31,8 +31,9 @@ from agentgovern.decide.session import StaticSessions
 from agentgovern.decision import Criticality, Outcome, PolicyRef
 from agentgovern.redact import DEFAULT_RULES, Rule, placeholder_count, redact_text
 from agentgovern.tool import tool as declare
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 
-pytestmark = pytest.mark.req("DE-13", "DE-5", "BX-3")
+pytestmark = [pytest.mark.req("DE-13", "DE-5", "BX-3"), pytest.mark.usefixtures("content_only")]
 
 PROJECT = "/work/proj"
 STORE = "/work/proj/.agentgovern"
@@ -50,6 +51,7 @@ class Snap:
     default: Outcome = Outcome.DENY
     policy: PolicyRef = field(default=POLICY)
     declared_sources: Mapping[str, str] = field(default_factory=dict)
+    shadow: bool = False
 
 
 def ctx(*, parent: str | None = None, harness: str = "claude_code") -> RunContext:

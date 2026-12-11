@@ -186,10 +186,13 @@ def test_every_intake_event_is_registered(event: str) -> None:
 #: Decide events of 0.1.0-M3 (design/decide.md §20, Q15); checked in detail in tests/decide.
 DECIDE_M3 = [_t(e) for e in ("policy-loaded", "policy-load-failed", "policy-changed")]
 
+#: Decide events of 0.1.0-M4 (design/decision-controls.md §8.1).
+DECIDE_M4 = [_t(e) for e in ("policy-verified", "policy-refused")]
+
 
 def test_registry_has_exactly_the_expected_types() -> None:
     want = {_t(e) for e in {*RE31, *RE32_DECISION, *RE32_LATER, *RE13, *LEDGER}} | set(INTAKE_M2)
-    want |= set(DECIDE_M3)
+    want |= set(DECIDE_M3) | set(DECIDE_M4)
     assert {e.type for e in default_registry().entries()} == want
 
 

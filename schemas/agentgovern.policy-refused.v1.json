@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "LoadError": {
+      "additionalProperties": true,
+      "description": "One reason a load failed. ``file``, ``line`` and ``column`` are null when nothing names a place.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "column": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "LoadError",
+      "type": "object"
+    },
+    "PolicyVersion": {
+      "additionalProperties": true,
+      "description": "A policy's owner-set version and its hash.",
+      "properties": {
+        "hash": {
+          "title": "Hash",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "hash"
+      ],
+      "title": "PolicyVersion",
+      "type": "object"
+    }
+  },
+  "$id": "agentgovern.policy-refused.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A signature failure: the attempted policy was refused and the last good one stays (0.1.0-M4, 4.11).",
+  "properties": {
+    "attempted": {
+      "$ref": "#/$defs/PolicyVersion"
+    },
+    "errors": {
+      "items": {
+        "$ref": "#/$defs/LoadError"
+      },
+      "title": "Errors",
+      "type": "array"
+    },
+    "in_force": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyVersion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "required_signers": {
+      "minimum": 1,
+      "title": "Required Signers",
+      "type": "integer"
+    },
+    "root_kind": {
+      "enum": [
+        "env",
+        "store"
+      ],
+      "title": "Root Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "root_kind",
+    "attempted",
+    "in_force",
+    "required_signers",
+    "errors"
+  ],
+  "title": "PolicyRefused",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

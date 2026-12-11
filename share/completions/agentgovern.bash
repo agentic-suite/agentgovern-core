@@ -5,7 +5,7 @@ _agentgovern() {
         case "$w" in -*) ;; *) path="${path:+$path }$w" ;; esac
     done
     case "$path" in
-        "") words="init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency annotate case report compliance detectors index ui mcp-serve attack serve release" ;;
+        "") words="init uninstall doctor config channels selftest runbook demo evaluate explain check posture compile test lint pack freeze manifest policy rules backtest suggest-policy draft ask approve deny pending checkpoint grant approvers reload train conformance credential lock canary snapshots restore run attach stop pause quarantine kill escalate resume lift status rehearse prove journal verify import-segment evidence verify-privacy redact rejects purge hold retention archive export export-session ledger bom event ingest import sessions replay tail search impact oversight coverage cost diff tree blame at trace provenance inventory digest flow secrets outcomes concurrency audit annotate case report compliance detectors index ui mcp-serve attack serve release" ;;
         "config") words="explain" ;;
         "posture") words="diff" ;;
         "pack") words="validate test list info" ;;
@@ -27,6 +27,7 @@ _agentgovern() {
         "ledger") words="export" ;;
         "event") words="emit" ;;
         "import") words="transcripts" ;;
+        "audit") words="query" ;;
         "report") words="manifests" ;;
         "compliance") words="report" ;;
         "detectors") words="eval" ;;

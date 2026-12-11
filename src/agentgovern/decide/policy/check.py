@@ -5,7 +5,7 @@ does (:func:`agentgovern.decide.policy.load.load`) and prints one line per item:
 
     .agentgovern/policy/rules.cedar:12:5: error policy_invalid: unexpected token `resource`
     .agentgovern/policy/tools.cedar:3:1: finding policy_findings: golden case "refund asks": ask -> deny ...
-    .agentgovern/policy/policy.toml:5:1: note: shadow = true is read but not acted on until 0.1.0-M4; ...
+    .agentgovern/policy/policy.toml:5:1: note: shadow = true: a call your rules or the default would deny ...
 
 Exit codes (PRD 19 §2, Q24):
 
@@ -143,14 +143,22 @@ def run_check(  # noqa: PLR0913 - one keyword per seam a test may inject
     cwd: Path,
     replay: Replay | None = None,
     compose: SchemaComposer | None = None,
+    signature: str | None = None,
 ) -> Report:
-    """Load ``root`` like the engine does and collect every error, finding and note."""
+    """Load ``root`` like the engine does and collect every error, finding and note.
+
+    ``signature`` is the one-line state of the policy's signatures (4.11: ``signature: signed |
+    single-signer | unsigned | unchecked``). It is a note and never gates: ``policy verify`` and the
+    loader do.
+    """
     result = load(root, settings, compose=compose)
     items = _load_items(result) + _extras(root, result, strict=strict)
     if isinstance(result, Snapshot):
         items += _unmatched_tools(result)
         items += _manifest_notes(result)
         items += _golden(result, cwd=cwd, replay=replay, settings=settings)
+    if signature is not None:
+        items.append(Item("note", None, signature))
     return Report(root, result, tuple(items))
 
 
@@ -233,8 +241,12 @@ def _manifest_notes(snap: Snapshot) -> list[Item]:
             f"(default {manifest.default}; write {MANIFEST} and .cedar files to replace it)"
         )
         items.append(Item("note", None, message))
-    if manifest.shadow:  # Q28: parsed and recorded as shadow_requested; enforced until 0.1.0-M4
-        message = "shadow = true is read but not acted on until 0.1.0-M4; every decision is enforced"
+    if manifest.shadow:  # DE-52: a deny or ask from owner rules or the default is recorded, not enforced
+        message = (
+            "shadow = true: a call your rules or the default would deny or ask about runs anyway and is "
+            "recorded as shadow; gate rules, unknown actions and failures still enforce. "
+            "Set shadow = false to enforce"
+        )
         items.append(Item("note", None, message, MANIFEST, manifest.line_of("shadow"), 1))
     return items
 
@@ -389,7 +401,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = layout.resolve_store(flag=flag, env=env, cwd=cwd, home=Path.home()).path
     settings = load_settings(store, env)
     root = PolicyRoot(Path(args.policy), "env") if args.policy else resolve_root(store=store, env=env)
-    report = run_check(root, settings, strict=bool(args.strict), cwd=cwd, replay=golden_replay())
+    from agentgovern.decide.signing.commands import signature_line  # noqa: PLC0415
+    from agentgovern.decide.signing.verify import signing_gate  # noqa: PLC0415
+
+    signature = signature_line(root, settings, signing_gate(store, env))
+    report = run_check(
+        root, settings, strict=bool(args.strict), cwd=cwd, replay=golden_replay(), signature=signature
+    )
     if args.json:
         print(sorted_json(document(report, cwd=cwd)))
     else:

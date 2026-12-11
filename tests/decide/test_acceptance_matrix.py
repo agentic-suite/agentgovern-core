@@ -41,6 +41,7 @@ class Snap:
     default: Outcome
     declared: frozenset[str] = field(default_factory=matrix.inventory)
     policy: PolicyRef = POLICY
+    shadow: bool = False
 
 
 class Recording:

@@ -60,6 +60,7 @@ class Loaded:
     handles: cedar.Handles
     default: Outcome = Outcome.DENY
     declared: frozenset[str] = frozenset()
+    shadow: bool = False
 
 
 @pytest.fixture(scope="module")
@@ -278,7 +279,8 @@ def test_every_shell_segment_is_decided_and_the_strongest_wins(handles: cedar.Ha
     builder = Builder()
     action = make_action("db", "drop", segments=["fs.read", "db.drop", "fs.read", "fs.list"])
     d = decide(make_engine(handles, builder=builder), action)
-    assert builder.pairs == ["db.drop", "fs.list", "fs.read"]  # distinct, sorted, each once
+    # distinct, sorted, each once; the denied db.drop then has its curated candidates decided (4.14)
+    assert builder.pairs == ["db.drop", "fs.list", "fs.read", "db.query"]
     assert (d.outcome, d.matched_rule) == (Outcome.DENY, "deny.drop")
 
 

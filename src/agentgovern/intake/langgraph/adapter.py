@@ -40,6 +40,7 @@ from agentgovern.canonical import digest
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decide.engine import Decider, default_decider
 from agentgovern.decide.refusal import refusal_code, refusal_for, render_text
+from agentgovern.decide.shadow import lets_through
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import reason
 from agentgovern.intake.contract import AdapterManifest
@@ -384,21 +385,29 @@ class LangGraphGuard:
             decided = self._decider.decide(action, ctx)
         except Exception as exc:  # any decider failure is a deny, as in the pipeline (Q32)
             raise _Deny("engine_unavailable") from exc
+        let = lets_through(decided)  # a shadow deny or ask runs, and nothing enforced it (4.3, C3)
         decision = decided.model_copy(
-            update={"enforced_by": EnforcedBy.HOOK, "record_phase": RecordPhase.PRE}
+            update={
+                "enforced_by": EnforcedBy.NONE if let else EnforcedBy.HOOK,
+                "record_phase": RecordPhase.PRE,
+            }
         )
+        asking = decision.outcome is Outcome.ASK and not let
         request_id = None
-        if decision.outcome is Outcome.ASK:
+        if asking:
             namespace = _namespace(config)
             request_id = self._io(
                 rec.keyed, ["langgraph.request", ctx.session_id, namespace, action.id, action.args_digest]
             )
         self._io(rec.decision, ctx, action, decision, request_id=request_id, stage="pre")
-        if decision.outcome is Outcome.ASK:
+        if asking:
             assert request_id is not None  # noqa: S101 - set just above for ask
             st.stage = "resolved"
             self._ask(rec, ctx, action, decision, request_id)
-        elif decision.outcome not in (Outcome.ALLOW, Outcome.REDACT):  # redact runs, like allow (Q32)
+        elif not let and decision.outcome not in (
+            Outcome.ALLOW,
+            Outcome.REDACT,
+        ):  # redact runs, like allow (Q32)
             raise _Deny(decision.reason_code, record=False, decision=decision)
         marker = action if attempt == 0 else action.model_copy(update={"id": _attempt_id(action.id, attempt)})
         self._io(rec.started, ctx, marker, request_id)

@@ -2,7 +2,7 @@
 
 What the agent is told when agentgovern does not let a tool call run, and how each adapter delivers it. Source: `src/agentgovern/decide/refusal.py`, the adapters in `src/agentgovern/intake/`, and `sdk.py` (`enforce`). Design: [design/decide.md](../design/decide.md) §15. Requirements: BX-4, EN-1.
 
-A refusal is written for the agent, so it can replan: one fixed sentence about what happened, one hint about what to do instead, and whether the same call may work later. It never names the rule that matched, never shows policy text, and never holds argument text from the refused call. The operator sees the full Decision in the record, with the rule and the explanation.
+A refusal is written for the agent, so it can replan: one fixed sentence about what happened, one hint about what to do instead, for a deny the other actions the same policy would allow, and whether the same call may work later. It never names the rule that matched, never shows policy text, and never holds argument text from the refused call. The operator sees the full Decision in the record, with the rule and the explanation, and can run [`agentgovern explain`](explain.md) for the one change that would flip it.
 
 ## One renderer
 
@@ -14,6 +14,8 @@ Every adapter uses the same two functions:
 ```
 agentgovern refused this action ({code}). {message} {hint} retryable={true|false}
 ```
+
+A denied call with permitted alternatives has one more sentence before `retryable=`: `Allowed instead: ...` (see [Allowed instead](#allowed-instead)).
 
 For example:
 
@@ -31,7 +33,7 @@ agentgovern refused this action (policy_match). The policy does not allow this a
 | `hint` | one sentence: what to do instead |
 | `retryable` | `true` when the same call may succeed later with no change |
 | `retry_after` | seconds, from the Decision; null when it has none |
-| `alternatives` | the Decision's `permitted_alternatives`; empty in 0.1.0 |
+| `alternatives` | for a `deny`, the Decision's `permitted_alternatives`: `domain.verb` pairs the same policy allows (see [Allowed instead](#allowed-instead)); empty for every other outcome |
 
 The model is strict and frozen.
 
@@ -61,6 +63,39 @@ The daemon and library pipelines record the `ask` the same way: the Decision is 
 Every policy deny, `unknown_action`, `policy_unavailable`, `policy_evaluation_error`, `human_approval_required` and `human_approval_timeout` are not retryable: the same call gets the same answer until someone changes the policy, the declaration or the approval.
 
 When a retryable Decision has `retry_after`, the hint is "Retry after N seconds." instead of the template hint.
+
+## Allowed instead
+
+For a `deny`, the refusal can name other actions the same policy would allow, so the agent can pick one instead of guessing. Source: `src/agentgovern/decide/alternatives.py`, `decide/data/alternatives.toml`, and `engine.py`. Design: [design/decision-controls.md](../design/decision-controls.md) §6. Requirements: DE-3 (`permitted_alternatives`), EN-1.
+
+```
+agentgovern refused this action (policy_match). The policy does not allow this action. Choose a different action or a narrower target, or ask the owner to change the policy. Allowed instead: Append to a file (fs.append). retryable=false
+```
+
+That is real output for a policy that forbids `fs.write` and permits `fs.append`. A deny with no alternative has no extra sentence:
+
+```
+agentgovern refused this action (default_deny). No policy rule allows this action. Choose an action the policy allows, or ask the owner to add a rule for this one. retryable=false
+```
+
+**The text.** `Allowed instead: <description> (<domain.verb>); <description> (<domain.verb>).` The description is the vocabulary's curated text for that verb, with the trailing full stop removed (for example `Read file contents (fs.read)`). It holds no rule id, no policy detail and no argument text. A pair the vocabulary does not know is left out, and when none is left there is no sentence. Tests: `tests/decide/test_refusal.py` (`test_a_deny_with_alternatives_adds_one_line_with_the_curated_verb_descriptions`, `test_a_pair_the_vocabulary_does_not_know_is_not_shown`, `test_the_alternatives_line_never_shows_the_rule_the_explanation_or_argument_text`).
+
+**Only a deny.** An `ask`, `rate_limit` or `stop` shows no alternatives, whatever the Decision holds (`test_only_a_deny_offers_alternatives`).
+
+**Where the list comes from.** A curated table, `decide/data/alternatives.toml`, maps a denied pair to up to 8 candidate pairs, best first (54 denied pairs in 0.1.0). A table that names a pair the vocabulary does not know, lists a pair twice or lists itself is refused when it loads. A candidate is only a candidate: the engine offers it after it has decided it.
+
+For a `deny` that an owner rule, a gate rule or the manifest default decided, the engine, after it has shaped the Decision:
+
+1. Takes the candidates for the denied pair, in table order.
+2. Builds the same call with the pair replaced and its shell segments removed, so the engine decides exactly one pair.
+3. Decides each with the full engine, owner policy and gate. A pair that the gate would ask about is not allowed, so it is not listed.
+4. Keeps the pairs whose decision is `allow`, at most 3, in table order.
+
+It stores them in `Decision.permitted_alternatives`, which is recorded with the decision. The list holds pair ids only.
+
+The step is best effort and never changes the outcome. Any error, or more than a quarter of the 50 ms decision budget (12.5 ms), gives an empty list. It does not run for a failure, an unknown action or a contributor, because then the engine could not decide as the policy would. A shadow deny gets alternatives too. A candidate is never given alternatives in turn. Tests: `tests/decide/test_alternatives.py`, `test_alternatives_run.py`, `test_alternatives_engine.py`.
+
+Not in 0.1.0: curated agent-facing wording for every action (DE-51, 0.2.0) and rewriting a call into a safe variant (DE-86, 0.2.0). The one template above is all there is.
 
 ## Templates
 

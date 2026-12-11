@@ -479,7 +479,12 @@ def _settings(environment: str) -> Settings:
 
 
 def _engine(store: Path, settings: Settings, source: PolicySource, probe: Probe | None = None) -> Engine:
-    """An engine on the same seams the engine opens for itself, timed when ``probe`` is given."""
+    """An engine on the same seams the engine opens for itself, timed when ``probe`` is given.
+
+    A timed engine builds no permitted alternatives: they decide more candidate actions through the same
+    seams, which would add samples to every part. The whole-decision passes use untimed engines, so their
+    ``total`` includes the alternatives (0.1.0-M4, 4.14).
+    """
     clock = SystemClock()
     requests: RequestBuilder = context.open_builder(store, settings)
     sessions: SessionReader = session.open_reader(store, clock)
@@ -487,7 +492,15 @@ def _engine(store: Path, settings: Settings, source: PolicySource, probe: Probe 
         source = TimedSource(source, probe)
         requests = TimedRequests(requests, probe)
         sessions = TimedSessions(sessions, probe)
-    return Engine(store, settings=settings, source=source, requests=requests, session=sessions, clock=clock)
+    return Engine(
+        store,
+        settings=settings,
+        source=source,
+        requests=requests,
+        session=sessions,
+        clock=clock,
+        alternatives=probe is None,
+    )
 
 
 def _timed_pass(bench: _Bench, calls: Sequence[Call]) -> dict[str, list[int]]:

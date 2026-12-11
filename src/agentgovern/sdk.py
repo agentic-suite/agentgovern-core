@@ -48,6 +48,7 @@ from agentgovern.action import Action
 from agentgovern.clock import SystemClock
 from agentgovern.context import RunContext, new_ulid
 from agentgovern.decide.refusal import Refused
+from agentgovern.decide.shadow import lets_through
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import AgentgovernError, reason
 from agentgovern.intake import library
@@ -205,13 +206,16 @@ async def aevaluate(action: Action, ctx: RunContext | None = None) -> Decision:
 def enforce(action: Action, ctx: RunContext | None = None) -> Decision:
     """Decide ``action`` like :func:`evaluate`; raise ``Refused`` unless the call may run.
 
-    Returns the Decision for ``allow`` and ``redact``. Every other outcome, and every failure (which
-    :func:`evaluate` turns into a deny), raises :class:`~agentgovern.decide.refusal.Refused`: ``str(exc)``
-    is the refusal to hand the model, ``exc.refusal`` its fields and ``exc.decision`` the full Decision.
-    The decision is recorded before it raises.
+    Returns the Decision for ``allow`` and ``redact``, and for a deny or ask that a shadow policy let
+    through (``decision.shadow`` is true and ``decision.outcome`` keeps what the policy decided; flipping
+    ``shadow = false`` in the manifest makes the same call raise, with no change here). Every other
+    outcome, and every failure (which :func:`evaluate` turns into a deny), raises
+    :class:`~agentgovern.decide.refusal.Refused`: ``str(exc)`` is the refusal to hand the model,
+    ``exc.refusal`` its fields and ``exc.decision`` the full Decision. The decision is recorded before it
+    raises.
     """
     decision = evaluate(action, ctx)
-    if decision.outcome in (Outcome.ALLOW, Outcome.REDACT):
+    if decision.outcome in (Outcome.ALLOW, Outcome.REDACT) or lets_through(decision):
         return decision
     raise Refused(decision)
 

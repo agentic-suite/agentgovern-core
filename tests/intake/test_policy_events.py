@@ -36,10 +36,11 @@ from agentgovern.intake.pipeline import Pipeline, Reply, last_policy_version
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.record.events.registry import default_registry
 from agentgovern.record.verify import verify_dir
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 from tests.intake.hook_support import FixedDecider, Rig, no_policy, payload, rig, tool_raw
 from tests.test_sdk import make_action
 
-pytestmark = pytest.mark.req("DE-11", "DE-12", "IN-8")
+pytestmark = [pytest.mark.req("DE-11", "DE-12", "IN-8"), pytest.mark.usefixtures("content_only")]
 
 GOOD = Path(__file__).resolve().parents[1] / "fixtures" / "decide" / "policy" / "good"
 LOADED = "agentgovern.policy-loaded.v1"
@@ -1026,7 +1027,9 @@ def test_library_a_reopen_with_a_changed_policy_writes_the_change_first(tmp_path
 EVALUATE_ONCE = """
 import sys
 import agentgovern
+from agentgovern.decide.policy import load
 from tests.test_sdk import make_action
+load.signing_gate = lambda store, env, home=None: None  # these tests write unsigned policy (4.11)
 print(agentgovern.evaluate(make_action(call_id=sys.argv[1])).reason_code)
 """
 

@@ -294,7 +294,8 @@ def test_g4_failing_exits_1_and_still_writes_the_file(
     ("policy", "error"),
     [
         (ROOT / "tests" / "fixtures" / "decide" / "policy" / "malformed" / "parse_error", "did not load"),
-        (ROOT / "tests" / "fixtures" / "golden_sample" / "policy", "is not the shipped balanced preset"),
+        # An unsigned policy no longer loads (0.1.0-M4, G40), so any policy of the repo stops the run first.
+        (ROOT / "tests" / "fixtures" / "golden_sample" / "policy", "did not load"),
     ],
 )
 def test_a_policy_other_than_the_preset_stops_the_run(

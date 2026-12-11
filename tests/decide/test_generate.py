@@ -34,8 +34,9 @@ from agentgovern.decide.policy.tools import declared_tools
 from agentgovern.decision import Decision, Outcome
 from agentgovern.errors import AgentgovernError, ExitCode, reason
 from agentgovern.tool import DeclarationRefused, declaration_of, govern_tools
+from tests.decide.signing_support import content_only  # noqa: F401 - a fixture: these tests write unsigned policy
 
-pytestmark = pytest.mark.req("BX-3")
+pytestmark = [pytest.mark.req("BX-3"), pytest.mark.usefixtures("content_only")]
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "decide" / "tools"
 SHOP = "shop_tools"
@@ -927,7 +928,7 @@ def test_a_root_with_no_policy_gets_the_posture_scaffold_with_shadow_on(
     assert {rule_id(name) for name in DECLARED} <= set(snap.rules)
     report = run_check(root, SETTINGS, cwd=tmp_path)
     assert report.exit_code is ExitCode.OK, report.items
-    assert [i.level for i in report.items] == ["note"]  # shadow is read, not acted on (Q28)
+    assert [i.level for i in report.items] == ["note"]  # shadow = true is a note (Q28)
 
 
 def test_without_a_chosen_posture_the_config_posture_is_scaffolded(shop: Path, tmp_path: Path) -> None:
@@ -1070,7 +1071,7 @@ def test_the_generated_policy_asks_on_money_and_irreversible_allows_reads_and_de
     decision = _decide(root, tmp_path, "refund")
     assert decision.policy is not None
     assert decision.policy.posture == chosen
-    assert decision.shadow is False  # shadow = true is recorded, not acted on until 0.1.0-M4 (Q28)
+    assert decision.shadow is False  # a gate ask enforces even under shadow = true (C3)
 
 
 def test_a_rerun_after_adding_a_tool_decides_the_new_tool_by_its_own_rule(shop: Path, tmp_path: Path) -> None:

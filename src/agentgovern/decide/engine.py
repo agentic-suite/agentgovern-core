@@ -35,7 +35,9 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 from agentgovern.action import load_vocabulary
 from agentgovern.clock import Clock, SystemClock
 from agentgovern.decide import failure
-from agentgovern.decide.candidate import Candidate, Contributor, Request, SessionState
+from agentgovern.decide.alternatives import BUDGET_NS as ALTERNATIVES_BUDGET_NS
+from agentgovern.decide.alternatives import permitted_alternatives
+from agentgovern.decide.candidate import Candidate, Contributor, Request, RuleKind, SessionState
 from agentgovern.decide.combine import combine
 from agentgovern.decide.shape import shape
 from agentgovern.decision import Criticality, Decision, Outcome, PolicyRef
@@ -109,6 +111,12 @@ class Snapshot(Protocol):
         """Tool names in the declared-tool inventory (§6.3, Q12); empty when none are declared."""
         ...
 
+    @property
+    def shadow(self) -> bool:
+        """The manifest says shadow: decisions are recorded as shadow and the caller sees them let through
+        (0.1.0-M4, 4.3, DE-52; design/decision-controls.md §4.2)."""
+        ...
+
 
 @dataclass(frozen=True)
 class Unavailable:
@@ -120,6 +128,22 @@ class Unavailable:
 
     policy: PolicyRef
     code: str = "policy_unavailable"
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """A decision with the pieces it was made from, for ``explain`` (0.1.0-M4, 4.1;
+    design/decision-controls.md §3.3).
+
+    ``snapshot`` and ``state`` are ``None`` on the paths that fail before they exist: no valid policy
+    (``snapshot``) or an unreadable session store (``state``).
+    """
+
+    decision: Decision
+    winner: Candidate
+    candidates: tuple[Candidate, ...]
+    snapshot: Snapshot | None
+    state: SessionState | None
 
 
 class PolicySource(Protocol):
@@ -195,7 +219,9 @@ class Engine:
         contributors: Sequence[Contributor] = (),
         clock: Clock | None = None,
         env: Mapping[str, str] | None = None,
+        alternatives: bool = True,
     ) -> None:
+        self._alternatives = alternatives  # False: a deny gets no permitted alternatives (the bench's parts)
         self._store = store
         self._settings = settings
         self._source = source
@@ -221,14 +247,21 @@ class Engine:
             return failure.decision(code, on_error=seen.on_error, policy=seen.policy)
 
         return failure.total(
-            lambda: self._evaluate(action, ctx, seen),
+            lambda: self._evaluate(action, ctx, seen).decision,
             clock=self._clock,
             on_failure=on_failure,
             excluded_ns=lambda: seen.loading_ns,
         )
 
     def evaluate(self, action: Action, ctx: RunContext) -> Decision:
-        """The pipeline alone: pure, records nothing, and may raise (M4 explain builds on it, §19)."""
+        """The pipeline alone: pure, records nothing, and may raise."""
+        return self._evaluate(action, ctx, _Seen()).decision
+
+    def evaluate_detailed(self, action: Action, ctx: RunContext) -> Evaluation:
+        """:meth:`evaluate` with the winning and the losing candidates, for ``explain`` (M4, 4.1).
+
+        The same code path as :meth:`evaluate`; may raise.
+        """
         return self._evaluate(action, ctx, _Seen())
 
     def policy_source(self) -> PolicySource:
@@ -246,14 +279,54 @@ class Engine:
         finally:
             seen.loading_ns += self._clock.monotonic_ns() - start
 
-    def _evaluate(self, action: Action, ctx: RunContext, seen: _Seen) -> Decision:
+    def _evaluate(self, action: Action, ctx: RunContext, seen: _Seen, *, enrich: bool = True) -> Evaluation:
+        start = self._clock.monotonic_ns()
+        found = self._decided(action, ctx, seen)
+        if not (enrich and self._alternatives):
+            return found
+        spent = self._clock.monotonic_ns() - start - seen.loading_ns
+        return self._enriched(action, ctx, found, seen, left_ns=failure.BUDGET_NS - spent)
+
+    def _enriched(
+        self, action: Action, ctx: RunContext, found: Evaluation, seen: _Seen, *, left_ns: int
+    ) -> Evaluation:
+        """Fill ``permitted_alternatives`` of a deny (0.1.0-M4, 4.14; design/decision-controls.md §6.3).
+
+        Best effort and after ``shape()``: nothing but that one field changes, and nothing here raises. Each
+        candidate is decided by this engine with ``enrich=False``, so it is never enriched in turn. The step
+        gets the lesser of its own sub-budget and what is left of the evaluation budget, and its time is not
+        counted against that budget: running out of it gives no alternatives, never an
+        ``evaluation_timeout`` in place of the decision the policy made (M4-CR-DEC-2).
+        """
+        if found.decision.outcome is not Outcome.DENY or left_ns <= 0:
+            return found
+        start = self._clock.monotonic_ns()
+        try:
+            alternatives = permitted_alternatives(
+                action,
+                found,
+                lambda candidate: self._evaluate(candidate, ctx, _Seen(), enrich=False).decision,
+                monotonic_ns=self._clock.monotonic_ns,
+                budget_ns=min(ALTERNATIVES_BUDGET_NS, left_ns),
+            )
+            if not alternatives:
+                return found
+            decision = found.decision.model_copy(update={"permitted_alternatives": alternatives})
+            return Evaluation(decision, found.winner, found.candidates, found.snapshot, found.state)
+        except Exception:  # an alternative is never worth failing a decision for
+            return found
+        finally:
+            seen.loading_ns += self._clock.monotonic_ns() - start
+
+    def _decided(self, action: Action, ctx: RunContext, seen: _Seen) -> Evaluation:
         settings = self._loading(seen, self._get_settings)
         on_error = seen.on_error = settings.on_error
         seen.policy = failure.unavailable_policy(settings.posture)
         snapshot = self._loading(seen, lambda: self._get_source(settings).current())
         seen.policy = snapshot.policy
         if isinstance(snapshot, Unavailable):
-            return failure.decision(snapshot.code, on_error=on_error, policy=snapshot.policy)
+            lost = failure.candidate(snapshot.code, on_error=on_error)
+            return Evaluation(shape(lost, policy=snapshot.policy), lost, (lost,), snapshot=None, state=None)
 
         known, candidates = self._pairs(action, settings)
         reader = self._loading(seen, self._get_session)
@@ -264,7 +337,7 @@ class Engine:
             state = reader.read(action, ctx)
         except Exception:  # any read error (DE-7)
             candidates.append(failure.candidate("session_store_unavailable", on_error=on_error))
-            return shape(combine(candidates), policy=snapshot.policy)
+            return _evaluation(candidates, snapshot, None)
 
         for contributor in self._contributors:
             if contributor.first:
@@ -281,7 +354,7 @@ class Engine:
             for contributor in self._contributors:
                 if not contributor.first:
                     candidates.extend(_contribute(contributor, action, ctx, state, on_error))
-        return shape(combine(candidates), policy=snapshot.policy)
+        return _evaluation(candidates, snapshot, state)
 
     @staticmethod
     def _pairs(action: Action, settings: Settings) -> tuple[list[str], list[Candidate]]:
@@ -347,6 +420,27 @@ class Engine:
 
                 self._session = session.open_reader(self._store_path(), self._clock)
             return self._session
+
+
+#: Candidate kinds a shadow policy may let through (design/decision-controls.md §4.2, owner decision C3): an
+#: owner rule or the manifest default. A gate rule, an unknown action, a contributor and every failure still
+#: enforce, whether it won the combination or only lost it to a stronger owner deny (M4-CR-DEC-1).
+_SHADOWABLE = frozenset({RuleKind.OWNER, RuleKind.DEFAULT})
+
+
+def _evaluation(candidates: list[Candidate], snapshot: Snapshot, state: SessionState | None) -> Evaluation:
+    """Combine ``candidates`` (DE-2) and shape the winner; a shadow policy marks only a shadowable winner."""
+    winner = combine(candidates)
+    # A stronger owner deny can beat a gate ask, a gate.self_protect forbid, an unknown action or a failure
+    # that is also against the call (M4-CR-DEC-1): none of those may be let through, so any one of them,
+    # whether it won or lost, keeps the decision enforced.
+    shadow = (
+        snapshot.shadow
+        and winner.kind in _SHADOWABLE
+        and all(c.kind in _SHADOWABLE or c.outcome is Outcome.ALLOW for c in candidates)
+    )
+    decision = shape(winner, policy=snapshot.policy, shadow=shadow)
+    return Evaluation(decision, winner, tuple(candidates), snapshot=snapshot, state=state)
 
 
 def _contribute(

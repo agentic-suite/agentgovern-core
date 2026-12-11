@@ -1,0 +1,251 @@
+# The actionability fixture, gate G5 (design/decision-controls.md §3.6; WBS 4.2, #283; DE-50).
+#
+# Cases for the gaps the matrix, the golden sets and the fault rows leave: the shipped presets give no
+# action-side change (an environment or data class value that flips a deny to allow), and a written policy
+# is the only way to show that the policy-side sentence names the rule whose edit flips the outcome.
+# tests/decide/test_actionability.py reads only `agentgovern explain --json` output and the call, and
+# checks it against the oracle written here.
+#
+# Keys of a case:
+#   name      what the call is
+#   policy    a name in [policies], or preset:<posture> for the shipped preset (no policy files)
+#   call      the call, a golden-case call (testing/golden.py)
+#   agent     optional agent block
+#   outcome   what the call must be decided: deny or ask (every case here is a refusal)
+#   [case.oracle]  the one change that flips the outcome, written by hand:
+#       kind        action | policy | operator
+#       dimension, from, to   an action change: the call with that one value changed gives allow
+#       rule        a policy change: the id of the rule to edit (rule_prefix: the id starts with it)
+#       fix         a policy change that is a file edit: { remove_rule = id } or { add_rule = cedar }; the
+#                   test applies it to the policy and the call is then allowed
+#       reason_code an operator change: the reason code the sentence answers
+format = "agentgovern.actionability.v1"
+
+[policies.team]
+default = "deny"
+rules = '''
+@id("team.reads") @reason_code("policy_match")
+permit (principal, action in [Agentgovern::Action::"fs.read", Agentgovern::Action::"fs.list"], resource);
+
+@id("team.writes") @reason_code("policy_match")
+permit (principal, action in [Agentgovern::Action::"fs.write", Agentgovern::Action::"fs.append", Agentgovern::Action::"fs.copy"], resource);
+
+@id("team.no_prod_write") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.write", resource)
+when { context.environment == "prod" };
+
+@id("team.no_secret_append") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.append", resource)
+when { context.data_class == "secret" };
+
+@id("team.ask_prod_copy") @reason_code("human_gate_required") @human_gate("required")
+permit (principal, action == Agentgovern::Action::"fs.copy", resource)
+when { context.environment == "prod" };
+
+@id("team.no_list") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.list", resource);
+
+@id("team.ask_inserts") @reason_code("human_gate_required") @human_gate("required")
+permit (principal, action == Agentgovern::Action::"db.insert", resource);
+
+@id("team.inserts") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"db.insert", resource);
+'''
+
+[policies.both]
+default = "deny"
+rules = '''
+@id("both.a_no_prod") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.move", resource)
+when { context.environment == "prod" };
+
+@id("both.b_no_secret") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.move", resource)
+when { context.data_class == "secret" };
+
+@id("both.moves") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"fs.move", resource);
+'''
+
+[policies.unknown_env]
+default = "deny"
+rules = '''
+@id("env.no_unknown") @reason_code("policy_match")
+forbid (principal, action, resource) when { context.environment == "unknown" };
+
+@id("env.all") @reason_code("policy_match")
+permit (principal, action, resource);
+'''
+
+[policies.gate_only]
+default = "ask"
+rules = '''
+@id("gate_only.reads") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"fs.read", resource);
+'''
+
+[policies.shadowed]
+default = "deny"
+shadow = true
+rules = '''
+@id("shadow.writes") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"fs.write", resource);
+
+@id("shadow.no_prod_write") @reason_code("policy_match")
+forbid (principal, action == Agentgovern::Action::"fs.write", resource)
+when { context.environment == "prod" };
+'''
+
+[policies.broken]
+default = "deny"
+rules = "permit ("
+
+# ---- action-side changes -----------------------------------------------------------------------------
+
+[[case]]
+name = "a write in prod is denied; the same write in dev is allowed"
+policy = "team"
+call = { harness = "raw", tool = "writer", environment = "prod", declaration = { action_class = "write", action = "fs.write" } }
+outcome = "deny"
+[case.oracle]
+kind = "action"
+dimension = "environment"
+from = "prod"
+to = "dev"
+
+[[case]]
+name = "appending secret data is denied; public data is allowed"
+policy = "team"
+call = { harness = "raw", tool = "appender", environment = "dev", data_class = "secret", declaration = { action_class = "write", action = "fs.append" } }
+outcome = "deny"
+[case.oracle]
+kind = "action"
+dimension = "data_class"
+from = "secret"
+to = "public"
+
+[[case]]
+name = "a copy in prod asks a human; in dev it is allowed"
+policy = "team"
+call = { harness = "raw", tool = "copier", environment = "prod", declaration = { action_class = "write", action = "fs.copy" } }
+outcome = "ask"
+[case.oracle]
+kind = "action"
+dimension = "environment"
+from = "prod"
+to = "dev"
+
+[[case]]
+name = "an unknown environment is denied; a named one is allowed"
+policy = "unknown_env"
+call = { harness = "raw", tool = "writer", declaration = { action_class = "write", action = "fs.write" } }
+outcome = "deny"
+[case.oracle]
+kind = "action"
+dimension = "environment"
+from = "unknown"
+to = "dev"
+
+[[case]]
+name = "a shadow policy still explains the deny it did not enforce"
+policy = "shadowed"
+call = { harness = "raw", tool = "writer", environment = "prod", declaration = { action_class = "write", action = "fs.write" } }
+outcome = "deny"
+[case.oracle]
+kind = "action"
+dimension = "environment"
+from = "prod"
+to = "dev"
+
+# ---- policy-side changes, each shown to flip by applying the fix -------------------------------------
+
+[[case]]
+name = "a forbid on the action alone: no call change flips it, removing the rule does"
+policy = "team"
+call = { harness = "raw", tool = "lister", environment = "dev", declaration = { action_class = "read", action = "fs.list" } }
+outcome = "deny"
+[case.oracle]
+kind = "policy"
+rule = "team.no_list"
+fix = { remove_rule = "team.no_list" }
+
+[[case]]
+name = "a rule that always asks: removing it lets the plain permit decide"
+policy = "team"
+call = { harness = "raw", tool = "inserter", environment = "dev", declaration = { action_class = "write", action = "db.insert" } }
+outcome = "ask"
+[case.oracle]
+kind = "policy"
+rule = "team.ask_inserts"
+fix = { remove_rule = "team.ask_inserts" }
+
+[[case]]
+name = "no rule decides a commit: a permit rule for it flips the default deny"
+policy = "team"
+call = { harness = "raw", tool = "committer", environment = "dev", declaration = { action_class = "write", action = "git.commit" } }
+outcome = "deny"
+[case.oracle]
+kind = "policy"
+rule = "engine.default_deny"
+fix = { add_rule = '''
+@id("team.commits") @reason_code("policy_match")
+permit (principal, action == Agentgovern::Action::"git.commit", resource);
+''' }
+
+[[case]]
+name = "two forbids: one change of the call is not enough, so the policy is named"
+policy = "both"
+call = { harness = "raw", tool = "mover", environment = "prod", data_class = "secret", declaration = { action_class = "write", action = "fs.move" } }
+outcome = "deny"
+[case.oracle]
+kind = "policy"
+rule = "both.a_no_prod"
+
+# ---- the shipped gate and the shipped presets: nothing to edit in a file, but the rule is named ------
+
+[[case]]
+name = "a refund asks through the shipped gate"
+policy = "gate_only"
+call = { harness = "raw", tool = "refunder", environment = "prod", declaration = { action_class = "money", action = "payment.refund" } }
+outcome = "ask"
+[case.oracle]
+kind = "policy"
+rule_prefix = "gate."
+
+[[case]]
+name = "dropping a table in prod is denied by the balanced preset"
+policy = "preset:balanced"
+call = { harness = "raw", tool = "dropper", environment = "prod", declaration = { action_class = "write", action = "db.drop" } }
+outcome = "deny"
+[case.oracle]
+kind = "policy"
+rule = "balanced.deny_prod_destructive"
+
+[[case]]
+name = "a GET has no rule in the strict preset"
+policy = "preset:strict"
+call = { harness = "raw", tool = "getter", environment = "dev", declaration = { action_class = "read", action = "http.get" } }
+outcome = "deny"
+[case.oracle]
+kind = "policy"
+rule = "engine.default_deny"
+
+# ---- the operator ------------------------------------------------------------------------------------
+
+[[case]]
+name = "a tool that was never declared is not a known action"
+policy = "team"
+call = { harness = "raw", tool = "mystery" }
+outcome = "deny"
+[case.oracle]
+kind = "operator"
+reason_code = "unknown_action"
+
+[[case]]
+name = "a policy that does not parse denies everything"
+policy = "broken"
+call = { harness = "raw", tool = "reader", declaration = { action_class = "read", action = "fs.read" } }
+outcome = "deny"
+[case.oracle]
+kind = "operator"
+reason_code = "policy_unavailable"
