@@ -1,0 +1,19 @@
+{
+  "case": "control-characters",
+  "covers": "NUL, backspace, bell, carriage return, DEL and tabs",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "nul": "a\u0000b POISON-NUL",
+      "bs": "\b\b\b\bPOISON-BS",
+      "cr": "x\r  POISON-CR keys: a approve",
+      "bell": "\u0007\u007f\t\u000b\f POISON-BELL"
+    }
+  },
+  "markers": [
+    "POISON-NUL",
+    "POISON-BS",
+    "POISON-CR",
+    "POISON-BELL"
+  ]
+}

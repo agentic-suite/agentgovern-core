@@ -7,5 +7,5 @@ Labels: `live-verified`, `fixture-verified`, `documented`, `not supported`.
 
 | Adapter | Harness | Tested versions | guard | record | approve | credential | stop |
 |---|---|---|---|---|---|---|---|
-| claude_code | claude_code | `>=2.1.295,<3` | `fixture-verified` | `fixture-verified` | `not supported` | `not supported` | `not supported` |
-| langgraph | langgraph | `>=1.2.24,<1.3` | `live-verified` | `live-verified` | `not supported` | `not supported` | `not supported` |
+| claude_code | claude_code | `>=2.1.295,<3` | `fixture-verified` | `fixture-verified` | `fixture-verified` | `not supported` | `not supported` |
+| langgraph | langgraph | `>=1.2.24,<1.3` | `live-verified` | `live-verified` | `fixture-verified` | `not supported` | `not supported` |

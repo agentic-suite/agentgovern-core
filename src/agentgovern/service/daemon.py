@@ -12,6 +12,15 @@ the worker, whatever its stat fingerprint says, and writes the events at once; t
 policy is in force, or where it fails to load. Reload reads policy files only in 0.1.0: when the config's
 ``[policy]`` or ``[vocabulary]`` no longer has the digest of the settings in force, the command says a
 restart applies it and exits 4.
+
+**The approval stage (design/approve.md §5.8, §17, I10).** After the ledger's transactions are recovered the
+daemon opens the stage with :func:`agentgovern.approve.stage.open_stage`, the same construction the library
+uses: the SQLite approval store under the store directory, its own crash recovery, the bus, the intake the
+pipeline raises requests through, the answer pipeline, the scheduler with the escalation hook and the bus
+consumer. The scheduler and the consumer run on their own threads while the worker serves frames; the worker
+takes the store's commit lock around the ledger writes it makes, as the stage's threads do. A stage that
+cannot open (a store that fails, a routing that does not load) is logged and the daemon serves without it:
+every ask is then only denied, never allowed (§19).
 """
 
 from __future__ import annotations
@@ -27,8 +36,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentgovern.approve.contract import ApprovalRecord
+from agentgovern.approve.stage import ApprovalStage, open_stage, unavailable
 from agentgovern.clock import Clock, SystemClock, TimeGuard
-from agentgovern.config import Config
+from agentgovern.config import ApprovalRouting, Config, Tier, store_approval_routing
 from agentgovern.decide.engine import Decider, Settings, default_decider, load_settings
 from agentgovern.doctor import HIGH_WATER_FILE
 from agentgovern.errors import REASON_CODES, AgentgovernError, ExitCode
@@ -36,13 +47,15 @@ from agentgovern.intake.pipeline import FALLBACK_TYPES, RELOAD_PHASE, Pipeline, 
 from agentgovern.intake.registry import AdapterRegistry, load_adapters
 from agentgovern.intake.server import IntakeService
 from agentgovern.intake.sessions import SessionTracker
+from agentgovern.log import get_logger
 from agentgovern.record.ledger.dedup import keyed_digest, local_key, open_intake
 from agentgovern.record.ledger.state import StateRecorder
 from agentgovern.record.ledger.transaction import Participant, recover_transactions
-from agentgovern.record.ledger.writer import open_ledger
+from agentgovern.record.ledger.writer import Ledger, open_ledger
 from agentgovern.registry import AgentRegistry
 from agentgovern.service.socket import (
     PROTOCOL_VERSION,
+    PhaseHandler,
     Server,
     ServiceError,
     handle_request,
@@ -56,6 +69,7 @@ from agentgovern.service.socket import (
 _RECORDED = ("enforce", "privacy", "sample_per_10000")
 #: How long ``agentgovern reload`` waits for the daemon: a policy read is well under a second.
 _RELOAD_TIMEOUT = 15.0
+_log = get_logger("service.daemon")
 
 
 def main(stop: threading.Event | None = None) -> int:
@@ -100,7 +114,7 @@ def configured_adapters(config: Config, digest: Callable[[str], str]) -> Adapter
     return AdapterRegistry(adapters)
 
 
-def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may inject
+def serve(  # noqa: PLR0913, PLR0915 - one keyword per collaborator a test or the CLI may inject
     store: Path,
     config: Config,
     stop: threading.Event | None = None,
@@ -114,8 +128,15 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
     config_digest: str | None = None,
     queue_size: int | None = None,
     home: Path | None = None,
+    ask: PhaseHandler | None = None,
+    routing: Callable[[], ApprovalRouting] | None = None,
 ) -> int:
-    """Run the hook intake daemon on ``store`` until ``stop`` or SIGTERM/SIGINT. Returns 0."""
+    """Run the hook intake daemon on ``store`` until ``stop`` or SIGTERM/SIGINT. Returns 0.
+
+    ``routing`` reads the trusted approval routing (rosters, channels, ladders) each time it is called; the
+    default reads the layers of ``store``'s config the way ``store_approval_routing`` says. ``ask`` replaces
+    the ``ask`` socket phase the approval stage would serve.
+    """
     event = stop if stop is not None else threading.Event()
     wall = clock if clock is not None else SystemClock()
     guard = TimeGuard(wall, store / HIGH_WATER_FILE)
@@ -124,12 +145,15 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
     intake = None
     server = None
     accept = None
+    stage: ApprovalStage | None = None
     restore = install_stop_signals(event)
     reloads: list[IntakeService] = []  # the service SIGHUP reaches, once it exists
     restore_hup = install_reload_signal(lambda: _reload_on_worker(reloads))
     try:
         for participant in participants:  # before the first append, lock held (M1 carry-over)
             recover_transactions(ledger, participant)
+        read_routing = _routing_reader(store, env, routing)
+        stage = _open_stage(store, config, ledger, guard, read_routing)  # recovers its own transactions too
         intake = open_intake(store, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
         chosen, policy, settings = _decider(store, decider)
         pipeline = Pipeline(
@@ -143,6 +167,8 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             home=home,
             policy=policy,
             config_settings=settings,
+            approvals=None if stage is None else stage.intake,
+            approvals_unavailable=stage is None,
         )
         service = IntakeService(
             pipeline,
@@ -151,6 +177,10 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
             clock=wall,
             spool_max_bytes=config.capture.spool_max_bytes,
             hook_deadline_ms=config.capture.hook_deadline_ms,
+            ask=ask
+            if ask is not None or stage is None
+            else stage.ask_service(tiers_for=_ladder_of(read_routing)).handle,
+            lock=None if stage is None else stage.lock,
             **({} if queue_size is None else {"queue_size": queue_size}),
         )
         reloads.append(service)
@@ -167,6 +197,8 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
         accepting = threading.Thread(target=server.serve_forever, args=(event,), daemon=True)
         accept = accepting
         accepting.start()
+        if stage is not None:
+            stage.start()  # the scheduler and the consumer run beside the worker until the stop below
         worker_stop = threading.Event()
 
         def _stop_worker() -> None:
@@ -176,6 +208,8 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
 
         threading.Thread(target=_stop_worker, daemon=True).start()
         service.run(worker_stop)
+        if stage is not None:
+            stage.stop()  # nothing else appends to the ledger from here
         pipeline.flush_policy_events()  # a load with no decision after it (decide §20)
         recorder.close_window(config_digest=config_digest)  # a clean stop only
     finally:
@@ -187,10 +221,54 @@ def serve(  # noqa: PLR0913 - one keyword per collaborator a test or the CLI may
         if server is not None:
             server.close()
         recorder.close()
+        if stage is not None:
+            stage.close()
         if intake is not None:
             intake.close()
         ledger.close()
     return 0
+
+
+def _routing_reader(
+    store: Path, env: Mapping[str, str] | None, routing: Callable[[], ApprovalRouting] | None
+) -> Callable[[], ApprovalRouting]:
+    """The trusted approval routing, read afresh each call: the one given, or the store's config layers."""
+    if routing is not None:
+        return routing
+    return functools.partial(
+        store_approval_routing,
+        store,
+        cwd=Path.cwd(),
+        home=Path.home(),
+        env=dict(os.environ if env is None else env),
+    )
+
+
+def _ladder_of(read: Callable[[], ApprovalRouting]) -> Callable[[ApprovalRecord], Sequence[Tier]]:
+    """``tiers_for`` of the ``ask`` service: the ladder of a record's class, empty when the class is unknown
+    (the card then shows minutes, never a guess, AP-42)."""
+
+    def tiers_for(record: ApprovalRecord) -> Sequence[Tier]:
+        klass = read().classes.get(record.class_)
+        return () if klass is None else klass.tiers
+
+    return tiers_for
+
+
+def _open_stage(
+    store: Path,
+    config: Config,
+    ledger: Ledger,
+    guard: TimeGuard,
+    read: Callable[[], ApprovalRouting],
+) -> ApprovalStage | None:
+    """The approval stage over ``store``, or ``None`` when it cannot open (logged; asks are then denied)."""
+    try:
+        return open_stage(store, config, ledger=ledger, guard=guard, routing=read)
+    except (AgentgovernError, OSError, ValueError) as exc:
+        _log.error("the approval stage could not open", extra={"cause": unavailable(exc)})
+        ledger.degrade("approval_store_unavailable", "the approval stage could not open; asks are denied")
+        return None
 
 
 def _decider(

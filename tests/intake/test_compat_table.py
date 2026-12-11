@@ -74,12 +74,60 @@ def test_manifest_only_is_documented_and_gaps_are_not_supported() -> None:
 
 
 def test_passing_conformance_gives_fixture_verified_failing_does_not() -> None:
-    assert _labels(build_table([_claude()], {"claude": True}, []), "claude")["guard"] == ("fixture-verified")
-    assert _labels(build_table([_claude()], {"claude": False}, []), "claude")["guard"] == ("documented")
+    covered = {"claude": {"guard", "record", "stop"}}
+    assert _labels(build_table([_claude()], covered, []), "claude")["guard"] == ("fixture-verified")
+    assert _labels(build_table([_claude()], {"claude": set()}, []), "claude")["guard"] == ("documented")
+
+
+def test_a_stage_the_result_does_not_list_is_documented_not_fixture_verified() -> None:
+    """IN-81: a result that covered guard and record says nothing about approve (design/approve.md 18.1)."""
+    manifest = _claude(
+        capabilities=frozenset({"guard:PreToolUse", "record:SessionEnd", "approve:deny_retry"})
+    )
+    labels = _labels(build_table([manifest], {"claude": {"guard", "record"}}, []), "claude")
+    assert labels["guard"] == "fixture-verified"
+    assert labels["approve"] == "documented"
+    labels = _labels(build_table([manifest], {"claude": {"guard", "record", "approve"}}, []), "claude")
+    assert labels["approve"] == "fixture-verified"
+
+
+def test_a_result_file_without_stages_covers_no_stage(tmp_path: Path) -> None:
+    conf = tmp_path / "tests" / "results" / "conformance"
+    conf.mkdir(parents=True)
+    (conf / "old.json").write_text(json.dumps({"passed": True}))
+    (conf / "new.json").write_text(json.dumps({"passed": True, "stages": ["guard", "approve"]}))
+    (conf / "red.json").write_text(json.dumps({"passed": False, "stages": ["guard"]}))
+    assert compat.load_conformance(tmp_path) == {
+        "old": frozenset(),
+        "new": frozenset({"guard", "approve"}),
+        "red": frozenset(),
+    }
+
+
+def test_a_result_file_naming_an_unknown_stage_is_rejected(tmp_path: Path) -> None:
+    conf = tmp_path / "tests" / "results" / "conformance"
+    conf.mkdir(parents=True)
+    (conf / "x.json").write_text(json.dumps({"passed": True, "stages": ["guard", "launch"]}))
+    with pytest.raises(AgentgovernError):
+        compat.load_conformance(tmp_path)
+
+
+def test_a_live_record_for_claude_code_approve_is_rejected() -> None:
+    manifest = _claude(capabilities=frozenset({"guard:PreToolUse", "approve:deny_retry"}))
+    with pytest.raises(AgentgovernError):
+        build_table([manifest], {"claude": {"approve"}}, [_record("claude", ["approve"])])
+
+
+def test_langgraph_approve_is_live_verified_only_with_a_run_record_naming_it() -> None:
+    covered = {"graph": {"guard", "approve"}}
+    without = _labels(build_table([_graph()], covered, [_record(stages=["guard"])]), "graph")
+    assert without["approve"] == "fixture-verified"
+    with_it = _labels(build_table([_graph()], covered, [_record(stages=["guard", "approve"])]), "graph")
+    assert with_it["approve"] == "live-verified"
 
 
 def test_live_verified_needs_a_run_record_and_only_for_its_stages() -> None:
-    rows = build_table([_graph()], {"graph": True}, [_record()])
+    rows = build_table([_graph()], {"graph": {"guard", "record"}}, [_record()])
     labels = _labels(rows, "graph")
     assert labels["guard"] == "live-verified"
     assert labels["record"] == "fixture-verified"
@@ -90,7 +138,7 @@ def test_live_verified_needs_a_run_record_and_only_for_its_stages() -> None:
 
 def test_claude_code_is_never_live_verified() -> None:
     with pytest.raises(AgentgovernError):
-        build_table([_claude()], {"claude": True}, [_record("claude")])
+        build_table([_claude()], {"claude": {"guard"}}, [_record("claude")])
 
 
 def test_run_record_for_unknown_adapter_is_rejected() -> None:
@@ -147,7 +195,7 @@ def test_generate_reads_records_and_conformance(tmp_path: Path) -> None:
     live.mkdir(parents=True)
     conf.mkdir(parents=True)
     (live / "a.json").write_text(json.dumps(_record(stages=["guard", "stop"])))
-    (conf / "graph.json").write_text(json.dumps({"passed": True}))
+    (conf / "graph.json").write_text(json.dumps({"passed": True, "stages": ["guard", "record"]}))
     generate(tmp_path, lambda: [_graph()])
     doc = json.loads((tmp_path / "docs" / "reference" / "compatibility.json").read_text())
     stages = doc["rows"][0]["stages"]

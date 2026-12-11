@@ -21,6 +21,7 @@ import re
 import shlex
 import stat
 import tempfile
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,32 @@ from agentgovern.errors import AgentgovernError
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 _UMASK = 0o077
+
+#: The process umask is one value shared by every thread. Two threads that each save it, set it and put it
+#: back can interleave and leave it changed for good (the second "restore" writes the first one's mask).
+#: Every umask change in agentgovern goes through :func:`hold_umask` and :func:`release_umask`, which hold
+#: this lock for the whole change, so changes never interleave. Re-entrant: a holder may nest.
+_UMASK_LOCK = threading.RLock()
+
+
+def hold_umask(mask: int) -> int:
+    """Take the umask lock and set ``mask``; return the old mask for :func:`release_umask` (in a finally)."""
+    _UMASK_LOCK.acquire()
+    try:
+        return os.umask(mask)
+    except BaseException:
+        _UMASK_LOCK.release()
+        raise
+
+
+def release_umask(old: int) -> None:
+    """Put back the mask :func:`hold_umask` returned, and release the lock."""
+    try:
+        os.umask(old)
+    finally:
+        _UMASK_LOCK.release()
+
+
 _IDENT = re.compile(r"[a-zA-Z0-9_-]+", re.ASCII)
 
 # PRD 14 §10a top-level directories, plus logs/ (X-1), install/ (design base §8.3, Q11) and keys/
@@ -138,14 +165,14 @@ def _verify(path: Path, want: int) -> None:
 
 def make_private_dir(path: Path) -> None:
     """Create one 0700 directory (never recursive); the only private-directory creator."""
-    old = os.umask(_UMASK)
+    old = hold_umask(_UMASK)
     try:
         os.mkdir(path, DIR_MODE)
         _verify(path, DIR_MODE)
     except OSError as exc:
         raise _unwritable(path, exc.strerror or "mkdir failed") from exc
     finally:
-        os.umask(old)
+        release_umask(old)
 
 
 def _refuse_link(path: Path) -> os.stat_result | None:
@@ -180,13 +207,13 @@ def ensure_store(store: Path) -> None:
         if not os.access(store, os.W_OK | os.X_OK):
             raise _unwritable(store, "it is not writable")
     else:
-        old = os.umask(_UMASK)
+        old = hold_umask(_UMASK)
         try:
             store.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise _unwritable(store, exc.strerror or "mkdir failed") from exc
         finally:
-            os.umask(old)
+            release_umask(old)
         make_private_dir(store)
     for name in M0_DIRS:
         ensure_dir(store, name)
@@ -236,7 +263,7 @@ def ensure_private_subdir(path: Path) -> Path:
 
 def create_file(path: Path, data: bytes) -> None:
     """Create a new 0600 file; never overwrites (O_EXCL) and never follows a link (O_NOFOLLOW)."""
-    old = os.umask(_UMASK)
+    old = hold_umask(_UMASK)
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
@@ -247,7 +274,7 @@ def create_file(path: Path, data: bytes) -> None:
     except OSError as exc:
         raise _unwritable(path, exc.strerror or "create failed") from exc
     finally:
-        os.umask(old)
+        release_umask(old)
 
 
 def create_file_atomic(path: Path, data: bytes) -> None:
@@ -258,7 +285,7 @@ def create_file_atomic(path: Path, data: bytes) -> None:
     fsynced. Raises ``FileExistsError`` when ``path`` exists and ``OSError`` (``errno`` kept, so the
     caller can tell a full disk) when the write fails. A kill can leave only a ``.<name>.*`` temp file.
     """
-    old = os.umask(_UMASK)
+    old = hold_umask(_UMASK)
     tmp_name = ""
     try:
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -271,7 +298,7 @@ def create_file_atomic(path: Path, data: bytes) -> None:
     finally:
         if tmp_name:
             Path(tmp_name).unlink(missing_ok=True)
-        os.umask(old)
+        release_umask(old)
     fsync_dir(path.parent)
 
 
@@ -280,7 +307,7 @@ def write_file_atomic(path: Path, data: bytes) -> None:
     info = _refuse_link(path)
     if info is not None and not stat.S_ISREG(info.st_mode):
         raise _unwritable(path, "it exists and is not a regular file")
-    old = os.umask(_UMASK)
+    old = hold_umask(_UMASK)
     tmp_name = ""
     try:
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -296,7 +323,7 @@ def write_file_atomic(path: Path, data: bytes) -> None:
             Path(tmp_name).unlink(missing_ok=True)
         raise _unwritable(path, exc.strerror or "write failed") from exc
     finally:
-        os.umask(old)
+        release_umask(old)
 
 
 def _current_uid() -> int:

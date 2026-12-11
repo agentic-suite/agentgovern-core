@@ -1,0 +1,44 @@
+{
+  "$id": "agentgovern.approval.flood.v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Approval requests exceeded the flood limit: one event per trip (§16.3).",
+  "properties": {
+    "at": {
+      "title": "At",
+      "type": "string"
+    },
+    "burst": {
+      "minimum": 1,
+      "title": "Burst",
+      "type": "integer"
+    },
+    "key": {
+      "title": "Key",
+      "type": "string"
+    },
+    "per_minute": {
+      "minimum": 1,
+      "title": "Per Minute",
+      "type": "integer"
+    },
+    "window_s": {
+      "minimum": 1,
+      "title": "Window S",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "burst",
+    "per_minute",
+    "window_s",
+    "at"
+  ],
+  "title": "ApprovalFloodV2",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

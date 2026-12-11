@@ -200,7 +200,10 @@ def test_the_daemon_holds_the_store_so_the_library_sends_frames_to_it(
         assert recorder.execution_state(action.ctx, "c9") is ExecState.NONE
         recorder.started(action.ctx, action, None)
         assert recorder.execution_state(action.ctx, "c9") is ExecState.STARTED
-        assert recorder.keyed(["x"]).startswith("hmac-sha256:")
+        # an approval frame reaches the daemon's own store: an id it does not hold reads unknown, a deny
+        # (§6.2)
+        unknown = recorder.resolution("req_0000000000000000")
+        assert (unknown.status, unknown.reason_code) == ("unknown", "deny_request_unknown")
         recorder.close()
         with agentgovern.trace_agent("a"):
             pass

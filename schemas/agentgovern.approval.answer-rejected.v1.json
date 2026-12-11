@@ -1,0 +1,76 @@
+{
+  "$id": "agentgovern.approval.answer-rejected.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "An answer failed a step of the answer pipeline; approval state is untouched (§12.3).",
+  "properties": {
+    "cause": {
+      "title": "Cause",
+      "type": "string"
+    },
+    "channel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Channel"
+    },
+    "claim_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Claim Id"
+    },
+    "principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Principal"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    },
+    "step": {
+      "maximum": 6,
+      "minimum": 1,
+      "title": "Step",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "step",
+    "cause"
+  ],
+  "title": "ApprovalAnswerRejected",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

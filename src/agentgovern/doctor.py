@@ -98,6 +98,8 @@ class DoctorContext:
     claude_probe: Callable[[], str | None] = _no_probe
     #: Installed ``langgraph`` and ``langgraph-prebuilt`` versions (``None``: not installed). Read-only.
     langgraph_versions: Callable[[], Mapping[str, str | None]] = _installed_langgraph
+    #: The system config file the config was loaded with; the ladder preview reads the same trusted layers.
+    system_config: Path | None = None
 
 
 def build_context(  # noqa: PLR0913 - every input is an injected fact about the environment
@@ -135,6 +137,7 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
         managed_dirs=managed_dirs,
         claude_probe=claude_probe,
         langgraph_versions=langgraph_versions,
+        system_config=system,
     )
 
 
@@ -483,6 +486,100 @@ def check_langgraph_version(ctx: DoctorContext) -> Outcome:
     return "ok", f"LangGraph is in the tested range {TESTED_RANGE}", None
 
 
+def _user_config_dir(ctx: DoctorContext) -> Path:
+    """The user layer's directory, as ``config.load_default`` resolves it."""
+    if ctx.store.source == "flag":
+        return ctx.store.path
+    home = ctx.env.get("AGENTGOVERN_HOME")
+    return Path(home) if home else ctx.home / ".agentgovern"
+
+
+def _project_config_dir(ctx: DoctorContext, user_dir: Path) -> Path | None:
+    found = resolve_store(flag=None, env={}, cwd=ctx.cwd, home=ctx.home)
+    return found.path if found.source == "project" and found.path != user_dir else None
+
+
+def check_approval_ladder(ctx: DoctorContext) -> Outcome:
+    """The escalation ladder per class, validated and previewed (design/approve.md §15.4, K21, Q14 (b))."""
+    from agentgovern.approve.escalation import (  # noqa: PLC0415 - approve stays out of the base import
+        ladder_preview,
+        ladders,
+        terminal_only_ladders,
+    )
+    from agentgovern.config import approval_routing  # noqa: PLC0415
+
+    if ctx.config_error is not None:
+        return (
+            "warn",
+            "escalation ladders were not previewed because the config does not load",
+            "Fix config.loads first, then run agentgovern doctor again",
+        )
+    user_dir = _user_config_dir(ctx)
+    project = _project_config_dir(ctx, user_dir)
+    try:
+        routing = approval_routing(
+            system=ctx.system_config,
+            user_dir=user_dir,
+            project=project / "config.toml" if project is not None else None,
+            env=ctx.env,
+        )
+        for klass in ladders(routing):
+            routing.validate(klass.name)
+    except AgentgovernError as exc:
+        return "fail", exc.message, "Correct the ladder in the user config, then run agentgovern doctor again"
+    preview = ladder_preview(routing)
+    if not preview:
+        return "ok", "no approval class has an escalation ladder; every ask stays at tier 1", None
+    same = terminal_only_ladders(routing)
+    if same:
+        return (
+            "warn",
+            f"every tier of {', '.join(same)} reaches the same terminal, so an escalation asks the same "
+            f"place again (Q14): {' | '.join(preview)}",
+            "Enable a second answering channel and list it on a later tier, or keep one tier",
+        )
+    return "ok", " | ".join(preview), None
+
+
+def check_approval_roster(ctx: DoctorContext) -> Outcome:
+    """Who answers each approval class, and whether the default roster is in use (AP-79, AP-24).
+
+    With no roster configured for a class, its roster is the store owner: the one OS user who runs the
+    daemon. That is by decision, not an error, and the check says so, so nobody is surprised by who can
+    approve.
+    """
+    from agentgovern.config import approval_routing  # noqa: PLC0415 - approve stays out of the base import
+
+    if ctx.config_error is not None:
+        return (
+            "warn",
+            "approval rosters were not shown because the config does not load",
+            "Fix config.loads first, then run agentgovern doctor again",
+        )
+    user_dir = _user_config_dir(ctx)
+    project = _project_config_dir(ctx, user_dir)
+    try:
+        routing = approval_routing(
+            system=ctx.system_config,
+            user_dir=user_dir,
+            project=project / "config.toml" if project is not None else None,
+            env=ctx.env,
+        )
+    except AgentgovernError as exc:
+        return "fail", exc.message, "Correct the roster in the user config, then run agentgovern doctor again"
+    using = sorted(k.name for k in routing.classes.values() if k.tiers[0].default)
+    if not using:
+        return "ok", "every approval class names a configured roster", None
+    owner = next(k.tiers[0].members[0] for k in routing.classes.values() if k.tiers[0].default)
+    return (
+        "ok",
+        f"{', '.join(using)} use the default roster: the store owner `{owner}` "
+        "(single-principal store, AP-79)",
+        "To name other approvers, define `approval.roster.<name>` in the user config "
+        "and set `roster` on the class",
+    )
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         "config.loads",
@@ -567,6 +664,18 @@ CHECKS: tuple[Check, ...] = (
         140,
         "The LangGraph adapter is only tested against one range of LangGraph versions.",
         check_langgraph_version,
+    ),
+    Check(
+        "approve.ladder",
+        150,
+        "Escalation that exists only on paper never reaches anyone; the ladder is previewed and validated.",
+        check_approval_ladder,
+    ),
+    Check(
+        "approve.roster",
+        160,
+        "Who can approve is a decision; with no roster configured only the store owner can.",
+        check_approval_roster,
     ),
 )
 

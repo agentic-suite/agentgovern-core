@@ -16,7 +16,7 @@ from langgraph.types import Command
 
 from agentgovern.decision import Outcome
 from agentgovern.intake.langgraph import adapter as lg
-from agentgovern.intake.langgraph.recorder import LedgerRecorder, Resolution
+from agentgovern.intake.langgraph.recorder import LedgerRecorder
 from agentgovern.intake.langgraph.toolnode import GovernedToolNode
 from tests.decide.preset_support import assert_preset
 from tests.intake.langgraph_support import (
@@ -296,10 +296,10 @@ def test_approval_resumes_through_the_builders_checkpointer_and_reconciles_by_re
     cfg2 = thread("run-b")
     claimed.invoke({"messages": []}, cfg2)
     refused = claimed.invoke(Command(resume={"approved": True}), cfg2)
-    assert "human_approval_required" in tool_messages(refused)[0].content
+    assert "deny_request_pending" in tool_messages(refused)[0].content
     assert counter.calls == 0
 
-    rec.resolutions[info["request_id"]] = Resolution("allow", info["action_digest"])
+    rec.stage.answer(info["request_id"], "approve")
     result = graph.invoke(Command(resume="pointer"), cfg)
     assert counter.calls == 1
     assert tool_messages(result)[0].content == "refunded o1"

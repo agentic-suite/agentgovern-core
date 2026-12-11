@@ -2,7 +2,7 @@
 
 Put every tool call of a LangGraph agent through agentgovern by swapping one node. Source: `src/agentgovern/langgraph.py` and `intake/langgraph/` (`toolnode.py`, `adapter.py`, `recorder.py`). Design: [design/intake.md](../design/intake.md) §16. Requirements: IN-31, BX-6.
 
-> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). You can pass your own `Decider` to the guard (see [Use your own guard](#use-your-own-guard)). Until approvals exist (M6), an action the policy would ask about is denied with `human_approval_required` after the pause.
+> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). You can pass your own `Decider` to the guard (see [Use your own guard](#use-your-own-guard)). An action the policy asks about raises one approval request and pauses the graph until a person answers (see step 7).
 
 ## Install
 
@@ -68,7 +68,7 @@ Parallel calls and calls inside subgraphs each pass through the guard.
 4. Ask the decider and record the decision before anything runs. A decider that raises is a deny with `engine_unavailable`.
 5. **Allow, redact:** record `tool.started`, run the tool, record `tool.result`, and return the result. Output scrubbing for `redact` is 0.1.1.
 6. **Deny, rate limit, stop:** return an error `ToolMessage` and do not run the tool.
-7. **Ask:** pause the graph with `interrupt()`. The payload is `{"agentgovern": {"request_id", "action_digest", "card"}}`. On resume the resume value is never read: it is only a pointer. The answer is read from the approval stage by `request_id` and must match `action_digest`. Until the approval stage exists in M6, nothing is found and the call is denied with `human_approval_required`. An ask that `[policy] on_error = "ask"` made from a failure keeps the failure's code instead, for example `policy_unavailable`.
+7. **Ask:** the approval stage raises one request for the call and the store mints its `request_id`, so a graph node that runs again finds the same request. The guard pauses the graph with `interrupt()`; the payload is `{"agentgovern": {"request_id", "action_identity", "card"}}`. On resume the resume value is never read: it is only a pointer. The guard reads the stored resolution by `request_id`. Only an approval of this exact call lets it run, and it is used once: the identity covers the tool, the pair, the arguments, the run, the session and the tool declaration, never the call id, so a retried call finds its approval and a call with other arguments does not. Anything else is a deny and the tool does not run: `deny_request_pending` (nobody answered), `deny_denied`, `human_approval_timeout`, `request_cancelled` or `flood_throttled`. Through `GovernedToolNode` an approved call is checked again on the request that reaches the tool, after your own `wrap_tool_call` ran: a changed argument is `deny_action_identity_mismatch`. A wrapper you compose below an opaque `execute` yourself is not seen; use `GovernedToolNode` to have it checked.
 
 Any error in agentgovern's own code is a deny with `intake_adapter_failed`. A failure to open or write the record is a deny with `audit_sink_error`. The tool is never called after an error. The guard opens the store's ledger in your process and writes to it directly.
 
@@ -109,12 +109,11 @@ When the guard is created (on the first guarded call, for the default guard) it 
 
 ## Run records and the table
 
-The adapter declares `guard:tool_call` and `record:tool_call`. It declares these gaps:
+The adapter declares `guard:tool_call`, `record:tool_call` and `approve:interrupt`. It declares these gaps:
 
 | Gap | Meaning |
 |---|---|
 | `surface:tools_called_outside_toolnode` | a tool called by your own code, not through a governed node, is not seen |
-| `approve:not-built` | approvals arrive in M6 |
 | `credential:not-built`, `stop:not-built` | these stages are not built in 0.1.0; they ship in 0.1.1 |
 
 The [compatibility table](../reference/compatibility.md) shows the evidence for each stage. A cell is `live-verified` only when a run record from a green CI run is committed. How those records are made and committed is in [live-records.md](live-records.md). The adapter contract and the conformance runner are in [adapter-contract.md](../reference/adapter-contract.md).

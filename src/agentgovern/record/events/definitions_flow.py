@@ -5,6 +5,10 @@ and an object payload that later milestones fill additively (PRD 16 §2).
 Decision events (``decision.evaluated``, ``decision-rejected``, ``standing-rule-applied``,
 ``approval.decided``, ``approval.expired``; ``denied`` is in security) derive from ``DecisionRecord``
 and carry ``record_phase`` and ``enforced_by``, each defaulting to ``unknown`` (RE-13a).
+The ``approval.*.v1`` payloads are shipped, open and empty, so they stay that way (Q19 option (b),
+design/approve.md §24). Typed payloads are ``v2`` types, added by the work item that writes the event once
+the design fixes its fields (``warned``, ``escalated`` and ``flood`` first). The M6 events that did not
+exist before (``answer-rejected``, ``late-answer``, ``job-lost``) are typed ``v1``.
 ``credential.*``, ``stop.*`` and ``trigger.*`` are ``since 0.1.1``. ``ctx`` is required unless the
 event is not about a run (holds, incident mode, self-test, attestation, systemic failure): a type may
 later loosen to nullable, but never tighten, so the default is required.
@@ -12,8 +16,16 @@ later loosen to nullable, but never tighten, so the default is required.
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
+from pydantic import Field
+
 from agentgovern.record.events.phase import DecisionRecord
 from agentgovern.record.events.registry import EventPayload
+
+#: The marker a timer that fired late carries after a restart (design/approve.md §10.3, AP-5).
+Marker = Literal["scheduler-recovered"]
+Tier = Annotated[int, Field(ge=1)]
 
 
 class DecisionEvaluated(DecisionRecord):
@@ -98,6 +110,90 @@ class ApprovalNeedsChanges(EventPayload):
     """An approver asked for changes."""
 
     SCHEMA_ID = "agentgovern.approval.needs-changes.v1"
+
+
+class ApprovalWarnedV2(EventPayload):
+    """An approval is close to its timeout (§10.3)."""
+
+    SCHEMA_ID = "agentgovern.approval.warned.v2"
+
+    request_id: str
+    marker: Marker | None = None
+
+
+class ApprovalEscalatedV2(EventPayload):
+    """An approval moved to the next ladder tier; the deadline did not change (§15.2)."""
+
+    SCHEMA_ID = "agentgovern.approval.escalated.v2"
+
+    request_id: str
+    from_tier: Tier
+    to_tier: Tier
+    revoked_claim_ids: list[str] = Field(default_factory=list)
+    #: Digest of the effective roster of the new tier (PRD 23 §4).
+    roster_version: str
+    marker: Marker | None = None
+
+
+class ApprovalFloodV2(EventPayload):
+    """Approval requests exceeded the flood limit: one event per trip (§16.3)."""
+
+    SCHEMA_ID = "agentgovern.approval.flood.v2"
+
+    #: The bucket that tripped: ``agent:<id>``, ``session:<id>`` or ``env:<name>``.
+    key: str
+    burst: Tier
+    per_minute: Tier
+    window_s: Tier
+    at: str
+
+
+class ApprovalAnswerRejected(EventPayload):
+    """An answer failed a step of the answer pipeline; approval state is untouched (§12.3)."""
+
+    SCHEMA_ID = "agentgovern.approval.answer-rejected.v1"
+    #: A bad channel or an unknown claim has no run to point at.
+    CTX_NULLABLE = True
+
+    #: Which of the six steps failed, 1 (channel authenticity) to 6 (commit).
+    step: Annotated[int, Field(ge=1, le=6)]
+    #: The registered reason code of the cause (a plain string, as ``Decision.reason_code`` is: a code list in
+    #: the schema would change a shipped schema whenever a code is added). Never the claim secret, never a
+    #: value from the answer.
+    cause: str
+    request_id: str | None = None
+    claim_id: str | None = None
+    channel: str | None = None
+    #: The authenticated principal, when the channel established one.
+    principal: str | None = None
+
+
+class ApprovalLateAnswer(EventPayload):
+    """An answer arrived after the request was resolved or expired (§12.4, AP-23)."""
+
+    SCHEMA_ID = "agentgovern.approval.late-answer.v1"
+
+    request_id: str
+    #: The state the request was already in.
+    state: str
+    #: The principal whose answer won, when a person resolved it.
+    winner: str | None = None
+    decided_at: str
+    principal: str | None = None
+    channel: str | None = None
+    claim_id: str | None = None
+
+
+class ApprovalJobLost(EventPayload):
+    """A bus job was lost: an unreadable job file or a queue overflow (§17.3, AP-95)."""
+
+    SCHEMA_ID = "agentgovern.approval.job-lost.v1"
+    CTX_NULLABLE = True
+
+    #: ``deliver``, ``warn``, ``escalate``, ``digest`` or ``expire``; ``null`` when the file cannot be read.
+    kind: Literal["deliver", "warn", "escalate", "digest", "expire"] | None = None
+    request_id: str | None = None
+    cause: Literal["unreadable", "overflow"]
 
 
 class DecisionRejected(DecisionRecord):
@@ -309,6 +405,12 @@ EVENTS: tuple[type[EventPayload], ...] = (
     ApprovalAssigned,
     ApprovalHandoff,
     ApprovalNeedsChanges,
+    ApprovalWarnedV2,
+    ApprovalEscalatedV2,
+    ApprovalFloodV2,
+    ApprovalAnswerRejected,
+    ApprovalLateAnswer,
+    ApprovalJobLost,
     DecisionRejected,
     IllegalTransitionRejected,
     IncidentModeChanged,

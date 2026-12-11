@@ -13,8 +13,8 @@
       "kind": "hook",
       "stages": {
         "approve": {
-          "evidence": "approve:not-built",
-          "label": "not supported"
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
         },
         "credential": {
           "evidence": "credential:not-built",
@@ -42,8 +42,8 @@
       "kind": "framework",
       "stages": {
         "approve": {
-          "evidence": "approve:not-built",
-          "label": "not supported"
+          "evidence": "conformance passed on the corpus",
+          "label": "fixture-verified"
         },
         "credential": {
           "evidence": "credential:not-built",

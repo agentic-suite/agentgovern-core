@@ -8,8 +8,10 @@ one thread, the ledger writer's. The path for each frame, in order:
 3. the Action is normalized by the adapter; floats became ``Decimal(repr(f))`` first (Q29) and
    ``args_digest`` is keyed (Q23);
 4. redaction (the one redactor), then limits (§5), then sampling (§22);
-5. decide, through the one ``Decider`` seam, with every error a deny; an ``ask`` is answered as a deny
-   until approvals exist (Q2), keeping the failure code when ``on_error = ask`` made it (decide Q18);
+5. decide, through the one ``Decider`` seam, with every error a deny; an ``ask`` raises an approval request
+   (6.2) and is answered as a deny until a human approves it, keeping the failure code when
+   ``on_error = ask`` made it (decide Q18). With no approval stage the ask is a deny with
+   ``human_approval_required`` and nothing is raised;
 6. write the policy events the decision queued, then record through ``dedup.Intake`` (the append is
    durable before the reply);
 7. reply.
@@ -43,6 +45,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from agentgovern.action import Action, keyed_args_digest
+from agentgovern.approve.frames import ApprovalFrames, FrameBad, FrameRefused
+from agentgovern.approve.intake import ApprovalIntake
 from agentgovern.canonical import decimalize, sorted_json
 from agentgovern.clock import TimeGuard
 from agentgovern.config import Capture
@@ -56,8 +60,9 @@ from agentgovern.intake.contract import HookAdapter, Lifecycle, ToolCall, Unknow
 from agentgovern.intake.limits import Limits, apply_limits
 from agentgovern.intake.registry import AdapterRegistry
 from agentgovern.intake.sampling import Candidate, Sampler
-from agentgovern.intake.sessions import Closed, Origin, SessionTracker, SubagentClosed
+from agentgovern.intake.sessions import Closed, Origin, RunRecord, SessionTracker, SubagentClosed
 from agentgovern.intake.usage import read_usage
+from agentgovern.log import get_logger
 from agentgovern.record.events.authz import Evidence, derive_authorization
 from agentgovern.record.ledger.dedup import Intake, keyed_digest, local_key
 from agentgovern.record.ledger.envelope import GAP_TYPE, ts_text
@@ -83,6 +88,7 @@ __all__ = [
 ]
 
 _P = "agentgovern."
+_log = get_logger("intake.pipeline")
 T_DECISION = f"{_P}decision.evaluated.v1"
 T_DENIED = f"{_P}denied.v1"
 T_RESULT = f"{_P}tool.result.v1"
@@ -162,10 +168,12 @@ def deny_decision(reason: str, explanation: str) -> Decision:
 
 
 def unapproved(decision: Decision) -> Decision:
-    """An ``ask`` answered as a deny, because approvals do not exist before 0.1.0-M6 (intake Q2).
+    """An ``ask`` answered as a deny, with no approval request raised (intake Q2).
 
-    The code is ``human_approval_required``, or the failure code when ``on_error = ask`` made the ask
-    (decide Q18). The rule, policy, criticality and factors stay, so the record still names what asked.
+    The pipeline uses it when it has no approval stage, and when the stage failed: a call that cannot be
+    asked about is denied, never allowed. The code is ``human_approval_required``, or the failure code when
+    ``on_error = ask`` made the ask (decide Q18). The rule, policy, criticality and factors stay, so the
+    record still names what asked.
     """
     base = decision.explanation.strip().rstrip(".")
     tail = "No approval can be asked yet, so it is denied."
@@ -395,6 +403,8 @@ class Pipeline:
         home: Path | None = None,
         policy: PolicyOpener | None = None,
         config_settings: Callable[[], Settings] | None = None,
+        approvals: ApprovalIntake | None = None,
+        approvals_unavailable: bool = False,
     ) -> None:
         self._ledger = ledger
         self._intake = intake
@@ -414,6 +424,12 @@ class Pipeline:
         self._policy = policy
         #: Reads the config's ``[policy]`` and ``[vocabulary]`` now (the daemon); reload compares them.
         self._config_settings = config_settings
+        #: Raises an approval request for an ``ask`` (6.2). ``None``: every ask is only denied.
+        self._approvals = approvals
+        #: The stage was meant to open and could not (§19): an ask is ``approval_store_unavailable``, not the
+        #: ``human_approval_required`` of a pipeline that has no stage by design.
+        self._approvals_unavailable = approvals_unavailable
+        self._frames = None if approvals is None else ApprovalFrames(approvals, self._policy_decision)
         self._loader: PolicyLoader | None = None
         self._policy_queue: list[EventPayload] = []
         #: Policy hashes this ledger is known to explain: the seed, and every policy event or policy gap
@@ -517,15 +533,53 @@ class Pipeline:
 
     # ------------------------------------------------------------------ tool calls
 
-    def _decide(self, action: Action, ctx: RunContext) -> Decision:
+    def _decide(self, action: Action, ctx: RunContext, expires_in: int | None = None) -> Decision:
         self._fresh_policy()
         try:
             decision = self._decider.decide(action, ctx)
         except Exception:  # any decider failure is a deny (R-1)
             return deny_decision("engine_unavailable", "The decision engine failed, so the call is denied.")
-        if decision.outcome is Outcome.ASK and not lets_through(decision):  # Q2: no approvals before M6
-            return unapproved(decision)  # a shadow ask runs, so it stays an ask (4.3, C3)
+        if decision.outcome is Outcome.ASK and not lets_through(decision):
+            # A shadow ask runs, so it stays an ask and raises nothing (4.3, C3).
+            return self._asked(action, ctx, decision, expires_in)
         return decision
+
+    def _policy_decision(self, action: Action, ctx: RunContext) -> Decision:
+        """The policy's own decision for ``action``: no approval stage behind it, nothing raised or used."""
+        self._fresh_policy()
+        return self._decider.decide(action, ctx)
+
+    def _asked(
+        self, action: Action, ctx: RunContext, decision: Decision, expires_in: int | None = None
+    ) -> Decision:
+        """The decision for an ``ask`` that must be answered: a request raised, an approved call allowed
+        once, or a deny. Total: a failure of the stage is a deny, never an allow (R-1, I1).
+
+        ``expires_in`` is the caller's deadline from the library ``ask`` (Q3): the request this call raises
+        gets it, clamped to the class floor and ceiling."""
+        if self._approvals is None:
+            denied = unapproved(decision)
+            if not self._approvals_unavailable:
+                return denied
+            return denied.model_copy(
+                update={
+                    "reason_code": "approval_store_unavailable",
+                    "explanation": "The approval store could not be opened, so the call is denied.",
+                }
+            )
+        try:
+            return self._approvals.raise_request(action, ctx, decision, expires_in=expires_in).decision
+        except AgentgovernError as err:
+            denied = unapproved(decision)
+            return denied.model_copy(update={"reason_code": err.reason, "explanation": err.message})
+        except Exception:  # the store, the ledger or the clock failed: nothing was asked, so deny
+            denied = unapproved(decision)
+            return denied.model_copy(
+                update={
+                    "reason_code": "approval_store_unavailable",
+                    "explanation": "The approval stage failed, so the call is denied.",
+                }
+            )
 
     def _enforcer(self, f: _Frame, surface: str) -> EnforcedBy:
         if f.recovered:
@@ -605,13 +659,20 @@ class Pipeline:
             evidence = Evidence(rule_effect="allow")
         else:
             evidence = Evidence(denied_by=denied_by(decision.reason_code))
-        return {
+        if decision.ask_id is not None and decision.reason_code == "allow_approved":
+            evidence = Evidence(approver="human", approval_request_id=decision.ask_id)  # human-once
+        elif decision.reason_code == "deny_denied":
+            evidence = Evidence(denied_by="human", approver="human")
+        body: dict[str, Any] = {
             "action": self._action_doc(action),
             "decision": decision.model_dump(mode="json"),
             "record_phase": decision.record_phase.value,
             "enforced_by": decision.enforced_by.value,
             "authorization": derive_authorization(evidence).model_dump(mode="json", exclude_none=True),
         }
+        if decision.ask_id is not None:
+            body["request_id"] = decision.ask_id  # the record names the request it raised or used
+        return body
 
     def _denied(self, f: _Frame, call: ToolCall, c: _Ctx) -> Reply:
         """``PermissionDenied``: the harness's classifier denied the call (record only)."""
@@ -679,6 +740,7 @@ class Pipeline:
             )
             run, payload = started.run, started.event.model_dump(mode="json")
             if started.previous is not None:  # a resume or clear: the old run ends before the new one starts
+                self._cancel_ended(started.previous.run, *(s.run for s in started.previous.subagents))
                 failed = self._record_ends(f, started.previous)
                 if failed is not None:
                     return failed
@@ -698,6 +760,7 @@ class Pipeline:
                 harness_reason=_opt(payload.get("harness_reason")),
             )
             run, payload = ended.run, ended.event.model_dump(mode="json")
+            self._cancel_ended(ended.run, *(s.run for s in ended.subagents))
             for stop in ended.subagents:  # runs still open end with the session (§10)
                 failed = self._record_stopped(f, stop)
                 if failed is not None:
@@ -870,6 +933,76 @@ class Pipeline:
                 False, reason="audit_sink_error", message=f"raised {type(exc).__name__}", recorded=False
             )
 
+    def _lib_approval(  # noqa: PLR0911 - one return per failure kind
+        self, name: str, body: Mapping[str, Any], *, at: int | None = None
+    ) -> Reply:
+        """One of the approval frames (``ask``, ``resolve``, ``consume``, ``cancel``; §5.6, §6.3).
+
+        They go to the approval stage and write no decision record of their own: the request is recorded by
+        the stage (``approval.requested``, ``approval.decided``, ...), and the decision the call ends in is
+        recorded by the ``evaluate`` or ``decision`` frame around them. ``ask`` is the one frame that decides
+        (the stage decides the action itself), so with ``at`` its decision, a refusal's included, is recorded
+        here exactly as ``evaluate`` records one. A stage that is not wired, or that fails, is a refusal and
+        never an allow (I1).
+        """
+        if self._frames is None:
+            return Reply(
+                False,
+                reason="approval_store_unavailable",
+                message="No approval stage is open, so no request can be asked or read.",
+            )
+        try:
+            payload = getattr(self._frames, name)(body)
+            if at is not None:
+                failed = self._lib_ask_record(body, Decision.model_validate(payload.pop("decision")), at)
+                if failed is not None:
+                    return failed
+            return Reply(True, payload)
+        except FrameRefused as refused:
+            if at is not None:
+                said = refused.decision or deny_decision(refused.reason, refused.message)
+                failed = self._lib_ask_record(body, said, at)
+                if failed is not None:
+                    return failed
+            return Reply(False, reason=refused.reason, message=refused.message)
+        except FrameBad as bad:
+            raise _FrameError(str(bad)) from None
+        except AgentgovernError as err:
+            return Reply(False, reason=err.reason, message=err.message)
+        except (ValueError, TypeError):  # a body that is not the frame's shape: the caller's fault
+            raise
+        except Exception:  # the store, the ledger or the clock failed
+            return Reply(
+                False,
+                reason="approval_store_unavailable",
+                message="The approval stage failed, so the frame is refused.",
+            )
+
+    def _lib_ask(self, body: Mapping[str, Any], at: int) -> Reply:
+        return self._lib_approval("ask", body, at=at)
+
+    def _lib_ask_record(self, body: Mapping[str, Any], decision: Decision, at: int) -> Reply | None:
+        """Record the decision an ``ask`` ended in, as ``evaluate`` does. ``None`` when it is on record, else
+        the refusal (a decision that cannot be recorded is not answered, so the ask is a deny)."""
+        c = self._lib_ctx(body)
+        action = Action.model_validate(body.get("action")).model_copy(update={"ctx": c.ctx})
+        decision = decision.model_copy(
+            update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.NONE}
+        )
+        reply = self._lib_decision_record(
+            action, decision, c, at=at, stage="pre", request_id=decision.ask_id, fresh=True
+        )
+        return None if reply.ok else reply
+
+    def _lib_resolve(self, body: Mapping[str, Any], _at: int) -> Reply:
+        return self._lib_approval("resolve", body)
+
+    def _lib_consume(self, body: Mapping[str, Any], _at: int) -> Reply:
+        return self._lib_approval("consume", body)
+
+    def _lib_cancel(self, body: Mapping[str, Any], _at: int) -> Reply:
+        return self._lib_approval("cancel", body)
+
     @staticmethod
     def _lib_ctx(body: Mapping[str, Any]) -> _Ctx:
         return _Ctx(RunContext.model_validate(body.get("ctx")), False, None)
@@ -878,10 +1011,15 @@ class Pipeline:
         """Decide one Action through the one Decider and record the decision before answering."""
         c = self._lib_ctx(body)
         action = Action.model_validate(body.get("action")).model_copy(update={"ctx": c.ctx})
-        decision = self._decide(action, c.ctx).model_copy(
+        expires_in = body.get("expires_in")
+        if expires_in is not None and (type(expires_in) is not int or expires_in <= 0):
+            raise _FrameError("expires_in must be a positive number of seconds")
+        decision = self._decide(action, c.ctx, expires_in).model_copy(
             update={"record_phase": RecordPhase.PRE, "enforced_by": EnforcedBy.NONE}
         )
-        return self._lib_decision_record(action, decision, c, at=at, stage="pre", request_id=None, fresh=True)
+        return self._lib_decision_record(
+            action, decision, c, at=at, stage="pre", request_id=decision.ask_id, fresh=True
+        )
 
     def _lib_decision(self, body: Mapping[str, Any], at: int) -> Reply:
         """Record a decision someone else made (the LangGraph guard decides, then records here)."""
@@ -980,13 +1118,17 @@ class Pipeline:
         return Reply(True, {"seq": out})
 
     def _lib_lookup(self, body: Mapping[str, Any], at: int) -> Reply:
-        """Whether a keyed record exists: ``(session_id, span_id, step)``."""
+        """Whether a keyed record exists: ``(session_id, span_id, step)``.
+
+        ``field`` asks for one text field of it: ``args_digest`` of a ``started`` marker, or ``request_id``
+        of a decision (the request it asked)."""
         found = self._intake.lookup(
             session_id=str(body["session_id"]), span_id=str(body["span_id"]), step_type=str(body["step"])
         )
         reply: dict[str, Any] = {"found": found is not None}
-        if found is not None and body.get("field") == "args_digest":
-            reply["args_digest"] = self._stored_text(found.seq, "args_digest")
+        field = body.get("field")
+        if found is not None and field in ("args_digest", "request_id"):
+            reply[field] = self._stored_text(found.seq, field)
         return Reply(True, reply)
 
     def _stored_type(self, seq: int) -> str | None:
@@ -1285,6 +1427,7 @@ class Pipeline:
         count = 0
         orphans: list[SubagentClosed] = []
         for closed in self._tracker.sweep_abandoned(abandoned_after_seconds, orphans=orphans):
+            self._cancel_ended(closed.run, *(s.run for s in closed.subagents))
             c = _Ctx(closed.run.context, False, None)
             for sub in closed.subagents:
                 self._append_stopped(sub)
@@ -1296,8 +1439,21 @@ class Pipeline:
                 self._append(c, _Rec(T_SUMMARY, "sampling-summary"), summary)
             count += 1
         for sub in orphans:
+            self._cancel_ended(sub.run)
             self._append_stopped(sub)
         return count
+
+    def _cancel_ended(self, *runs: RunRecord) -> None:
+        """AP-7, Q23 (b): the runs that just ended no longer have an agent to ask for, so their pending
+        approval requests are cancelled (never another run's). A failure is logged and never stops the end
+        from being recorded: the request still expires at its deadline, which is a deny."""
+        if self._approvals is None:
+            return
+        for run in runs:
+            try:
+                self._approvals.cancel_run(run.context.run_id)
+            except Exception as exc:
+                _log.warning("run-end cancel failed", extra={"cause": type(exc).__name__})
 
     def _append_stopped(self, sub: SubagentClosed) -> None:
         who: dict[str, str | None] = {"id": sub.event.subagent_id, "type": sub.event.subagent_type}
@@ -1341,4 +1497,8 @@ _LIBRARY_OPS: dict[str, Callable[[Pipeline, Mapping[str, Any], int], Reply]] = {
     "record": Pipeline._lib_record,
     "lookup": Pipeline._lib_lookup,
     "keyed": Pipeline._lib_keyed,
+    "ask": Pipeline._lib_ask,
+    "resolve": Pipeline._lib_resolve,
+    "consume": Pipeline._lib_consume,
+    "cancel": Pipeline._lib_cancel,
 }

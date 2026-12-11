@@ -183,6 +183,34 @@ Reload reads policy files only. The `[policy]` and `[vocabulary]` settings stay 
 | 0 | the policy loads and the config's `[policy]` and `[vocabulary]` are the ones in force, or the daemon decides with no policy files |
 | 4 `FAIL_CLOSED` | the policy does not load (`policy_unavailable` or `engine_unavailable`); the ledger refused the policy events (`audit_sink_error`, `store_full`, ...); the config's `[policy]` or `[vocabulary]` changed since the daemon started, or cannot be read (`config_ambiguous`, given exit 4 here); no daemon answers (`daemon_unreachable`); the daemon could not reload |
 
+## Approval commands built in M6
+
+The approver pulls: nothing is ever written to a terminal. Run `pending`, open a request by its number, read the card, and answer with a key. The flow needs the daemon, and the keys need a terminal on stdin and stdout.
+
+| Command | Group | Flags beyond the common ones |
+|---|---|---|
+| `pending` | Approve | none (`--json`, `--plain`, `--no-color`) |
+| `approve <id>` | Approve | none (`--dry-run`) |
+| `deny <id>` | Approve | `--reason TEXT` (`--dry-run`) |
+| `channels` | Setup | none (`--json`) |
+| `conformance approvals` | Approve | none (`--json`) |
+
+There is no `--yes`, `--force`, `--assume-approved` or any other flag that answers for the approver. No variable or config key turns the terminal requirement off.
+
+**Keys.** On a card: `a` approve, `d` deny, `?` detail, `q` leave the request pending. Any other key does nothing. A class that needs it (`irreversible`) asks for the action's `domain.verb` typed in full before `a` counts, and for a reason before `d`. There is no approve-all and no multi-select. `pending` lists the id, class, age, time left, a one-line summary (the tool name is shown as quoted, escaped request text under a label) and the last 8 hex characters of the action identity.
+
+**Without a terminal** (stdin or stdout is not one), and with `pending --json`, nothing is decided. `pending` prints `approval-pending/1.0` JSON and exits 5 when anything is pending (0 when nothing is). `approve` and `deny` print the request in the same document and exit 5, or 4 (`confirmation_required`) when the class needs a typed confirmation or a reason. A request that is already resolved prints its `resolution/1.0` and exits with its code (0 approved, 3 otherwise).
+
+| Exit | When |
+|---|---|
+| 0 | `pending` ended, or an answer was recorded (approve or deny) |
+| 3 `DENIED` | the request is unknown, already resolved without approval, or the answer was refused (`off_roster`, `self_review`, `late`, `claim_invalid`, ...) |
+| 4 `FAIL_CLOSED` | no daemon answers (`daemon_unreachable`); no terminal and a typed confirmation or reason was required |
+| 5 `PENDING` | no terminal, or the approver left with `q` or interrupted: nothing was decided |
+| 14 `LINT_FINDINGS` | `conformance approvals`: a suite reported a finding |
+
+`channels` lists the channels, whether each can answer, the assurance each gives, the release that builds it and whether it is enabled. `conformance approvals` runs the store suite for every shipped store driver and the bus suite for every shipped bus driver.
+
 ## Commands not built yet
 
 Every other registered command has a working `--help`. Running it prints this to stderr and exits 2 (`USAGE`, reason `command_not_available`). It does nothing and changes nothing.

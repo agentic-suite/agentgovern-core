@@ -29,6 +29,7 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
+from agentgovern import layout
 from agentgovern._model import Model
 from agentgovern.canonical import canonical_bytes, digest
 from agentgovern.clock import Clock, SystemClock
@@ -240,11 +241,11 @@ class AgentRegistry:
 
     def _connect(self) -> sqlite3.Connection:
         """Open the db read-write only (SQLite never creates it), after the file checks."""
-        old = os.umask(0o077)
+        old = layout.hold_umask(0o077)
         try:
             _create_db_file(self._path)
         finally:
-            os.umask(old)
+            layout.release_umask(old)
         uri = f"{self._path.absolute().as_uri()}?mode=rw"
         return sqlite3.connect(uri, uri=True, timeout=self._timeout, isolation_level=None)
 

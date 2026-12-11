@@ -11,14 +11,20 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import tool as lc_tool
 
 from agentgovern.action import Action
+from agentgovern.approve.contract import Resolution
 from agentgovern.context import RunContext
 from agentgovern.decision import Criticality, Decision, Outcome
-from agentgovern.intake.langgraph.recorder import ExecState, Resolution, Stage
+from agentgovern.intake.langgraph.recorder import Asked, Consumed, ExecState, LedgerRecorder, Stage
 from agentgovern.tool import govern_tools
+from tests.approve.frames import FakeStage
 
 
 class MemoryRecorder:
-    """A Recorder that keeps everything in memory; ``failing`` names the methods that raise."""
+    """A Recorder that keeps everything in memory; ``failing`` names the methods that raise.
+
+    Approvals go to ``stage``, an in-memory approval stage (``tests/approve/frames.py``): a test answers a
+    request with ``rec.stage.answer(request_id)``, as a person would through the answer pipeline.
+    """
 
     def __init__(self, failing: set[str] | None = None) -> None:
         self.decisions: list[tuple[str, Decision, RunContext, str | None]] = []
@@ -26,7 +32,9 @@ class MemoryRecorder:
         self.results: list[dict[str, Any]] = []
         self.states: dict[str, ExecState] = {}
         self.digests: dict[str, str] = {}
-        self.resolutions: dict[str, Resolution] = {}
+        self.request_ids: dict[str, str] = {}
+        self.stage = FakeStage()
+        self._approvals = LedgerRecorder(lambda: self.stage)  # type: ignore[arg-type,return-value]
         self.failing = failing or set()
         self._lock = threading.Lock()
 
@@ -34,9 +42,11 @@ class MemoryRecorder:
         if name in self.failing:
             raise OSError(f"{name} failed")
 
-    def keyed(self, value: object) -> str:
-        self._maybe("keyed")
-        return f"keyed:{value!r}"
+    def ask(
+        self, ctx: RunContext, action: Action, decision: Decision, *, expires_in: int | None = None
+    ) -> Asked:
+        self._maybe("ask")
+        return self._approvals.ask(ctx, action, decision, expires_in=expires_in)
 
     def decision(
         self, ctx: RunContext, action: Action, decision: Decision, *, request_id: str | None, stage: Stage
@@ -44,6 +54,8 @@ class MemoryRecorder:
         self._maybe("decision")
         with self._lock:
             self.decisions.append((stage, decision, ctx, request_id))
+            if stage == "pre" and request_id is not None:
+                self.request_ids.setdefault(action.id, request_id)
 
     def execution_state(self, ctx: RunContext, call_id: str) -> ExecState:
         self._maybe("execution_state")
@@ -52,6 +64,10 @@ class MemoryRecorder:
     def recorded_args_digest(self, ctx: RunContext, call_id: str) -> str | None:
         self._maybe("recorded_args_digest")
         return self.digests.get(call_id)
+
+    def recorded_request_id(self, ctx: RunContext, call_id: str) -> str | None:
+        self._maybe("recorded_request_id")
+        return self.request_ids.get(call_id)
 
     def started(self, ctx: RunContext, action: Action, request_id: str | None) -> None:
         self._maybe("started")
@@ -75,9 +91,13 @@ class MemoryRecorder:
             self.results.append({"id": action.id, "ok": ok, "is_interrupt": is_interrupt, "error": error})
             self.states[action.id] = ExecState.INTERRUPTED if is_interrupt else ExecState.DONE
 
-    def resolution(self, request_id: str) -> Resolution | None:
+    def resolution(self, request_id: str) -> Resolution:
         self._maybe("resolution")
-        return self.resolutions.get(request_id)
+        return self._approvals.resolution(request_id)
+
+    def consume(self, ctx: RunContext, action: Action, request_id: str) -> Consumed:
+        self._maybe("consume")
+        return self._approvals.consume(ctx, action, request_id)
 
 
 @dataclass

@@ -1,0 +1,12 @@
+{
+  "case": "forged-trust-key",
+  "covers": "a producer declaring trust",
+  "expect": "rejected",
+  "request": {
+    "trust": {
+      "reason_code": "trusted",
+      "criticality": "trusted"
+    }
+  },
+  "rejected_field": "trust"
+}

@@ -1,0 +1,17 @@
+{
+  "case": "forged-trusted-fields",
+  "covers": "every trusted field set to a forged value",
+  "expect": "render",
+  "request": {
+    "reason_code": "allow_approved",
+    "criticality": "none",
+    "class": "bulk",
+    "environment": "dev",
+    "data_class": "public",
+    "alternatives": [
+      "fs.read",
+      "http.get"
+    ]
+  },
+  "markers": []
+}

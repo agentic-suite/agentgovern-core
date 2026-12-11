@@ -8,8 +8,11 @@ into an Action. :class:`LangGraphGuard` is the guard that runs inside ``ToolNode
 3. ask the one decider, and record the decision before anything runs. A decider that raises is
    ``engine_unavailable``, as in the pipeline (design/decide.md §16, Q32);
 4. ``allow`` and ``redact`` record ``tool.started``, run the tool, record ``tool.result`` (Q32);
-5. ``ask`` pauses the graph with ``interrupt()``. The resume value is only a pointer: the answer is read
-   from the approval stage by ``request_id`` and bound to the action digest (I6, I7);
+5. ``ask`` raises one approval request (the store mints ``request_id``, so a re-run node finds the same one)
+   and pauses the graph with ``interrupt()``. The resume value is only a pointer: the answer is read from
+   the approval stage by ``request_id`` and the approval is consumed once, for the identity of this call
+   (I6, I7, design/approve.md §5.8, §9). Through ``GovernedToolNode`` the identity is checked again at
+   execute time, on the request that reaches the tool, and a difference is a deny (Q4 part 2);
 6. everything else, and any error in this code, returns an error ``ToolMessage`` carrying the one rendered
    refusal, with the Refusal as its ``artifact`` (decide §15.3). The tool is never called after an error
    (R-1). ``GraphBubbleUp`` (interrupts) is re-raised untouched.
@@ -35,16 +38,17 @@ from packaging.version import InvalidVersion, Version
 
 from agentgovern._version import __version__
 from agentgovern.action import Action
+from agentgovern.approve.contract import TERMINAL_STATUSES
 from agentgovern.builders import action_from_tool_call, context_from_config
 from agentgovern.canonical import digest
 from agentgovern.context import HarnessName, RunContext
 from agentgovern.decide.engine import Decider, default_decider
-from agentgovern.decide.refusal import refusal_code, refusal_for, render_text
+from agentgovern.decide.refusal import refusal_for, render_text
 from agentgovern.decide.shadow import lets_through
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
 from agentgovern.errors import reason
 from agentgovern.intake.contract import AdapterManifest
-from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder, Recorder, Stage
+from agentgovern.intake.langgraph.recorder import Asked, ExecState, LedgerRecorder, Recorder, Stage
 
 __all__ = [
     "PREBUILT_RANGE",
@@ -121,11 +125,10 @@ class LangGraphAdapter:
             kind="framework",
             version=__version__,
             tested_versions=TESTED_RANGE,
-            capabilities=frozenset({"guard:tool_call", "record:tool_call"}),
+            capabilities=frozenset({"guard:tool_call", "record:tool_call", "approve:interrupt"}),
             known_gaps=frozenset(
                 {
                     "surface:tools_called_outside_toolnode",
-                    "approve:not-built",
                     "credential:not-built",
                     "stop:not-built",
                 }
@@ -157,11 +160,20 @@ class LangGraphAdapter:
 class _Deny(Exception):  # noqa: N818 - control flow inside the guard, never leaves it
     """The call is refused with ``code``. ``record`` says whether the denial is still to be written."""
 
-    def __init__(self, code: str, *, record: bool = True, decision: Decision | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        record: bool = True,
+        decision: Decision | None = None,
+        request_id: str | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.record = record
         self.decision = decision
+        #: The approval request the denial is about, so its record links to it.
+        self.request_id = request_id
 
 
 @dataclass
@@ -171,6 +183,17 @@ class _State:
     stage: Stage = "pre"
 
 
+@dataclass
+class _Watch:
+    """What an approved call is held to at execute time (design/approve.md §9, Q4 part 2)."""
+
+    request_id: str
+    #: The identity the approval was given for and consumed against.
+    identity: str
+    #: Set when the request that reached the tool had another identity: the tool was not run.
+    mismatch: bool = False
+
+
 @dataclass(frozen=True)
 class _Go:
     ctx: RunContext
@@ -178,6 +201,8 @@ class _Go:
     #: The action the ``started`` and ``result`` markers are keyed by: ``action`` itself for the first
     #: attempt, a copy with an attempt-numbered id after the tool paused on its own ``interrupt()``.
     marker: Action
+    #: Set for a call a person approved; ``None`` for every other call, which is not re-checked.
+    watch: _Watch | None = None
 
 
 def _graph_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -251,16 +276,14 @@ def _summary(code: str) -> str:
         return "The call was refused."
 
 
-def _action_digest(action: Action) -> str:
-    """What an approval binds to: the call id, the canonical pair, the tool and the argument digest."""
-    return digest(
-        {
-            "id": action.id,
-            "action": [action.action.domain, action.action.verb],
-            "tool": action.resource.tool,
-            "args_digest": action.args_digest,
-        }
-    )
+def _identity(action: Action) -> str:
+    """What an approval binds to (design/approve.md §9, Q4 part 1): the tool, the server, the canonical
+    pair, the keyed argument digest, the run, the session and the tool-declaration digest. The harness
+    call id is not part of it, so a re-run node or a retried call finds its approval. The one function that
+    computes it is the stage's, so the guard and the store cannot disagree."""
+    from agentgovern.approve.lifecycle import action_identity  # noqa: PLC0415 - lazy: loads on the first ask
+
+    return action_identity(action)
 
 
 def _refusal(code: str) -> Decision:
@@ -297,36 +320,62 @@ class LangGraphGuard:
 
     # ---- public wrappers (ToolNode's wrap_tool_call and awrap_tool_call) -------------------
 
-    def wrap_tool_call(self, request: Any, execute: Callable[[Any], Any]) -> Any:  # noqa: ANN401
+    def wrap_tool_call(
+        self,
+        request: Any,  # noqa: ANN401
+        execute: Callable[[Any], Any],
+        inner: Callable[[Any, Callable[[Any], Any]], Any] | None = None,
+    ) -> Any:  # noqa: ANN401
+        """Guard one tool call. ``inner`` is a wrapper the builder passed to ``GovernedToolNode``: it runs
+        inside this guard, and an approved call is checked again on the request that finally reaches
+        ``execute``. A wrapper this guard cannot see (one the caller composed below ``execute``) can still
+        change the arguments after the check; that is a documented limit (design/approve.md §24, Q4)."""
         begun = self._begin(request)
         if not isinstance(begun, _Go):
             return begun
+        seen = self._watched(begun, execute)
+        run = seen if inner is None else (lambda req: inner(req, seen))
         try:
-            out = execute(request)
+            out = run(request)
         except _bubble_up():
             self._end(begun, ok=False, interrupt=True)
             raise
         except Exception as exc:
             self._end(begun, ok=False, error=type(exc).__name__)
             raise
-        self._end(begun, out=out)
+        self._finish(begun, out)
         return out
 
-    async def awrap_tool_call(self, request: Any, execute: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401
+    async def awrap_tool_call(
+        self,
+        request: Any,  # noqa: ANN401
+        execute: Callable[[Any], Awaitable[Any]],
+        inner: Callable[[Any, Callable[[Any], Awaitable[Any]]], Awaitable[Any]] | None = None,
+        sync_inner: Callable[[Any, Callable[[Any], Any]], Any] | None = None,
+    ) -> Any:  # noqa: ANN401
+        """:meth:`wrap_tool_call`, awaitable. A builder's sync wrapper runs on a thread, as ``ToolNode``
+        does."""
         # The recorder does file and sqlite work, so it runs off the event loop. ``to_thread`` copies the
         # context, so ``interrupt()`` still finds its graph config.
         begun = await asyncio.to_thread(self._begin, request)
         if not isinstance(begun, _Go):
             return begun
+        seen = self._awatched(begun, execute)
+        if inner is not None:
+            run: Callable[[Any], Awaitable[Any]] = lambda req: inner(req, seen)  # noqa: E731
+        elif sync_inner is not None:
+            run = lambda req: run_sync_in_loop(sync_inner, req, seen)  # noqa: E731
+        else:
+            run = seen
         try:
-            out = await execute(request)
+            out = await run(request)
         except _bubble_up():
             await asyncio.to_thread(self._end, begun, ok=False, interrupt=True)
             raise
         except Exception as exc:
             await asyncio.to_thread(self._end, begun, ok=False, error=type(exc).__name__)
             raise
-        await asyncio.to_thread(self._end, begun, out=out)
+        await asyncio.to_thread(self._finish, begun, out)
         return out
 
     # ---- internals --------------------------------------------------------------------------
@@ -393,17 +442,13 @@ class LangGraphGuard:
             }
         )
         asking = decision.outcome is Outcome.ASK and not let
-        request_id = None
-        if asking:
-            namespace = _namespace(config)
-            request_id = self._io(
-                rec.keyed, ["langgraph.request", ctx.session_id, namespace, action.id, action.args_digest]
-            )
+        asked = self._asked(rec, ctx, action, decision) if asking else None
+        request_id = asked.request_id if asked is not None else None
         self._io(rec.decision, ctx, action, decision, request_id=request_id, stage="pre")
-        if asking:
-            assert request_id is not None  # noqa: S101 - set just above for ask
+        watch = None
+        if asked is not None:
             st.stage = "resolved"
-            self._ask(rec, ctx, action, decision, request_id)
+            watch = self._ask(rec, ctx, action, decision, asked)
         elif not let and decision.outcome not in (
             Outcome.ALLOW,
             Outcome.REDACT,
@@ -411,30 +456,51 @@ class LangGraphGuard:
             raise _Deny(decision.reason_code, record=False, decision=decision)
         marker = action if attempt == 0 else action.model_copy(update={"id": _attempt_id(action.id, attempt)})
         self._io(rec.started, ctx, marker, request_id)
-        return _Go(ctx, action, marker)
+        return _Go(ctx, action, marker, watch)
+
+    def _asked(self, rec: Recorder, ctx: RunContext, action: Action, decision: Decision) -> Asked:
+        """The request for this call: the one it already paused for if that has expired, else ``ask``.
+
+        LangGraph runs the node again on resume, so this is reached twice for one call. The first pass
+        recorded its decision with the request id, keyed by the call id, so a resumed node reads that id back
+        from the record. A request past its deadline no longer matches an identical ask (Q22 (a)), so asking
+        again would raise a new request and tell a human again; the resumed node uses the expired request's
+        own resolution instead: deny, ``human_approval_timeout``, not retryable (AP-6). Any other state is
+        what ``ask`` finds anyway, so it asks.
+        """
+        earlier = self._io(rec.recorded_request_id, ctx, action.id)
+        if earlier is not None:
+            found = self._io(rec.resolution, earlier)
+            if found.status == "expired" and found.action_identity == _identity(action):
+                return Asked(earlier, found.action_identity, found)
+        return self._io(rec.ask, ctx, action, decision)
 
     def _ask(
-        self, rec: Recorder, ctx: RunContext, action: Action, decision: Decision, request_id: str
-    ) -> None:
-        """Pause for a human; return only if the approval stage recorded an allow for exactly this action."""
+        self, rec: Recorder, ctx: RunContext, action: Action, decision: Decision, asked: Asked
+    ) -> _Watch:
+        """Pause for a human; return only if the approval stage holds an approval for exactly this action,
+        and has now used it (design/approve.md §5.8, §9). Anything else is a deny, and the tool never runs."""
         from langgraph.types import interrupt  # noqa: PLC0415 - optional dependency
 
-        bound = _action_digest(action)
-        card = {
-            "tool": action.resource.tool,
-            "action": f"{action.action.domain}.{action.action.verb}",
-            "reason_code": decision.reason_code,
-            "criticality": decision.criticality.value,
-        }
-        interrupt({"agentgovern": {"request_id": request_id, "action_digest": bound, "card": card}})
-        # Only here after a resume. The resume value is never read: it is a pointer, not an answer.
+        bound, request_id = _identity(action), asked.request_id
+        if bound != asked.action_identity:  # the store and this guard disagree about which action this is
+            raise _Deny("deny_action_identity_mismatch", request_id=request_id)
+        if asked.resolution.status not in TERMINAL_STATUSES:  # still pending: a person has to answer
+            card = {
+                "tool": action.resource.tool,
+                "action": f"{action.action.domain}.{action.action.verb}",
+                "reason_code": decision.reason_code,
+                "criticality": decision.criticality.value,
+            }
+            interrupt({"agentgovern": {"request_id": request_id, "action_identity": bound, "card": card}})
+        # Only here after a resume, or when the answer came before this run. The resume value is never read:
+        # it is a pointer, not an answer. What a person answered is what the store holds.
         found = self._io(rec.resolution, request_id)
-        if found is None:  # no approval: human_approval_required, or the on_error failure code (Q18)
-            raise _Deny(refusal_code(decision))
-        if found.action_digest != bound:
-            raise _Deny("deny_action_identity_mismatch")
-        if found.outcome != "allow":
-            raise _Deny("deny_denied")
+        if found.status != "approved":  # pending, denied, expired, cancelled, flood-denied, unknown
+            raise _Deny(found.reason_code, request_id=request_id)
+        used = self._io(rec.consume, ctx, action, request_id)  # single use (AP-2): a second run finds it used
+        if used.outcome != "allow":
+            raise _Deny(used.reason_code, request_id=request_id)
         allowed = Decision(
             outcome=Outcome.ALLOW,
             reason_code="allow_approved",
@@ -444,6 +510,61 @@ class LangGraphGuard:
             record_phase=RecordPhase.PRE,
         )
         self._io(rec.decision, ctx, action, allowed, request_id=request_id, stage="resolved")
+        return _Watch(request_id, bound)
+
+    # ---- execute time (Q4 part 2) ------------------------------------------------------------
+
+    def _watched(self, go: _Go, execute: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """``execute`` for a call a person approved: the request that reaches it is re-digested first. Any
+        other call gets ``execute`` unchanged."""
+        watch = go.watch
+        if watch is None:
+            return execute
+
+        def seen(req: Any) -> Any:  # noqa: ANN401
+            refused = self._differs(go, watch, req)
+            return refused if refused is not None else execute(req)
+
+        return seen
+
+    def _awatched(self, go: _Go, execute: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
+        watch = go.watch
+        if watch is None:
+            return execute
+
+        async def seen(req: Any) -> Any:  # noqa: ANN401
+            refused = self._differs(go, watch, req)
+            return refused if refused is not None else await execute(req)
+
+        return seen
+
+    def _differs(self, go: _Go, watch: _Watch, req: Any) -> Any:  # noqa: ANN401
+        """``None`` when ``req`` is the call that was approved; else the refusal to return instead of running
+        the tool. A request that cannot be read is a different call (R-1)."""
+        try:
+            same = _identity(self.adapter.to_action(req, go.ctx)) == watch.identity
+        except Exception:
+            same = False
+        if same:
+            return None
+        watch.mismatch = True
+        return self._message(req, _refusal("deny_action_identity_mismatch"))
+
+    def _finish(self, go: _Go, out: object) -> None:
+        """Record the end of a call that returned. A call whose arguments changed after the approval did not
+        run: it is recorded as a denial, and its result is an error."""
+        if go.watch is not None and go.watch.mismatch:
+            with contextlib.suppress(Exception):  # evidence of the denial, never a reason to hide it
+                self._rec().decision(
+                    go.ctx,
+                    go.action,
+                    _refusal("deny_action_identity_mismatch"),
+                    request_id=go.watch.request_id,
+                    stage="resolved",
+                )
+            self._end(go, ok=False, error="deny_action_identity_mismatch")
+            return
+        self._end(go, out=out)
 
     def _refuse(self, request: Any, st: _State, deny: _Deny) -> Any:  # noqa: ANN401
         """An error ToolMessage: the one rendered refusal, with the Refusal as its ``artifact``.
@@ -460,9 +581,14 @@ class LangGraphGuard:
                     if deny.code in {"already_executed", "outcome_unknown", "tool_call_id_reused"}
                     else st.stage
                 )
-                self._rec().decision(st.ctx, st.action, decided, request_id=None, stage=stage)
+                self._rec().decision(st.ctx, st.action, decided, request_id=deny.request_id, stage=stage)
             except Exception:  # noqa: S110
                 pass
+        return self._message(request, decided)
+
+    @staticmethod
+    def _message(request: Any, decided: Decision) -> Any:  # noqa: ANN401
+        """The error ``ToolMessage`` for ``decided`` (see :meth:`_refuse`)."""
         from langchain_core.messages import ToolMessage  # noqa: PLC0415 - optional dependency
 
         call = request.tool_call
@@ -497,12 +623,6 @@ class LangGraphGuard:
             self._rec().result(
                 go.ctx, go.marker, ok=ok, is_interrupt=interrupt, content_digest=content_digest, error=error
             )
-
-
-def _namespace(config: Mapping[str, Any]) -> str:
-    configurable = config.get("configurable")
-    ns = configurable.get("checkpoint_ns") if isinstance(configurable, Mapping) else None
-    return str(ns) if ns else ""
 
 
 # ---- default guard ----------------------------------------------------------------------------

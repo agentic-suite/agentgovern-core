@@ -1,0 +1,79 @@
+{
+  "$id": "agentgovern.approval.late-answer.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "An answer arrived after the request was resolved or expired (§12.4, AP-23).",
+  "properties": {
+    "channel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Channel"
+    },
+    "claim_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Claim Id"
+    },
+    "decided_at": {
+      "title": "Decided At",
+      "type": "string"
+    },
+    "principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Principal"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "state": {
+      "title": "State",
+      "type": "string"
+    },
+    "winner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Winner"
+    }
+  },
+  "required": [
+    "request_id",
+    "state",
+    "decided_at"
+  ],
+  "title": "ApprovalLateAnswer",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

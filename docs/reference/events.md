@@ -7,6 +7,7 @@ is a new type; old types stay readable.
 | Type | Since | `ctx` may be null | Required payload fields | Summary |
 |---|---|---|---|---|
 | `agentgovern.agent-delegation.v1` | 0.1.0 | no | none | One agent delegated work to another. |
+| `agentgovern.approval.answer-rejected.v1` | 0.1.0 | yes | `step`, `cause` | An answer failed a step of the answer pipeline; approval state is untouched (§12.3). |
 | `agentgovern.approval.assigned.v1` | 0.1.0 | no | none | An approval was assigned to an approver. |
 | `agentgovern.approval.cancelled.v1` | 0.1.0 | no | none | An approval was cancelled. |
 | `agentgovern.approval.claimed.v1` | 0.1.0 | no | none | An approver claimed an approval. |
@@ -14,12 +15,17 @@ is a new type; old types stay readable.
 | `agentgovern.approval.delivered.v1` | 0.1.0 | no | none | An approval request reached the approver. |
 | `agentgovern.approval.delivery-failed.v1` | 0.1.0 | no | none | An approval request could not be delivered. |
 | `agentgovern.approval.escalated.v1` | 0.1.0 | no | none | An approval was escalated. |
+| `agentgovern.approval.escalated.v2` | 0.1.0 | no | `request_id`, `from_tier`, `to_tier`, `roster_version` | An approval moved to the next ladder tier; the deadline did not change (§15.2). |
 | `agentgovern.approval.expired.v1` | 0.1.0 | no | none | An approval timed out; timeout means deny (I6). |
 | `agentgovern.approval.flood.v1` | 0.1.0 | no | none | Approval requests exceeded the flood limit. |
+| `agentgovern.approval.flood.v2` | 0.1.0 | no | `key`, `burst`, `per_minute`, `window_s`, `at` | Approval requests exceeded the flood limit: one event per trip (§16.3). |
 | `agentgovern.approval.handoff.v1` | 0.1.0 | no | none | An approval was handed to another approver. |
+| `agentgovern.approval.job-lost.v1` | 0.1.0 | yes | `cause` | A bus job was lost: an unreadable job file or a queue overflow (§17.3, AP-95). |
+| `agentgovern.approval.late-answer.v1` | 0.1.0 | no | `request_id`, `state`, `decided_at` | An answer arrived after the request was resolved or expired (§12.4, AP-23). |
 | `agentgovern.approval.needs-changes.v1` | 0.1.0 | no | none | An approver asked for changes. |
 | `agentgovern.approval.requested.v1` | 0.1.0 | no | none | An approval was requested. |
 | `agentgovern.approval.warned.v1` | 0.1.0 | no | none | An approval is close to its timeout. |
+| `agentgovern.approval.warned.v2` | 0.1.0 | no | `request_id` | An approval is close to its timeout (§10.3). |
 | `agentgovern.attestation-exported.v1` | 0.1.0 | yes | none | An attestation was exported. |
 | `agentgovern.capability-changed.v1` | 0.1.0 | no | none | An agent's capabilities changed. |
 | `agentgovern.config-changed.v1` | 0.1.0 | yes | none | A config key changed (key, old and new value after redaction, never a secret). |

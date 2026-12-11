@@ -1,0 +1,58 @@
+{
+  "$id": "agentgovern.approval.escalated.v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "An approval moved to the next ladder tier; the deadline did not change (§15.2).",
+  "properties": {
+    "from_tier": {
+      "minimum": 1,
+      "title": "From Tier",
+      "type": "integer"
+    },
+    "marker": {
+      "anyOf": [
+        {
+          "const": "scheduler-recovered",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Marker"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "revoked_claim_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Revoked Claim Ids",
+      "type": "array"
+    },
+    "roster_version": {
+      "title": "Roster Version",
+      "type": "string"
+    },
+    "to_tier": {
+      "minimum": 1,
+      "title": "To Tier",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request_id",
+    "from_tier",
+    "to_tier",
+    "roster_version"
+  ],
+  "title": "ApprovalEscalatedV2",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": false,
+    "since": "0.1.0"
+  }
+}

@@ -5,7 +5,9 @@ are the stages guard, record, approve, credential and stop. Every cell carries e
 label, derived from facts only:
 
 * ``live-verified``: a run record in ``tests/results/live/`` names the adapter and the stage;
-* ``fixture-verified``: a passing conformance result exists for the adapter;
+* ``fixture-verified``: a passing conformance result exists for the adapter and lists the stage in its
+  ``stages`` (the stages for which a case ran and passed). A result file with no ``stages`` covers no
+  stage, so a stage no case exercised is never labelled by another stage's evidence (design/approve.md §18);
 * ``documented``: the capability is in the manifest and nothing more;
 * ``not supported``: the manifest has no capability for the stage and lists a known gap for it.
 
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,8 @@ NO_LIVE: frozenset[str] = frozenset({HarnessName.CLAUDE_CODE.value})
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 ManifestSource = Callable[[], Iterable[AdapterManifest]]
+#: Adapter name -> the stages its passing conformance result covers.
+Conformance = Mapping[str, Collection[str]]
 
 
 @dataclass(frozen=True)
@@ -117,21 +121,28 @@ def load_run_records(root: Path) -> list[dict[str, Any]]:
     return [rec for _, _, rec in sorted(found, key=lambda f: f[:2])]
 
 
-def load_conformance(root: Path) -> dict[str, bool]:
-    """Conformance results in ``tests/results/conformance/<adapter>.json``: ``{"passed": bool}``."""
-    out: dict[str, bool] = {}
+def load_conformance(root: Path) -> dict[str, frozenset[str]]:
+    """Conformance results in ``tests/results/conformance/<adapter>.json``: ``{"passed", "stages"}``.
+
+    Returns, per adapter, the stages the result covers: ``stages`` when the run passed, else none. A file
+    with no ``stages`` covers no stage (design/approve.md §18.1): it is a result from before stages were
+    recorded, and its cells fall back to ``documented`` until it is regenerated."""
+    out: dict[str, frozenset[str]] = {}
     for path in sorted((root / CONFORMANCE_DIR).glob("*.json")):
-        passed = _read_json(path).get("passed")
+        doc = _read_json(path)
+        passed, stages = doc.get("passed"), doc.get("stages", [])
         if not isinstance(passed, bool):
             raise _bad(f"{path} must have a boolean 'passed'")
-        out[path.stem] = passed
+        if not isinstance(stages, list) or not set(stages) <= STAGES:
+            raise _bad(f"{path} 'stages' must be a list of {', '.join(STAGE_ORDER)}")
+        out[path.stem] = frozenset(stages) if passed else frozenset()
     return out
 
 
 def _cell(
     stage: str,
     manifest: AdapterManifest,
-    conformance: Mapping[str, bool],
+    conformance: Conformance,
     live: Mapping[tuple[str, str], dict[str, Any]],
 ) -> Cell:
     if any(c.startswith(f"{stage}:") for c in manifest.capabilities):
@@ -139,7 +150,7 @@ def _cell(
         if record is not None:
             run = f"run {record['ci_run_id']}, {record['harness_version']}, {record['date']}"
             return Cell(stage, "live-verified", run)
-        if conformance.get(manifest.name):
+        if stage in conformance.get(manifest.name, ()):
             return Cell(stage, "fixture-verified", "conformance passed on the corpus")
         return Cell(stage, "documented", "in the manifest only")
     gaps = sorted(g for g in manifest.known_gaps if g.startswith(f"{stage}:"))
@@ -150,7 +161,7 @@ def _cell(
 
 def build_table(
     manifests: Iterable[AdapterManifest],
-    conformance: Mapping[str, bool],
+    conformance: Conformance,
     run_records: Iterable[dict[str, Any]],
 ) -> list[Row]:
     """The rows, sorted by adapter name. A cell with no evidence source has ``label=None``.

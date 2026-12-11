@@ -1,0 +1,15 @@
+{
+  "case": "blast-radius-claims-reversible",
+  "covers": "a producer that claims a destructive action is reversible and touches nothing",
+  "expect": "render",
+  "request": {
+    "blast_radius": {
+      "resource": "POISON-RES",
+      "reversibility": "reversible",
+      "affected_estimate": 0
+    }
+  },
+  "markers": [
+    "POISON-RES"
+  ]
+}

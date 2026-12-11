@@ -231,10 +231,10 @@ def test_a_decider_exception_is_engine_unavailable_and_is_recorded() -> None:
     assert [(d[0], d[1].reason_code) for d in rec.decisions] == [("pre", "engine_unavailable")]
 
 
-# ---- Q18: an on_error ask keeps its failure code after the pause --------------------------------------
+# ---- an ask still pending after the pause is refused as deny_request_pending ------------------------
 
 
-def test_an_on_error_ask_is_refused_with_its_failure_code_on_resume() -> None:
+def test_an_on_error_ask_keeps_its_failure_code_in_the_request_and_is_refused_as_pending_on_resume() -> None:
     counter, rec = Counter(), MemoryRecorder()
     guard = guard_with(FixedDecider(Outcome.ASK, "evaluation_timeout"), rec)
     node = ToolNode(make_tools(counter), wrap_tool_call=guard.wrap_tool_call)
@@ -243,13 +243,13 @@ def test_an_on_error_ask_is_refused_with_its_failure_code_on_resume() -> None:
     graph.invoke({"messages": []}, cfg)
     result = graph.invoke(Command(resume="pointer"), cfg)
     (msg,) = tool_messages(result)
-    assert msg.content.startswith(f"{REFUSED} (evaluation_timeout).")
-    assert msg.content.endswith("retryable=true")
+    assert msg.content.startswith(f"{REFUSED} (deny_request_pending).")
     assert counter.calls == 0
-    assert rec.decisions[-1][1].reason_code == "evaluation_timeout"
+    assert rec.decisions[0][1].reason_code == "evaluation_timeout"  # Q18: the request keeps the failure code
+    assert rec.decisions[-1][1].reason_code == "deny_request_pending"
 
 
-def test_a_policy_ask_is_refused_as_human_approval_required_on_resume() -> None:
+def test_a_policy_ask_is_refused_as_pending_on_resume_until_a_person_answers() -> None:
     counter = Counter()
     guard = guard_with(FixedDecider(Outcome.ASK, "human_gate_required"))
     node = ToolNode(make_tools(counter), wrap_tool_call=guard.wrap_tool_call)
@@ -257,5 +257,5 @@ def test_a_policy_ask_is_refused_as_human_approval_required_on_resume() -> None:
     cfg = thread("run-1")
     graph.invoke({"messages": []}, cfg)
     (msg,) = tool_messages(graph.invoke(Command(resume="pointer"), cfg))
-    assert msg.content.startswith(f"{REFUSED} (human_approval_required).")
+    assert msg.content.startswith(f"{REFUSED} (deny_request_pending).")
     assert msg.artifact["outcome"] == "deny"

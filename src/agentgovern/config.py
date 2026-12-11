@@ -11,14 +11,26 @@ declared; later releases add theirs (PRD 16 §2, Q9).
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Strict,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from agentgovern.canonical import digest
 from agentgovern.decision import Criticality
@@ -96,15 +108,87 @@ class Policy(_Section):
     signing: PolicySigning = PolicySigning()
 
 
+_NAME = r"^[a-z][a-z0-9_-]{0,63}$"
+#: A class, roster or channel name: lowercase words with ``-`` and ``_``.
+Name = Annotated[str, Field(pattern=_NAME)]
+#: The channels 0.1.0 has, and the ones that can answer. Only the terminal exists (design/approve.md §14.2).
+CHANNEL_NAMES = ("terminal",)
+ANSWERING_CHANNELS = frozenset({"terminal"})
+
+
+def _terminal() -> list[str]:
+    return ["terminal"]
+
+
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+class LadderTier(_Section):
+    """One escalation tier after the first (design/approve.md §15.1, Q8).
+
+    ``delay`` is the offset in seconds from the creation of the request at which the tier starts, so it is
+    positive. ``roster`` names an ``[approval.roster.<name>]``.
+    """
+
+    delay: PosInt
+    roster: Name
+    channels: list[Name] = Field(default_factory=_terminal)
+
+
 class ApprovalClass(_Section):
+    """An approval class: deadline, floor and ceiling (Q3), roster and ladder (Q8).
+
+    Tier 1 is the class's own ``roster`` and ``channels`` and starts at creation. ``ladder`` holds the later
+    tiers. ``floor_s`` defaults to ``warning_s`` + 60 and ``ceiling_s`` to ``ttl`` (Q3 (a)).
+    ``critical`` (Q2 (a), D-51) makes the class need 2 distinct approvers; it is off by default and only
+    explicit config turns it on.
+    """
+
     ttl: PosInt
     warning_s: NonNegInt = 60
+    floor_s: PosInt | None = None
+    ceiling_s: PosInt | None = None
+    critical: bool = False
+    roster: Name | None = None
+    channels: list[Name] = Field(default_factory=_terminal)
+    ladder: list[LadderTier] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _delays_increase(self) -> ApprovalClass:
+        delays = [tier.delay for tier in self.ladder]
+        if any(later <= earlier for earlier, later in pairwise(delays)):
+            raise ValueError(f"ladder delays must be strictly increasing, got {delays}")
+        return self
 
 
 class Flood(_Section):
+    """``burst``, ``per_minute`` and ``window_s`` are the agent and session buckets, the only ones that trip.
+    The env and uid buckets cap total volume and never trip (§16.2), so they default to five times as much."""
+
     burst: PosInt = 20
     per_minute: PosInt = 10
     window_s: PosInt = 30
+    env_burst: PosInt = 100
+    env_per_minute: PosInt = 50
+    uid_burst: PosInt = 100
+    uid_per_minute: PosInt = 50
+
+
+class Roster(_Section):
+    """Named approvers (Q8): OS user names in 0.1.0 (design/approve.md §12.5)."""
+
+    members: list[Annotated[str, AfterValidator(_not_blank)]] = Field(default_factory=list)
+
+
+class ClassMapping(_Section):
+    """Owner overrides of how an ``ask`` maps to an approval class (Q1), over the shipped table."""
+
+    rule: dict[str, Name] = Field(default_factory=dict)
+    reason_code: dict[str, Name] = Field(default_factory=dict)
+    declared_class: dict[str, Name] = Field(default_factory=dict)
 
 
 def _default_classes() -> dict[str, ApprovalClass]:
@@ -118,6 +202,30 @@ def _default_classes() -> dict[str, ApprovalClass]:
 class Approval(_Section):
     class_: dict[str, ApprovalClass] = Field(default_factory=_default_classes, alias="class")
     flood: Flood = Flood()
+    roster: dict[Name, Roster] = Field(default_factory=dict)
+    mapping: ClassMapping = ClassMapping()
+    #: IN-64: the cap on the canonical JSON of one approval request.
+    max_request_bytes: PosInt = 262_144
+
+
+class Terminal(_Section):
+    enabled: bool = True
+
+
+class Channels(_Section):
+    """``[channels.<name>]``. Only ``terminal`` exists in 0.1.0 (design/approve.md §14.2)."""
+
+    terminal: Terminal = Terminal()
+
+
+class Bus(_Section):
+    """The job bus (design/approve.md §17): the driver and the delivery retry numbers (Q16 (a))."""
+
+    driver: Literal["inproc", "spool"] = "inproc"
+    #: Attempts per channel before failing over.
+    attempts: PosInt = 3
+    #: Seconds to wait between attempts.
+    backoff_s: Annotated[list[PosInt], Field(min_length=1)] = Field(default_factory=lambda: [1, 5, 25])
 
 
 class Ledger(_Section):
@@ -183,6 +291,8 @@ class Config(_Section):
     capture: Capture = Capture()
     policy: Policy = Policy()
     approval: Approval = Approval()
+    channels: Channels = Channels()
+    bus: Bus = Bus()
     ledger: Ledger = Ledger()
     retention: Retention = Retention()
     export: Export = Export()
@@ -608,6 +718,240 @@ def policy_required_signers(*, user_dir: Path | None, env: Mapping[str, str]) ->
         flags={},
     )
     return effective.config.policy.signing.required_signers
+
+
+# ---------------------------------------------------------------------------- approval routing (Q7)
+
+
+def _clamp(seconds: int, floor: int, ceiling: int) -> int:
+    return min(max(seconds, floor), ceiling)
+
+
+@dataclass(frozen=True)
+class Tier:
+    """One escalation tier of a class, 1 first (design/approve.md §15)."""
+
+    number: int
+    #: Seconds after creation at which the tier starts; 0 for tier 1.
+    delay_s: int
+    roster: str | None
+    members: tuple[str, ...]
+    channels: tuple[str, ...]
+    #: True when no roster is configured for the class and ``members`` is the default: the one OS user who
+    #: owns the store (owner decision 2026-12-10, AP-79). ``roster`` is ``None`` then.
+    default: bool = False
+
+
+@dataclass(frozen=True)
+class ClassRouting:
+    """One approval class as the trusted layers set it, with the deadline after a project may shorten it."""
+
+    name: str
+    #: The class's default deadline from the trusted layers. A ladder is checked against it (§15.4).
+    ttl: int
+    warning_s: int
+    floor_s: int
+    ceiling_s: int
+    #: The deadline an internal ``ask`` gets: ``ttl``, or a shorter one from the project layer, clamped.
+    deadline_s: int
+    tiers: tuple[Tier, ...]
+    #: Q2 (a): the class needs 2 distinct approvers (D-51). Only explicit config sets it.
+    critical: bool = False
+
+    @property
+    def approvers_required(self) -> int:
+        return 2 if self.critical else 1
+
+    def clamp(self, seconds: int) -> int:
+        """A producer's deadline kept between the floor and the ceiling (Q3 (a), (i)); the ceiling wins."""
+        return _clamp(seconds, self.floor_s, self.ceiling_s)
+
+
+@dataclass(frozen=True)
+class ApprovalRouting:
+    """What approval intake may rely on: rosters, ladders, channels, ceilings and the class mapping come
+    from the defaults, the system and user files and the environment only (Q7)."""
+
+    classes: Mapping[str, ClassRouting]
+    rosters: Mapping[str, tuple[str, ...]]
+    #: Channel name to whether it is enabled.
+    channels: Mapping[str, bool]
+    mapping: ClassMapping
+    max_request_bytes: int
+
+    def validate(self, class_name: str) -> None:
+        """Check one class the way intake needs it (design/approve.md §15.4, IN-65).
+
+        Every tier has a roster member and an enabled channel that can answer, and the last tier starts
+        before the class's default deadline. Raises a ``USAGE`` error naming the class and the tier.
+        """
+        klass = self.classes.get(class_name)
+        if klass is None:
+            raise _usage(
+                "config_invalid",
+                f"There is no approval class `{class_name}`",
+                "Nothing was started",
+                "Use a class from `approval.class`, or define it in the user config",
+            )
+        for tier in klass.tiers:
+            if not tier.members or (tier.roster is None and not tier.default):
+                raise _usage(
+                    "config_invalid",
+                    f"Tier {tier.number} of approval class `{class_name}` has no roster member",
+                    "Nothing was asked, because nobody could answer",
+                    f"Name a roster with at least one member in the user config for `{class_name}`",
+                )
+            if not any(self.channels.get(c, False) and c in ANSWERING_CHANNELS for c in tier.channels):
+                raise _usage(
+                    "channel_not_configured",
+                    f"Tier {tier.number} of approval class `{class_name}` has no enabled channel "
+                    "that can answer",
+                    "Nothing was asked, because nobody could be reached",
+                    "Enable `channels.terminal` or list a channel that can answer for that tier",
+                )
+        if klass.critical and len(set(klass.tiers[0].members)) < klass.approvers_required:
+            raise _usage(
+                "config_invalid",
+                f"Approval class `{class_name}` is critical and needs 2 distinct approvers, but its roster "
+                f"has {len(set(klass.tiers[0].members))}",
+                "Nothing was asked, because no two people could approve it",
+                f"Add a second member to the roster of `{class_name}` in the user config, or drop `critical`",
+            )
+        last = klass.tiers[-1]
+        if last.delay_s >= klass.ttl:
+            raise _usage(
+                "config_invalid",
+                f"The last tier of approval class `{class_name}` starts at {last.delay_s} s, "
+                f"not before its deadline of {klass.ttl} s",
+                "Nothing was asked, because that tier could never be reached",
+                "Lower the delay of the last tier, or raise the class ttl",
+            )
+
+
+def store_owner() -> str:
+    """The OS user the daemon runs as, by the name the terminal channel authenticates (§14.2)."""
+    from agentgovern.approve.channels.terminal import principal_name  # noqa: PLC0415 - approve loads lazily
+
+    return principal_name(os.getuid())
+
+
+def approval_routing(
+    *,
+    system: Path | None,
+    user_dir: Path | None,
+    project: Path | None,
+    env: Mapping[str, str],
+    owner: str | None = None,
+) -> ApprovalRouting:
+    """The approval routing intake reads (design/approve.md §24 Q7, as ``policy_required_signers`` does).
+
+    Rosters, ladders, channels, floors, ceilings, warnings, the class mapping and the request cap come from
+    the defaults, the system file, the user config (``<user_dir>/config.toml``) and the environment. The
+    project layer comes from a clone that an agent can write, so it never adds an approver or a channel; it
+    may only shorten a class deadline. A project file is still read and must be valid (config is strict).
+    A flag never counts.
+
+    A class with no roster configured gets the default roster: the store owner, the one OS user whose uid the
+    daemon runs as (``owner``; owner decision 2026-12-10, a single-principal store, AP-79). A roster from a
+    trusted layer replaces it, and no layer adds to it.
+    """
+    owner = owner if owner is not None else store_owner()
+    user = user_dir / "config.toml" if user_dir is not None else None
+    trusted = load_config(system=system, user=user, project=None, env=env, flags={}).config
+    full = (
+        load_config(system=system, user=user, project=project, env=env, flags={}).config
+        if project is not None
+        else trusted
+    )
+    rosters = {name: tuple(r.members) for name, r in trusted.approval.roster.items()}
+    classes: dict[str, ClassRouting] = {}
+    for name, c in trusted.approval.class_.items():
+        floor = c.floor_s if c.floor_s is not None else c.warning_s + 60
+        ceiling = c.ceiling_s if c.ceiling_s is not None else c.ttl
+        shorter = full.approval.class_.get(name)
+        wanted = min(c.ttl, shorter.ttl) if shorter is not None else c.ttl
+        first = (
+            Tier(1, 0, None, (owner,), tuple(c.channels), default=True)
+            if c.roster is None
+            else Tier(1, 0, c.roster, _members(rosters, name, c.roster), tuple(c.channels))
+        )
+        tiers = [first]
+        tiers += [
+            Tier(i, t.delay, t.roster, _members(rosters, name, t.roster), tuple(t.channels))
+            for i, t in enumerate(c.ladder, start=2)
+        ]
+        deadline = _clamp(wanted, floor, ceiling)
+        classes[name] = ClassRouting(
+            name, c.ttl, c.warning_s, floor, ceiling, deadline, tuple(tiers), critical=c.critical
+        )
+    mapping = trusted.approval.mapping
+    for table in (mapping.rule, mapping.reason_code, mapping.declared_class):
+        for key, target in table.items():
+            if target not in classes:
+                raise _usage(
+                    "config_invalid",
+                    f"`approval.mapping` sends `{key}` to the class `{target}`, which is not defined",
+                    _NOT_STARTED,
+                    "Map it to a class under `approval.class`, or define that class",
+                )
+    return ApprovalRouting(
+        MappingProxyType(classes),
+        MappingProxyType(rosters),
+        MappingProxyType({name: getattr(trusted.channels, name).enabled for name in CHANNEL_NAMES}),
+        mapping,
+        trusted.approval.max_request_bytes,
+    )
+
+
+def store_approval_routing(  # noqa: PLR0913 - the store and the facts of the environment
+    store: Path,
+    *,
+    cwd: Path,
+    home: Path,
+    env: Mapping[str, str],
+    trusted_store: bool = True,
+    system: Path | None = SYSTEM_PATH,
+) -> ApprovalRouting:
+    """The approval routing of the stage that holds ``store`` (design/approve.md §5.8, §24 Q7).
+
+    The daemon and the library both open the approval stage over a store, so both read its routing here.
+    ``trusted_store`` says the store was chosen by the user (a flag, ``AGENTGOVERN_HOME`` or the user store):
+    its ``config.toml`` is the user layer, and a project ``.agentgovern/`` found from ``cwd`` is only a
+    project layer. A store that was found as a project store (``trusted_store=False``) is a clone an agent can
+    write, so it is the project layer and the user layer is ``AGENTGOVERN_HOME`` or ``~/.agentgovern``: it
+    never supplies a roster or a channel.
+    """
+    found = resolve_store(flag=None, env={}, cwd=cwd, home=home)
+    project_dir = found.path if found.source == "project" else None
+    if trusted_store:
+        user_dir = store
+        if project_dir == store:
+            project_dir = None
+    else:
+        chosen = env.get("AGENTGOVERN_HOME")
+        user_dir = Path(chosen) if chosen else home / ".agentgovern"
+        project_dir = store if store != user_dir else None
+    return approval_routing(
+        system=system,
+        user_dir=user_dir,
+        project=project_dir / "config.toml" if project_dir is not None else None,
+        env=env,
+    )
+
+
+def _members(rosters: Mapping[str, tuple[str, ...]], class_name: str, roster: str | None) -> tuple[str, ...]:
+    if roster is None:
+        return ()
+    if roster not in rosters:
+        raise _usage(
+            "config_invalid",
+            f"Approval class `{class_name}` names the roster `{roster}`, which no trusted layer defines",
+            _NOT_STARTED,
+            "Define `approval.roster."
+            + roster
+            + "` in the user config; a project file cannot define a roster",
+        )
+    return rosters[roster]
 
 
 # ---------------------------------------------------------------------------- explain

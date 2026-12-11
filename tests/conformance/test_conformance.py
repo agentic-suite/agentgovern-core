@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from agentgovern.intake.registry import load_adapters, validate_adapter
 from agentgovern.record.ledger.dedup import Intake, IntakeResult
 from agentgovern.testing.conformance import CorpusError, fail_closed, fault_inputs, load_corpus, run
 from agentgovern.testing.conformance.runner import Finding, Report
+from tests.approve.stage_harness import StageHarness
 from tests.fixtures.adapters.broken.adapter import BrokenAdapter
 from tests.fixtures.adapters.good.adapter import GoodAdapter
 from tests.fixtures.langgraph.decode import decode as decode_langgraph
@@ -49,6 +51,19 @@ def checks(report: Report) -> set[int]:
     return {f.check for f in report.findings}
 
 
+@contextmanager
+def harness_for(adapter: Any, work: Path) -> Iterator[StageHarness | None]:
+    """The real approval stage for an adapter that declares an ``approve:`` capability, else nothing."""
+    if not any(c.startswith("approve:") for c in adapter.manifest.capabilities):
+        yield None
+        return
+    stage = StageHarness(work / "approve-store")
+    try:
+        yield stage
+    finally:
+        stage.close()
+
+
 @pytest.fixture
 def corpus(tmp_path: Path) -> Path:
     """A private copy of the sample corpus that a test may change."""
@@ -70,9 +85,12 @@ def edit(corpus: Path, case: str, **changes: Any) -> None:
     ids=[f"{a.manifest.name}:{c.name}" for a, c in PASSING],
 )
 def test_conforming_adapters_pass(adapter: Any, corpus_dir: Path, tmp_path: Path) -> None:
-    report = run(adapter, corpus_dir, tmp_path, decode=DECODERS.get(adapter.manifest.name))
+    with harness_for(adapter, tmp_path) as stage:
+        report = run(adapter, corpus_dir, tmp_path, decode=DECODERS.get(adapter.manifest.name), approve=stage)
     assert report.passed, report.render()
     assert report.cases == len(load_corpus(corpus_dir))
+    wants_approve = any(c.startswith("approve:") for c in adapter.manifest.capabilities)
+    assert ("approve" in report.stages) is wants_approve  # IN-81: only a run that asked about approve says so
 
 
 def test_broken_sample_fails_on_faults_and_g31(tmp_path: Path) -> None:
@@ -254,7 +272,8 @@ def _set_producer(corpus: Path, **changes: str) -> None:
 def test_the_producer_version_is_not_compared(tmp_path: Path) -> None:
     corpus = _claude_corpus(tmp_path)
     _set_producer(corpus, version="9.9.9-pinned-in-the-corpus")
-    report = run(ADAPTER, corpus, tmp_path / "w")
+    with harness_for(ADAPTER, tmp_path) as stage:  # the manifest declares approve, so check 7 needs a stage
+        report = run(ADAPTER, corpus, tmp_path / "w", approve=stage)
     assert report.passed, report.render()
 
 
@@ -443,8 +462,8 @@ def test_write_result_uses_the_compatibility_table_shape(tmp_path: Path) -> None
     good = run(GoodAdapter(), CORPUS, tmp_path / "w1").write_result(tmp_path)
     bad = run(BrokenAdapter(), CORPUS, tmp_path / "w2").write_result(tmp_path)
     assert good == tmp_path / "tests" / "results" / "conformance" / "sample_good.json"
-    assert json.loads(good.read_text()) == {"passed": True}
-    assert json.loads(bad.read_text()) == {"passed": False}
+    assert json.loads(good.read_text()) == {"passed": True, "stages": ["guard", "record"]}
+    assert json.loads(bad.read_text()) == {"passed": False, "stages": []}  # nothing a failing run covers
 
 
 # ---- committed results ---------------------------------------------------------------------------
@@ -459,15 +478,24 @@ def test_committed_results_match_a_fresh_run(tmp_path: Path) -> None:
     Every registered adapter has a result, every result has a registered adapter, and each is what a
     fresh run over all of that adapter's corpora gives. To refresh one: ``Report.write_result(ROOT)``."""
     registered = set(load_adapters().names())
-    fresh: dict[str, bool] = {}
+    fresh: dict[str, dict[str, Any]] = {}
     for index, (adapter, corpus_dir) in enumerate(PASSING):
         name = adapter.manifest.name
         if name not in registered:
             continue  # the sample adapters are test fixtures, not shipped adapters
-        report = run(adapter, corpus_dir, tmp_path / str(index), decode=DECODERS.get(name))
-        fresh[name] = fresh.get(name, True) and report.passed
+        with harness_for(adapter, tmp_path / str(index)) as stage:
+            report = run(adapter, corpus_dir, tmp_path / str(index), decode=DECODERS.get(name), approve=stage)
+        # across an adapter's corpora a stage is covered only when every corpus covered it
+        before = fresh.get(name, {"passed": True, "stages": set(report.stages)})
+        fresh[name] = {
+            "passed": before["passed"] and report.passed,
+            "stages": before["stages"] & set(report.stages),
+        }
     committed = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in RESULTS.glob("*.json")}
-    assert committed == {name: {"passed": passed} for name, passed in fresh.items()}
+    assert committed == {
+        name: {"passed": got["passed"], "stages": sorted(got["stages"]) if got["passed"] else []}
+        for name, got in fresh.items()
+    }
     assert set(fresh) == registered, "a registered adapter has no corpus in PASSING"
 
 
@@ -476,6 +504,64 @@ def test_running_twice_in_one_work_dir_gives_the_same_report(tmp_path: Path) -> 
     second = run(GoodAdapter(), CORPUS, tmp_path)
     assert first.passed, first.render()
     assert second.passed, second.render()
+
+
+# ---- check 7: approve (6.24, IN-81, G18) -------------------------------------------------------
+
+
+class Approving(GoodAdapter):
+    manifest = GoodAdapter.manifest.model_copy(
+        update={"capabilities": GoodAdapter.manifest.capabilities | {"approve:retry"}}
+    )
+
+
+class AlwaysAllows(StageHarness):
+    """A stage that lets any request through: the runner must see it."""
+
+    def use(self, action: Any, request_id: str) -> Any:
+        used = super().use(action, request_id)
+        return type(used)(True, "allow_approved")
+
+
+@pytest.mark.req("IN-81", "G18")
+def test_an_approve_capability_without_a_harness_is_a_finding(tmp_path: Path) -> None:
+    report = run(Approving(), CORPUS, tmp_path)
+    assert checks(report) == {7}
+    assert "approve" not in report.stages
+
+
+@pytest.mark.req("IN-81", "G18")
+def test_an_approve_capability_is_covered_when_the_real_stage_holds(tmp_path: Path) -> None:
+    with harness_for(Approving(), tmp_path) as stage:
+        report = run(Approving(), CORPUS, tmp_path, approve=stage)
+    assert report.passed, report.render()
+    assert set(report.stages) == {"approve", "guard", "record"}
+    assert report.ran["approve"] == [
+        "approve/ask",
+        "approve/answer-once",
+        "approve/other-call",
+        "approve/expired",
+        "approve/denied",
+    ]
+
+
+@pytest.mark.req("IN-81", "G18")
+def test_a_stage_that_allows_an_unanswered_request_fails_the_approve_cases(tmp_path: Path) -> None:
+    stage = AlwaysAllows(tmp_path / "store")
+    try:
+        report = run(Approving(), CORPUS, tmp_path, approve=stage)
+    finally:
+        stage.close()
+    assert checks(report) == {7}
+    assert "approve" not in report.stages
+    assert report.write_result(tmp_path).read_text() == '{"passed":false,"stages":[]}\n'
+
+
+@pytest.mark.req("IN-81")
+def test_an_adapter_without_an_approve_capability_runs_no_approve_case(tmp_path: Path) -> None:
+    report = run(GoodAdapter(), CORPUS, tmp_path)
+    assert "approve" not in report.ran
+    assert "approve" not in report.stages
 
 
 def test_registry_validation_is_public() -> None:

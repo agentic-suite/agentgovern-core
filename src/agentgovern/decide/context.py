@@ -45,6 +45,7 @@ __all__ = [
     "DATA_CLASSES",
     "ENVIRONMENTS",
     "ContextBuilder",
+    "declared_action_class",
     "open_builder",
     "path_scope",
 ]
@@ -236,6 +237,20 @@ def _declaration(action: Action) -> Mapping[str, Any] | None:
     if isinstance(found, Mapping) and found.get("source") in _DECLARATION_SOURCES:
         return found
     return None
+
+
+def declared_action_class(action: Action) -> str | None:
+    """The tool class (``irreversible``, ``money``, ...) the owner's code or an MCP annotation declared for
+    ``action``'s tool, or ``None`` when none was declared or it is ``unknown``.
+
+    The approval stage reads it to pick an approval class (design/approve.md Q1). It trusts a declaration
+    only from the sources the decision stage trusts, so an agent cannot declare its own class.
+    """
+    declaration = _declaration(action)
+    if declaration is None:
+        return None
+    found = _one_of(declaration.get("action_class"), ACTION_CLASSES)
+    return None if found == UNKNOWN else found
 
 
 def _one_of(value: object, allowed: frozenset[str]) -> str:

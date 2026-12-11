@@ -59,7 +59,15 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="bad_signature"></a>`bad_signature` | 6 `INTEGRITY` | The approval signature did not verify |
 | <a id="used_claim"></a>`used_claim` | 3 `DENIED` | The approval claim was already used |
 | <a id="revoked_claim"></a>`revoked_claim` | 3 `DENIED` | The approval claim was revoked |
-| <a id="late"></a>`late` | 3 `DENIED` | The approval arrived after the request expired |
+| <a id="late"></a>`late` | 3 `DENIED` | The answer arrived after the request was resolved or expired |
+| <a id="request_invalid"></a>`request_invalid` | 2 `USAGE` | The approval request is malformed or too large; nothing was stored |
+| <a id="channel_not_configured"></a>`channel_not_configured` | 2 `USAGE` | No enabled channel can answer for this approval class |
+| <a id="request_cancelled"></a>`request_cancelled` | 3 `DENIED` | The approval request was cancelled by its producer |
+| <a id="crash_recovered"></a>`crash_recovered` | 3 `DENIED` | The answer could not be recorded, so the request was denied on recovery |
+| <a id="claim_invalid"></a>`claim_invalid` | 3 `DENIED` | The approval claim is unknown or does not match |
+| <a id="claim_scope_mismatch"></a>`claim_scope_mismatch` | 3 `DENIED` | The approval claim is for another request, channel or tier |
+| <a id="approval_store_unavailable"></a>`approval_store_unavailable` | 4 `FAIL_CLOSED` | The approval store could not be opened or failed its checks |
+| <a id="bus_locked"></a>`bus_locked` | 4 `FAIL_CLOSED` | Another process owns the job spool, or its lock cannot be trusted |
 
 ## Credentials
 

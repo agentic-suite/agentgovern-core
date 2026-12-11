@@ -338,6 +338,36 @@ def _cmd_reload(args: argparse.Namespace) -> int:
     return daemon.cmd_reload(args)
 
 
+def _cmd_pending(args: argparse.Namespace) -> int:
+    from agentgovern.approve import commands  # noqa: PLC0415
+
+    return commands.cmd_pending(args)
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    from agentgovern.approve import commands  # noqa: PLC0415
+
+    return commands.cmd_approve(args)
+
+
+def _cmd_deny(args: argparse.Namespace) -> int:
+    from agentgovern.approve import commands  # noqa: PLC0415
+
+    return commands.cmd_deny(args)
+
+
+def _cmd_channels(args: argparse.Namespace) -> int:
+    from agentgovern.approve import commands  # noqa: PLC0415
+
+    return commands.cmd_channels(args)
+
+
+def _cmd_conformance_approvals(args: argparse.Namespace) -> int:
+    from agentgovern.approve import commands  # noqa: PLC0415
+
+    return commands.cmd_conformance_approvals(args)
+
+
 _POLICY_ROOT_HELP = "policy root (default: AGENTGOVERN_POLICY_PATH, then <store>/policy)"
 _POSTURES = "strict, balanced, permissive"
 
@@ -400,7 +430,13 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
         options=(("--explain", "say why each check exists"),),
     )
     add("config explain", "Setup", "Show the effective config and where each value came from.", read=True)
-    add("channels", "Setup", "List approval channels and their assurance.", read=True)
+    add(
+        "channels",
+        "Setup",
+        "List approval channels and their assurance.",
+        read=True,
+        handler=_cmd_channels,
+    )
     add("selftest", "Setup", "Run the redaction and integrity self-tests.", read=True)
     add("runbook", "Setup", "Print the operational runbooks.", read=True)
     add("demo", "Setup", "Run a local demo in a scratch store.", writes=True, yes=True)
@@ -493,16 +529,37 @@ def _registry() -> CommandRegistry:  # noqa: PLR0915 - one flat table is the rea
     add("draft", "Decide", "Draft a policy change.", writes=True)
     # Approve
     add("ask", "Approve", "Raise an approval request.", writes=True)
-    add("approve", "Approve", "Approve a pending request.", writes=True)
-    add("deny", "Approve", "Deny a pending request.", writes=True)
-    add("pending", "Approve", "List pending requests.", read=True)
+    add(
+        "approve",
+        "Approve",
+        "Open a pending request's card and answer it with the keys.",
+        writes=True,
+        handler=_cmd_approve,
+        positionals=(("request_id", "the request to open (req_ and 16 hex characters)"),),
+    )
+    add(
+        "deny",
+        "Approve",
+        "Open a pending request's card and deny it.",
+        writes=True,
+        handler=_cmd_deny,
+        positionals=(("request_id", "the request to open (req_ and 16 hex characters)"),),
+        values=(("--reason", "why the request is denied (required for the irreversible class)", False),),
+    )
+    add("pending", "Approve", "List pending requests; open one.", read=True, handler=_cmd_pending)
     add("checkpoint", "Approve", "Wait for an approval in CI.", read=True)
     add("grant list", "Approve", "List grants.", read=True)
     add("grant revoke", "Approve", "Revoke a grant.", writes=True)
     add("approvers init", "Approve", "Write an approver roster.", writes=True)
     add("reload", "Approve", "Reload policy in the running daemon.", writes=True, handler=_cmd_reload)
     add("train", "Approve", "Practise approvals on sample requests.", read=True)
-    add("conformance approvals", "Approve", "Run the approval conformance suite.", read=True)
+    add(
+        "conformance approvals",
+        "Approve",
+        "Run the approval conformance suite.",
+        read=True,
+        handler=_cmd_conformance_approvals,
+    )
     # Credentials
     for sub, w in (("ref", True), ("run", True), ("revoke", True), ("scan", False), ("import", True)):
         add(f"credential {sub}", "Credentials", f"Credentials: {sub}.", read=not w, writes=w)

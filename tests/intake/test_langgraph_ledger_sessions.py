@@ -80,3 +80,24 @@ def test_session_ids_are_the_thread_ids_and_a_subgraph_is_a_child_in_the_ledger(
         assert not {r["ctx"]["run_id"] for r in inner} & outer_runs
         started = [r for r in inner if r["type"].endswith("tool.started.v1")]
         assert started
+
+
+def test_a_recorded_ask_is_read_back_by_call_id_from_the_ledger(tmp_path: Path) -> None:
+    """AP-6: a node LangGraph runs again reads the request it paused for from its first decision record."""
+    from agentgovern.decision import Criticality, Decision  # noqa: PLC0415
+    from tests.test_sdk import make_action  # noqa: PLC0415
+
+    ask = Decision(
+        outcome=Outcome.ASK, reason_code="human_gate_required", criticality=Criticality.HIGH, explanation="x"
+    )
+    recorder = LedgerRecorder.for_store(tmp_path / "store")
+    action, other = make_action(call_id="c1"), make_action(call_id="c2")
+    try:
+        assert recorder.recorded_request_id(action.ctx, "c1") is None  # no decision yet
+        recorder.decision(action.ctx, action, ask, request_id="req_0123456789abcdef", stage="pre")
+        assert recorder.recorded_request_id(action.ctx, "c1") == "req_0123456789abcdef"
+        assert recorder.recorded_request_id(other.ctx, "c2") is None  # keyed by the call
+        recorder.decision(other.ctx, other, ask, request_id=None, stage="pre")
+        assert recorder.recorded_request_id(other.ctx, "c2") is None  # a decision with no ask holds no id
+    finally:
+        recorder.close()

@@ -2,7 +2,7 @@
 
 How a hook talks to the daemon: the frames, the replies, the deadlines, what happens when the daemon is busy or gone, and how spooled frames come back. Source: `src/agentgovern/intake/hookclient.py` (the client), `service/socket.py` (framing and server), `intake/server.py` (queue and drain), `intake/pipeline.py` (what a frame does), `service/daemon.py` (start and stop) and `intake/spool.py`. Design: [design/intake.md](../design/intake.md) §7 to §9. Requirements: IN-8, IN-12 to IN-14, X-6. Reason codes: [reason-codes.md](reason-codes.md#intake).
 
-The protocol is version 1 and is not yet marked stable ([PRD 15 §5](../prd/15-interface-contracts.md)). The `ask` phase is reserved for approvals and is not answered in 0.1.0.
+The protocol is version 1 and is not yet marked stable ([PRD 15 §5](../prd/15-interface-contracts.md)). The `ask` phase carries approvals: see [The `ask` phase](#the-ask-phase). It is experimental until it has a written stability commitment.
 
 ## Transport
 
@@ -32,7 +32,7 @@ A frame is a 4-byte big-endian length and then a UTF-8 JSON object, written in c
 | `phase` | `pre`, `post`, `event`, `ask`, `ping` or `reload` |
 | `payload` | the phase's fields (below) |
 
-`ping` has no payload and is answered `{"ok": true, "payload": {"pong": true}}`. `ask` is a valid phase with no handler, so it is answered `socket_protocol_error`, "phase not implemented in this release". `reload` is the daemon's control phase, sent by `agentgovern reload` (see [Policy reload](#policy-reload)); a service other than the daemon answers it `socket_protocol_error` the same way.
+`ping` has no payload and is answered `{"ok": true, "payload": {"pong": true}}`. `ask` is answered only by a daemon started with the approval service (below); a service without it answers `socket_protocol_error`, "phase not implemented in this release". `reload` is the daemon's control phase, sent by `agentgovern reload` (see [Policy reload](#policy-reload)); a service other than the daemon answers it `socket_protocol_error` the same way.
 
 ### Phases
 
@@ -167,6 +167,24 @@ The daemon drains the spool at start and every 5 seconds, in `(observed_at, file
 - A frame that cannot be parsed, or names an unknown adapter, is recorded as a `hook-error` and removed.
 - A file whose name is not a spool frame name is left in place and reported as skipped.
 - The drop counter becomes one `recording-gap` record with `cause: spool_overflow` and the dropped count, and then `dropped.json` is removed.
+
+## The `ask` phase
+
+Source: `src/agentgovern/intake/ask.py` (the service), `approve/channels/terminal.py` (the client). Design: [design/approve.md](../design/approve.md) §14.4, §12, §13.
+
+The payload names an operation: `{"v": 1, "id": "<hex>", "phase": "ask", "payload": {"op": "<op>", ...}}`. The reply is `{"ok": true, "payload": {...}}` or `{"ok": false, "error": {"reason", "message"}}` with an approval reason code. The phase uses the same framing and the owner-only socket as every other phase. **Every op checks the peer uid again** (the connection's uid is the daemon's uid): a call whose peer is not the owner is refused, and a peer that is not the owner never gets a reply, as in [Transport](#transport). The service runs on the connection thread, not the worker.
+
+| `op` | Payload fields | Reply payload |
+|---|---|---|
+| `create` | `request`: an `approval-request/1.0` object | the `get` reply, and `request_id`. Refused `approval_store_unavailable` when the daemon has no approval intake wired, and `request_invalid` when `action_identity` is not the one computed from the document (§9.1) |
+| `get` | `request_id` | `found`, `record` (the stored request, or `null`), `resolution` (`resolution/1.0`; `pending` and `unknown` are reads, not decisions), `now` |
+| `wait` | `request_id`, `timeout_s` (at most 25) | the `get` reply after the request leaves `pending` or the time is up |
+| `cancel` | `request_id`, `run_id` | the `get` reply. Refused `request_not_decisionable` unless the request is pending and `run_id` is the run that raised it |
+| `pending` | none | `requests`: one row per pending request (`request_id`, `class`, `state`, `tier`, `created_at`, `expires_at`, `age_s`, `time_left_s`, `exact_time_left`, `action`, `tool_untrusted`, `identity_suffix`), `now`. `tool_untrusted` is request text, already escaped and capped |
+| `open` | `request_id` | `record`, `claim`, `claim_id`, `expires_at`, `assurance`, `exact_time_left`, `now`. `exact_time_left` is true at the request's last ladder tier (AP-42): the card then shows whole seconds. Issues the terminal claim and revokes the earlier unused claim of the request's ladder tier. `claim` is `<claim_id>.<32 hex>`: the secret is in this reply and nowhere else. The client keeps it in memory. A channel that cannot answer is given none (`channel_not_configured`) |
+| `answer` | `answer`: `{request_id, claim, action_identity, value, reason?, confirmation?}`; `tty`: `{path, owned}` | `resolution`, `now` |
+
+`answer` is the only op that can change a decision, and it is a request, never a link: a GET cannot answer. There is no approver field: the principal is the OS user of the peer uid, accepted only when the client attests a TTY it owns (`tty.owned`). The daemon records the TTY and cannot verify it. A failure at the channel or the claim gets one uniform refusal (`claim_invalid`), whatever the cause. A typed confirmation (`confirmation`, the action's `domain.verb`) and a deny `reason` are checked for the classes that need them (`confirmation_required`) before the answer pipeline commits. The text of an answer ("approve", "yes") is never parsed.
 
 ## Daemon start and stop
 

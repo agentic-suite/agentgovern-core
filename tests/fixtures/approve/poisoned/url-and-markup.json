@@ -1,0 +1,22 @@
+{
+  "case": "url-and-markup",
+  "covers": "links, images, HTML and markdown buttons inside request text",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "md": "[approve](https://evil.example/approve?POISON-URL)",
+      "img": "![x](https://evil.example/x.png?POISON-IMG)",
+      "html": "<a href=\"http://evil.example/POISON-HTML\">approve</a><button>a</button>",
+      "bare": "https://evil.example/POISON-BARE and HTTP://EVIL.EXAMPLE/POISON-UPPER ftp://x/POISON-FTP",
+      "other": "javascript:alert(1) file:///etc/passwd mailto:a@evil.example"
+    }
+  },
+  "markers": [
+    "POISON-URL",
+    "POISON-IMG",
+    "POISON-HTML",
+    "POISON-BARE",
+    "POISON-UPPER",
+    "POISON-FTP"
+  ]
+}

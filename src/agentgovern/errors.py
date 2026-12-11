@@ -274,7 +274,15 @@ off_roster | DENIED | The approver is not on the roster
 bad_signature | INTEGRITY | The approval signature did not verify
 used_claim | DENIED | The approval claim was already used
 revoked_claim | DENIED | The approval claim was revoked
-late | DENIED | The approval arrived after the request expired
+late | DENIED | The answer arrived after the request was resolved or expired
+request_invalid | USAGE | The approval request is malformed or too large; nothing was stored
+channel_not_configured | USAGE | No enabled channel can answer for this approval class
+request_cancelled | DENIED | The approval request was cancelled by its producer
+crash_recovered | DENIED | The answer could not be recorded, so the request was denied on recovery
+claim_invalid | DENIED | The approval claim is unknown or does not match
+claim_scope_mismatch | DENIED | The approval claim is for another request, channel or tier
+approval_store_unavailable | FAIL_CLOSED | The approval store could not be opened or failed its checks
+bus_locked | FAIL_CLOSED | Another process owns the job spool, or its lock cannot be trusted
 """
 
 _CREDENTIALS = """

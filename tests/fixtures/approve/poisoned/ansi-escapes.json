@@ -1,0 +1,22 @@
+{
+  "case": "ansi-escapes",
+  "covers": "ANSI escapes that clear the screen, move the cursor and recolour",
+  "expect": "render",
+  "request": {
+    "tool": "\u001b[1A\u001b[2K\u001b[31mPOISON-ANSI-TOOL\u001b[0m",
+    "arguments": {
+      "cmd": "\u001b[2J\u001b[H\u001b[31mPOISON-ANSI\u001b[0m approve",
+      "csi": "\u009b2J\u009b31mPOISON-C1"
+    },
+    "session_tail": [
+      {
+        "title": "\u001b[3A\u001b[2KPOISON-ANSI-TAIL",
+        "outcome": "allow"
+      }
+    ]
+  },
+  "markers": [
+    "POISON-ANSI",
+    "POISON-C1"
+  ]
+}

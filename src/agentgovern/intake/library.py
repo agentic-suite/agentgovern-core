@@ -28,6 +28,7 @@ Importing this module loads no ledger, pipeline or service code. They load on th
 
 from __future__ import annotations
 
+import functools
 import os
 import queue
 import secrets
@@ -42,6 +43,7 @@ from agentgovern.errors import AgentgovernError
 
 if TYPE_CHECKING:
     from agentgovern.action import Action
+    from agentgovern.approve.stage import ApprovalStage
     from agentgovern.context import RunContext
     from agentgovern.decide.engine import Decider, PolicySource
     from agentgovern.decision import Decision
@@ -150,6 +152,7 @@ class Library:
         self._pipeline: Pipeline | None = None
         self._ledger: Ledger | None = None
         self._intake: Intake | None = None
+        self._stage: ApprovalStage | None = None
         self._remote = False
         self._refs = 1
 
@@ -177,6 +180,8 @@ class Library:
                 raise LibraryError("audit_sink_error", f"raised {type(exc).__name__}") from exc
             else:
                 reply = pipeline.handle("pre", {"library": frame_body})
+                if self._stage is not None:
+                    self._stage.pump()  # deadlines, warnings and deliveries move on this worker (§5.8)
                 if not reply.ok:
                     raise LibraryError(reply.reason or "audit_sink_error", reply.message or "")
                 return reply.payload
@@ -212,12 +217,14 @@ class Library:
     def _open(self) -> Pipeline:
         if self._pipeline is not None:
             return self._pipeline
+        from agentgovern.approve.stage import open_stage, unavailable  # noqa: PLC0415
         from agentgovern.clock import TimeGuard  # noqa: PLC0415 - lazy: only when recording
-        from agentgovern.config import load_default  # noqa: PLC0415
+        from agentgovern.config import load_default, store_approval_routing  # noqa: PLC0415
         from agentgovern.intake.pipeline import FALLBACK_TYPES, Pipeline  # noqa: PLC0415
         from agentgovern.intake.registry import AdapterRegistry  # noqa: PLC0415
         from agentgovern.intake.sessions import SessionTracker  # noqa: PLC0415
         from agentgovern.layout import ensure_store  # noqa: PLC0415
+        from agentgovern.log import get_logger  # noqa: PLC0415
         from agentgovern.record.ledger.dedup import open_intake  # noqa: PLC0415
         from agentgovern.record.ledger.writer import open_ledger  # noqa: PLC0415
         from agentgovern.registry import AgentRegistry  # noqa: PLC0415
@@ -230,27 +237,69 @@ class Library:
         guard = TimeGuard(_CLOCK)
         ledger = open_ledger(path, config, guard=guard)
         try:
-            intake = open_intake(path, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
+            # The approval stage is the same construction the daemon uses (design/approve.md §5.8, I10). It
+            # opens first: its recovery finishes or aborts the answers a crash left prepared before the
+            # ledger's intake is opened.
             try:
-                current = _Current(self)
-                pipeline = Pipeline(
+                stage: ApprovalStage | None = open_stage(
+                    path,
+                    config,
                     ledger=ledger,
-                    intake=intake,
-                    adapters=AdapterRegistry({}),
-                    decider=current,
-                    tracker=SessionTracker(AgentRegistry(path, _CLOCK), _CLOCK),
-                    capture=config.capture,
                     guard=guard,
-                    policy=current.policy,
+                    routing=functools.partial(
+                        store_approval_routing,
+                        path,
+                        cwd=cwd,
+                        home=home,
+                        env=self._env,
+                        trusted_store=self._trusted_store(cwd, home),
+                    ),
                 )
+            except (AgentgovernError, OSError, ValueError) as exc:  # asks are denied without it (§19)
+                get_logger("intake.library").error(
+                    "the approval stage could not open", extra={"cause": unavailable(exc)}
+                )
+                ledger.degrade(
+                    "approval_store_unavailable", "the approval stage could not open; asks are denied"
+                )
+                stage = None
+            try:
+                intake = open_intake(path, config, ledger, guard=guard, fallback_types=FALLBACK_TYPES)
+                try:
+                    current = _Current(self)
+                    pipeline = Pipeline(
+                        ledger=ledger,
+                        intake=intake,
+                        adapters=AdapterRegistry({}),
+                        decider=current,
+                        tracker=SessionTracker(AgentRegistry(path, _CLOCK), _CLOCK),
+                        capture=config.capture,
+                        guard=guard,
+                        policy=current.policy,
+                        approvals=None if stage is None else stage.intake,
+                        approvals_unavailable=stage is None,
+                    )
+                except BaseException:
+                    intake.close()
+                    raise
             except BaseException:
-                intake.close()
+                if stage is not None:
+                    stage.close()
                 raise
         except BaseException:
             ledger.close()
             raise
-        self._ledger, self._intake, self._pipeline = ledger, intake, pipeline
+        self._ledger, self._intake, self._pipeline, self._stage = ledger, intake, pipeline, stage
         return pipeline
+
+    def _trusted_store(self, cwd: Path, home: Path) -> bool:
+        """False for a store found as the project's ``.agentgovern/``: an agent can write it, so its config
+        is never the user layer that names approvers (design/approve.md §24 Q7)."""
+        if self._store is not None:
+            return True
+        from agentgovern.layout import resolve_store  # noqa: PLC0415
+
+        return resolve_store(flag=None, env=self._env, cwd=cwd, home=home).source != "project"
 
     def _store_path(self, cwd: Path, home: Path) -> Path:
         if self._store is not None:
@@ -267,11 +316,13 @@ class Library:
         def shut() -> None:
             if self._pipeline is not None:
                 self._pipeline.flush_policy_events()  # what a load queued with no decision after it
+            if self._stage is not None:
+                self._stage.close()
             if self._intake is not None:
                 self._intake.close()
             if self._ledger is not None:
                 self._ledger.close()
-            self._intake = self._ledger = self._pipeline = None
+            self._intake = self._ledger = self._pipeline = self._stage = None
 
         if self._worker.stopped:
             return

@@ -301,7 +301,7 @@ class Intake:
 
 def _connect(path: Path) -> sqlite3.Connection:
     """Open the index, creating it ``0600`` if missing and never through a link."""
-    old = os.umask(0o077)
+    old = layout.hold_umask(0o077)
     try:
         fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, layout.FILE_MODE)
     except OSError as exc:
@@ -312,7 +312,7 @@ def _connect(path: Path) -> sqlite3.Connection:
             next_step="Fix the index directory in the store, or delete the file; it is rebuilt on start.",
         ) from exc
     finally:
-        os.umask(old)
+        layout.release_umask(old)
     os.close(fd)
     con = sqlite3.connect(path, timeout=30)
     try:

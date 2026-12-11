@@ -16,10 +16,11 @@ import stat
 import struct
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from agentgovern import layout
 from agentgovern.canonical import sorted_json
 from agentgovern.clock import SystemClock
 from agentgovern.errors import AgentgovernError
@@ -38,6 +39,9 @@ MAX_CONNECTIONS = 32
 MAX_DEPTH = 64
 _CLOCK = SystemClock()
 _ACCEPT_POLL = 0.1
+#: The peer uid of the connection the current thread is serving (design/approve.md §14.4). A handler that
+#: must know who is asking reads it with :func:`current_peer_uid`; it is ``None`` outside a served connection.
+_PEER = threading.local()
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 #: Answers one validated request of a phase other than ``ping`` (the request object in, the reply out).
@@ -114,6 +118,27 @@ def peer_uid(conn: _socket.socket) -> int:
     # Linux branch; macOS CI cannot reach it, Linux CI covers it (the platform branch above is the other).
     raw = conn.getsockopt(_socket.SOL_SOCKET, _socket.SO_PEERCRED, struct.calcsize("3i"))  # pragma: no cover
     return int(struct.unpack("3i", raw)[1])  # pragma: no cover
+
+
+def current_peer_uid() -> int | None:
+    """The uid of the peer of the connection this thread is serving, or ``None`` when it serves none.
+
+    Set by :class:`Server` after its own peer check passed. A handler that acts for a person (the ``ask``
+    phase, §14.4) checks it again and fails closed on ``None``, so a handler called any other way refuses.
+    """
+    uid = getattr(_PEER, "uid", None)
+    return uid if isinstance(uid, int) else None
+
+
+@contextlib.contextmanager
+def peer_context(uid: int) -> Iterator[None]:
+    """Run a handler as if ``uid`` were the peer (the server does; tests do to name a peer)."""
+    before = getattr(_PEER, "uid", None)
+    _PEER.uid = uid
+    try:
+        yield
+    finally:
+        _PEER.uid = before
 
 
 # --- framing ---------------------------------------------------------------------------------
@@ -281,14 +306,14 @@ class Server:
     def start(self) -> None:
         _probe_stale(self.path)
         sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        old = os.umask(0o177)
+        old = layout.hold_umask(0o177)
         try:
             sock.bind(os.fspath(self.path))
         except OSError:
             sock.close()
             raise
         finally:
-            os.umask(old)
+            layout.release_umask(old)
         try:
             os.chmod(self.path, 0o600)
             st = os.lstat(self.path)
@@ -338,7 +363,8 @@ class Server:
     def _serve_conn_inner(self, conn: _socket.socket) -> None:
         with conn:
             try:
-                if self._peer_uid(conn) != self._uid:
+                peer = self._peer_uid(conn)
+                if peer != self._uid:
                     self.rejected += 1
                     return
                 conn.settimeout(_CONN_TIMEOUT)
@@ -347,7 +373,8 @@ class Server:
                     if raw is None:
                         return
                     try:
-                        reply = self._handler(raw)
+                        with peer_context(peer):
+                            reply = self._handler(raw)
                     except Exception:  # the connection thread must never die unhandled
                         reply = error_reply(None, REASON_PROTOCOL, "request could not be handled")
                     conn.sendall(encode_frame(reply))

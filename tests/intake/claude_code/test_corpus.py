@@ -10,6 +10,7 @@ import pytest
 from agentgovern.intake.claude_code.adapter import ADAPTER, tool_table
 from agentgovern.intake.claude_code.events import EVENTS, KNOWN_EVENT_GAPS
 from agentgovern.testing.conformance import load_corpus, run
+from tests.approve.stage_harness import StageHarness
 from tests.canary import CANARIES
 from tests.intake.claude_code import corpus_build
 from tests.intake.claude_code.synthetic import BUILTIN_TOOLS
@@ -61,11 +62,27 @@ def test_no_canary_marker_and_only_fake_paths_in_the_corpus() -> None:
 
 def test_replay_passes_on_every_corpus_version(tmp_path: Path) -> None:
     for version in sorted((corpus_build.HARNESS_DIR).iterdir()):
-        report = run(ADAPTER, version, tmp_path / version.name)
+        # the manifest declares approve (6.24): check 7 replays the approve cases through the real stage
+        stage = StageHarness(tmp_path / f"approve-{version.name}")
+        try:
+            report = run(ADAPTER, version, tmp_path / version.name, approve=stage)
+        finally:
+            stage.close()
         assert report.passed, report.render()
         assert report.cases >= 40
 
 
 def test_committed_result_matches_a_fresh_run(tmp_path: Path) -> None:
     result = json.loads((ROOT / "tests" / "results" / "conformance" / "claude_code.json").read_text())
-    assert result == {"passed": run(ADAPTER, REFERENCE, tmp_path).passed} == {"passed": True}
+    stage = StageHarness(tmp_path / "approve-store")
+    try:
+        report = run(ADAPTER, REFERENCE, tmp_path, approve=stage)
+    finally:
+        stage.close()
+    assert report.passed, report.render()
+    assert result == {"passed": True, "stages": list(report.stages)}
+    assert set(report.stages) == {
+        "guard",
+        "record",
+        "approve",
+    }  # approve: fixture-verified, never live (IN-81)

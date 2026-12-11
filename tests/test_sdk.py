@@ -20,12 +20,27 @@ from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCal
 from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
 from agentgovern.intake import library
+from agentgovern.layout import ensure_store
 from tests.decide.preset_support import assert_preset
 from tests.intake.hook_support import FixedDecider
 
 pytestmark = pytest.mark.req("IN-30")
 
 PRODUCER = Producer(kind=ProducerKind.SDK, name="agentgovern", version="0.0.1")
+
+ROSTER = (
+    '[approval.roster.owners]\nmembers = ["alice"]\n'
+    '[approval.class.irreversible]\nttl = 300\nroster = "owners"\n'
+)
+
+
+def with_roster(path: Path) -> Path:
+    """A store whose config names who can answer an approval request (IN-65: no roster, no request)."""
+    ensure_store(path)
+    config = path / "config.toml"
+    config.write_text(ROSTER)
+    config.chmod(0o600)
+    return path
 
 
 @pytest.fixture
@@ -145,13 +160,27 @@ def test_a_value_that_is_not_an_action_is_a_deny(store: Path) -> None:
     assert decision.outcome is Outcome.DENY
 
 
-def test_an_ask_outcome_is_never_an_allow_before_approvals_exist(tmp_path: Path) -> None:
-    sdk.configure(store=tmp_path / "s", decider=FixedDecider(Outcome.ASK))
+def test_an_ask_outcome_is_never_an_allow_and_raises_a_request_when_someone_can_answer(
+    tmp_path: Path,
+) -> None:
+    sdk.configure(store=with_roster(tmp_path / "s"), decider=FixedDecider(Outcome.ASK))
     try:
         decision = agentgovern.evaluate(make_action())
     finally:
         sdk.configure()
     assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "human_approval_required")
+    assert (decision.ask_id or "").startswith("req_")  # the refusal names the request a person can answer
+
+
+def test_an_ask_outcome_with_no_roster_is_answered_by_the_store_owner(tmp_path: Path) -> None:
+    """The default roster is the store owner (AP-79): an ask is raised, not denied for want of an approver."""
+    sdk.configure(store=tmp_path / "s", decider=FixedDecider(Outcome.ASK))  # no roster configured
+    try:
+        decision = agentgovern.evaluate(make_action())
+    finally:
+        sdk.configure()
+    assert (decision.outcome, decision.reason_code) == (Outcome.DENY, "human_approval_required")
+    assert (decision.ask_id or "").startswith("req_")
 
 
 def test_the_async_twin_gives_the_same_answer(store: Path) -> None:
@@ -159,19 +188,6 @@ def test_the_async_twin_gives_the_same_answer(store: Path) -> None:
 
 
 # ---- ask --------------------------------------------------------------------------------------
-
-
-def test_ask_resolves_deny_with_human_approval_required_and_records_it(store: Path) -> None:
-    request = agentgovern.ask(make_action(), expires_in=60)
-    resolved = asyncio.run(request.wait())
-    assert (resolved.outcome, resolved.reason_code) == ("deny", "human_approval_required")
-    assert request.wait_sync() == resolved
-    assert request.request_id.startswith("hmac-sha256:")
-    assert request.expires_in == 60
-    rows = records(store)
-    assert kinds(rows) == ["denied"]
-    assert rows[0]["payload"]["request_id"] == request.request_id
-    assert rows[0]["payload"]["intake"]["step_type"] == "decision.ask"
 
 
 def test_ask_on_an_unusable_store_resolves_deny_with_audit_sink_error(tmp_path: Path) -> None:
@@ -200,9 +216,9 @@ def test_ask_rejects_a_bad_expiry(store: Path) -> None:
         agentgovern.ask(make_action(), expires_in=0)
 
 
-def test_the_async_ask_twin(store: Path) -> None:
-    request = asyncio.run(agentgovern.aask(make_action()))
-    assert request.resolution.outcome == "deny"
+# The approval path itself (a request, wait, cancel, the policy-deny rule) is tested in
+# tests/approve/test_sdk_ask.py against the approval frames; the end-to-end run is the LangGraph and
+# Claude Code approve legs (tests/approve/test_langgraph_approve.py, test_claude_code_approve.py).
 
 
 # ---- trace_agent and spans --------------------------------------------------------------------

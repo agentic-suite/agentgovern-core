@@ -22,6 +22,9 @@ Rules this module keeps:
   exactly one exception, :class:`~agentgovern.decide.refusal.Refused`, for every outcome but ``allow`` and
   ``redact``, failures included.
 * No function returns a secret. Results are typed models with reason codes.
+* ``ask`` returns an :class:`ApprovalRequest` whose ``wait()`` gives the ``resolution/1.0`` document, and
+  whose ``cancel()`` withdraws the request (design/approve.md §6.3). A request is bound to the exact
+  action; a timeout is a deny.
 * Records are written synchronously. An ``atexit`` hook closes runs and spans still open as ``interrupted``
   and then frees the ledger, so a normal process exit loses no span.
 * ``stop`` is 0.1.1 (IN-30).
@@ -40,14 +43,17 @@ import inspect
 import threading
 from collections.abc import Callable
 from contextvars import ContextVar, Token
+from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Self, TypeVar, get_args
+
+from pydantic import Field, PrivateAttr
 
 from agentgovern._model import Model
 from agentgovern.action import Action
 from agentgovern.clock import SystemClock
 from agentgovern.context import RunContext, new_ulid
-from agentgovern.decide.refusal import Refused
+from agentgovern.decide.refusal import RETRYABLE, Refused
 from agentgovern.decide.shadow import lets_through
 from agentgovern.decision import Criticality, Decision, Outcome
 from agentgovern.errors import AgentgovernError, reason
@@ -86,7 +92,6 @@ _RUN_STARTED = "agentgovern.run.started.v1"
 _RUN_ENDED = "agentgovern.run.ended.v1"
 _DEFAULT_AGENT = "agentgovern-sdk"
 _NS = 1_000_000
-_APPROVAL_UNAVAILABLE = "human_approval_required"
 _NOT_AN_ACTION = "intake_adapter_failed"  # evaluate and ask: a value that is not an Action
 
 
@@ -183,14 +188,21 @@ def evaluate(action: Action, ctx: RunContext | None = None) -> Decision:
 
     ``ctx`` defaults to the innermost :func:`trace_agent`, then to the action's own context.
     """
+    return _evaluate(action, ctx)
+
+
+def _evaluate(action: Action, ctx: RunContext | None, expires_in: int | None = None) -> Decision:
+    """:func:`evaluate`, with the caller's deadline for the request an ask raises (``ask``, Q3)."""
     try:
         if not isinstance(action, Action):
             return _deny(_NOT_AN_ACTION)
         context = ctx if ctx is not None else (_RUN.get() or action.ctx)
+        extra = {} if expires_in is None else {"expires_in": expires_in}
         reply = _engine().call(
             "evaluate",
             ctx=context.model_dump(mode="json"),
             action=action.model_dump(mode="json"),
+            **extra,
         )
         decided: Decision = Decision.model_validate(reply["decision"])
         return decided
@@ -225,68 +237,238 @@ async def aenforce(action: Action, ctx: RunContext | None = None) -> Decision:
     return await asyncio.to_thread(enforce, action, ctx)
 
 
-class ApprovalResolution(Model):
-    """How an approval request ended. Until the approval stage (0.1.0-M6) every request is denied."""
+#: ``resolution/1.0`` statuses (design/approve.md §6.1): five terminal, ``pending`` and ``unknown``.
+_STATUSES = Literal["approved", "denied", "expired", "cancelled", "flood_denied", "pending", "unknown"]
+_TERMINAL = frozenset({"approved", "denied", "expired", "cancelled", "flood_denied"})
+#: The request id of an ask that raised no request (a policy deny, a failure): there is nothing to wait for.
+_NO_REQUEST = "unrecorded"
+_POLL_SECONDS = 0.25
+_WAKE = threading.Event()  # never set: ``_WAKE.wait(n)`` is a sleep that reads no clock
 
+
+class ApprovalResolution(Model):
+    """How an approval request ended: the ``resolution/1.0`` document (design/approve.md §6, AP-6).
+
+    ``outcome`` and ``reason_code`` are the fields every caller reads and the ones this type has always had.
+    ``status`` is ``pending`` until a human answers; ``outcome`` is ``allow`` only for ``approved``. When no
+    request was raised (a policy deny, a failure) ``request_id`` is ``None`` and ``status`` is ``denied``:
+    the contract has no status for "refused before a request" (design §6.1 lists none), so this is the
+    nearest honest value, and ``reason_code`` carries the real cause.
+    """
+
+    schema_: Literal["resolution/1.0"] = Field(default="resolution/1.0", alias="schema")
     outcome: Literal["allow", "deny"]
     reason_code: str
+    status: _STATUSES = "denied"
+    request_id: str | None = None
+    explanation: str = ""
+    retryable: bool = False
+    rescope_hint: str | None = None
+    #: The principal of the answer, or ``None`` when no person answered. Never made up (I3).
+    answered_by: str | None = None
+    action_identity: str | None = None
+    decided_at: str | None = None
+
+    @property
+    def resolved(self) -> bool:
+        """True once the request reached a terminal state (it will not change again)."""
+        return self.status in _TERMINAL
+
+    @classmethod
+    def from_document(cls, document: object) -> ApprovalResolution:
+        """Read a ``resolution/1.0`` document from the approval stage. A document the contract refuses is
+        an error, which the callers turn into a deny."""
+        from agentgovern.approve.contract import Resolution  # noqa: PLC0415 - lazy, with the first ask
+
+        resolution: ApprovalResolution = cls.model_validate(
+            Resolution.model_validate(document).model_dump(mode="json")
+        )
+        return resolution
+
+
+def _refused(code: str, explanation: str | None = None) -> ApprovalResolution:
+    """A deny for an ask that raised no request, with the real cause as ``reason_code``."""
+    try:
+        text = explanation or reason(code).summary
+    except KeyError:
+        text = explanation or "The call was refused."
+    return ApprovalResolution(
+        outcome="deny", reason_code=code, status="denied", explanation=text, retryable=code in RETRYABLE
+    )
+
+
+def _timed_out(request: ApprovalRequest) -> ApprovalResolution:
+    """Timeout is deny (AP-3). The store expires a request at its deadline; this is the answer when the
+    store could not be read, or did not, by the time the deadline passed."""
+    from agentgovern.approve.contract import resolution_for  # noqa: PLC0415
+
+    stamp = _CLOCK.now().isoformat()
+    if request.action_identity is None or not request.request_id.startswith("req_"):
+        return _refused("human_approval_timeout")
+    return ApprovalResolution.from_document(
+        resolution_for(
+            "expired",
+            request_id=request.request_id,
+            action_identity=request.action_identity,
+            decided_at=stamp,
+        ).model_dump(mode="json")
+    )
 
 
 class ApprovalRequest(Model):
-    """A request for a human to approve one action. ``wait()`` returns how it ended."""
+    """A request for a human to approve one action. ``wait()`` returns how it ended; ``cancel()`` withdraws
+    it."""
 
     request_id: str
     action_id: str
     expires_in: int
+    #: How the request stood when it was raised: ``pending``, or already terminal (a flood denial, a repeat
+    #: of an answered request). :meth:`wait` returns the final one.
     resolution: ApprovalResolution
+    #: The identity the approval is bound to (design §9): the same on every retry of the same call.
+    action_identity: str | None = None
+    expires_at: str | None = None
+    #: The run that raised the request. Only that run may cancel it (design §7.5).
+    run_id: str | None = None
+
+    @property
+    def has_request(self) -> bool:
+        """False when the ask raised no request (a policy deny or a failure): ``resolution`` is final."""
+        return self.request_id != _NO_REQUEST
+
+    #: The action and context the request was raised for. ``wait`` needs them to consume the approval; a
+    #: request built without them can never yield an allow.
+    _bound: tuple[Action, RunContext] | None = PrivateAttr(default=None)
 
     async def wait(self) -> ApprovalResolution:
-        """Resolve the request. A timeout is a deny."""
-        return self.resolution
+        """Resolve the request: return when a human answered, the deadline passed or it was cancelled. A
+        timeout is a deny (AP-3). An approval is used once here: the first ``wait`` after the approval gets
+        the allow, any later one, and one after the deadline, gets a deny (AP-2, G7)."""
+        return await asyncio.to_thread(self.wait_sync)
 
     def wait_sync(self) -> ApprovalResolution:
-        """The sync wrapper of :meth:`wait`."""
-        return self.resolution
+        """The sync wrapper of :meth:`wait`. Always bounded by the request's own deadline (design §10.5).
+
+        Only ``consume`` yields an allow (§9.2): an ``approved`` answer is used once, with the identity, the
+        deadline and the ledger cross-check, exactly as the enforcer does.
+        """
+        current = self.resolution
+        if not self.has_request:
+            return current
+        deadline = datetime.fromisoformat(self.expires_at) if self.expires_at else None
+        started = _CLOCK.monotonic_ns()
+        while True:
+            if current.status == "approved":
+                return self._consume()
+            if current.resolved:
+                return current
+            try:
+                current = self._read("status")
+            except Exception as exc:  # fail closed: a store that cannot be read is a deny
+                return _refused(_failure_code(exc))
+            if current.resolved:
+                continue
+            over = (
+                _CLOCK.now() >= deadline
+                if deadline is not None
+                else _CLOCK.monotonic_ns() - started >= self.expires_in * 1_000_000_000
+            )
+            if over:  # the store expires a request at its deadline; reaching here means it did not
+                return _timed_out(self)
+            _WAKE.wait(_POLL_SECONDS)
+
+    def _consume(self) -> ApprovalResolution:
+        """Use the approval once. An allow only when the stage says so; every other answer is a deny."""
+        if self._bound is None:
+            return _refused("request_not_decisionable")
+        context, action = self._bound[1], self._bound[0]
+        try:
+            reply = _engine().call(
+                "consume",
+                ctx=context.model_dump(mode="json"),
+                action=action.model_dump(mode="json"),
+                request_id=self.request_id,
+            )
+            if reply["outcome"] == "allow":
+                used = ApprovalResolution.from_document(reply["resolution"])
+                return used if used.status == "approved" else _refused("request_not_decisionable")
+            code = str(reply["reason_code"])
+            if code == "human_approval_timeout":
+                return _timed_out(self)
+            if reply.get("resolution") is not None:
+                said = ApprovalResolution.from_document(reply["resolution"])
+                if said.outcome == "deny":
+                    return said
+            return _refused(code)
+        except Exception as exc:  # fail closed: an approval that could not be used is a deny
+            return _refused(_failure_code(exc))
+
+    def cancel(self) -> ApprovalResolution:
+        """Withdraw the request (AP-7): it ends ``cancelled`` and is never left pending. When it already ended
+        the stored resolution is returned and nothing changes. Only the run that raised it may cancel."""
+        if not self.has_request:
+            return self.resolution
+        try:
+            reply = _engine().call("cancel", request_id=self.request_id, run_id=self.run_id)
+            return ApprovalResolution.from_document(reply["resolution"])
+        except Exception as exc:  # fail closed: the caller is told it could not be cancelled
+            return _refused(_failure_code(exc))
+
+    async def acancel(self) -> ApprovalResolution:
+        """:meth:`cancel`, awaitable."""
+        return await asyncio.to_thread(self.cancel)
+
+    def _read(self, read: Literal["status", "enforcer"]) -> ApprovalResolution:
+        reply = _engine().call("resolve", request_id=self.request_id, read=read)
+        return ApprovalResolution.from_document(reply["resolution"])
 
 
 def ask(action: Action, ctx: RunContext | None = None, *, expires_in: int = 300) -> ApprovalRequest:
-    """Ask for approval of ``action``. Until 0.1.0-M6 the request resolves ``deny`` with
-    ``human_approval_required`` (Q13); the request and that answer are recorded."""
+    """Ask a human to approve ``action`` (design/approve.md §5.8, §6.3, Q6).
+
+    The stage decides the action itself, and never uses an approval to do it. A policy ``deny`` is never
+    upgraded: it returns a deny resolution and raises no request. Any other outcome raises one request,
+    bound to the exact action and kept in the approval store, because the caller asked for a human.
+    ``expires_in`` is a positive number of seconds, clamped to the class ceiling (§10.2). The same action
+    asked again inside the dedup window returns the same request (IN-63). Any failure is a deny and never
+    an allow.
+    """
     if type(expires_in) is not int or expires_in <= 0:
         raise ValueError("expires_in must be a positive number of seconds")
-    denied = ApprovalResolution(outcome="deny", reason_code=_APPROVAL_UNAVAILABLE)
+    if not isinstance(action, Action):
+        return _unrecorded(action, expires_in, _NOT_AN_ACTION)
+    context = ctx if ctx is not None else (_RUN.get() or action.ctx)
     try:
-        if not isinstance(action, Action):
-            return _unrecorded(action, expires_in, _NOT_AN_ACTION)
-        context = ctx if ctx is not None else (_RUN.get() or action.ctx)
-        engine = _engine()
-        request_id = str(
-            engine.call("keyed", value=["sdk.request", context.session_id, action.id, action.args_digest])[
-                "digest"
-            ]
-        )
-        engine.call(
-            "decision",
+        reply = _engine().call(
+            "ask",
             ctx=context.model_dump(mode="json"),
             action=action.model_dump(mode="json"),
-            decision=_deny(_APPROVAL_UNAVAILABLE).model_dump(mode="json"),
-            request_id=request_id,
-            stage="ask",
+            expires_in=expires_in,
         )
-    except Exception as exc:  # fail closed: a request that cannot be recorded is a deny
+        raised = ApprovalRequest(
+            request_id=str(reply["request_id"]),
+            action_id=action.id,
+            expires_in=expires_in,
+            resolution=ApprovalResolution.from_document(reply["resolution"]),
+            action_identity=str(reply["action_identity"]),
+            expires_at=str(reply["expires_at"]),
+            run_id=context.run_id,
+        )
+        raised._bound = (action, context)  # what wait() consumes the approval for
+        return raised
+    except Exception as exc:  # fail closed: a request that cannot be raised is a deny
         return _unrecorded(action, expires_in, _failure_code(exc))
-    return ApprovalRequest(
-        request_id=request_id, action_id=action.id, expires_in=expires_in, resolution=denied
-    )
 
 
-def _unrecorded(action: object, expires_in: int, code: str) -> ApprovalRequest:
-    """A request that was not recorded. It resolves ``deny`` with ``code``, never ``allow``."""
+def _unrecorded(
+    action: object, expires_in: int, code: str, explanation: str | None = None
+) -> ApprovalRequest:
+    """An ask that raised no request. It resolves ``deny`` with ``code``, never ``allow``."""
     return ApprovalRequest(
-        request_id="unrecorded",
+        request_id=_NO_REQUEST,
         action_id=str(getattr(action, "id", "")),
         expires_in=expires_in,
-        resolution=ApprovalResolution(outcome="deny", reason_code=code),
+        resolution=_refused(code, explanation),
     )
 
 

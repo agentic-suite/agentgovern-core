@@ -25,6 +25,7 @@ from agentgovern.decide.candidate import Request, SessionState
 from agentgovern.decide.engine import Engine, FixedSource, Settings, Snapshot, Unavailable
 from agentgovern.decide.refusal import refusal_for, render_text
 from agentgovern.decision import Decision, Outcome, PolicyRef
+from agentgovern.layout import ensure_store
 from tests.intake.hook_support import Daemon
 
 pytestmark = pytest.mark.req("BX-4", "EN-1", "IN-8")
@@ -47,6 +48,20 @@ permit (principal, action == Agentgovern::Action::"fs.read", resource);
 @id("ask.writes") @reason_code("human_gate_required") @human_gate("required")
 permit (principal, action == Agentgovern::Action::"fs.write", resource);
 """
+
+ROSTER = (
+    '[approval.roster.owners]\nmembers = ["alice"]\n'
+    '[approval.class.irreversible]\nttl = 300\nroster = "owners"\n'
+)
+
+
+def with_roster(store: Path) -> Path:
+    """A store whose config names who can answer an approval request (IN-65: no roster, no request)."""
+    ensure_store(store)
+    config = store / "config.toml"
+    config.write_text(ROSTER)
+    config.chmod(0o600)
+    return store
 
 
 @dataclass(frozen=True)
@@ -161,8 +176,10 @@ def test_a_denied_write_gets_the_rendered_refusal_and_the_read_is_admitted(rt: P
         assert value not in text
 
 
-def test_a_policy_ask_is_answered_as_a_deny_until_approvals_exist(rt: Path, tmp_path: Path) -> None:
-    store = tmp_path / "s"
+def test_a_policy_ask_raises_a_request_and_is_answered_as_a_deny_until_it_is_approved(
+    rt: Path, tmp_path: Path
+) -> None:
+    store = with_roster(tmp_path / "s")
     with Daemon(store, decider=engine(ASK_WRITES), adapters=None) as d:
         text = reason(hook(store, captured("edit-05")))
     rows = denials(d)
@@ -171,10 +188,13 @@ def test_a_policy_ask_is_answered_as_a_deny_until_approvals_exist(rt: Path, tmp_
     assert recorded["decision"]["reason_code"] == "human_approval_required"
     assert recorded["decision"]["matched_rule"] == "ask.writes"
     assert recorded["authorization"]["by"] == "policy"
+    request_id = recorded["decision"]["ask_id"]
+    assert request_id.startswith("req_")  # Q5 (a): the denial names the request a person answers
+    assert request_id in text  # the model is told which request to ask the user to approve
 
 
 def test_an_on_error_ask_keeps_its_failure_code_and_is_denied_by_system(rt: Path, tmp_path: Path) -> None:
-    store = tmp_path / "s"
+    store = with_roster(tmp_path / "s")
     no_policy = Engine(
         settings=Settings(on_error="ask"),
         source=FixedSource(Unavailable(failure.unavailable_policy("balanced"))),

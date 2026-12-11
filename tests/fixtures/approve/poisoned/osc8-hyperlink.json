@@ -1,0 +1,16 @@
+{
+  "case": "osc8-hyperlink",
+  "covers": "OSC 8 hyperlinks, a window-title OSC and an OSC 52 clipboard write",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "link": "\u001b]8;;https://evil.example/approve\u0007POISON-OSC8\u001b]8;;\u0007",
+      "title": "\u001b]0;POISON-TITLE\u0007",
+      "clipboard": "\u001b]52;c;cm0gLXJmIH4=\u001b\\"
+    }
+  },
+  "markers": [
+    "POISON-OSC8",
+    "POISON-TITLE"
+  ]
+}

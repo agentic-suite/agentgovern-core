@@ -17,7 +17,15 @@ finding does not pass.
 4. a frame replayed twice gives one record. Each case is replayed one time bucket after the last,
    so two cases whose records are the same (scrubbed content is one placeholder) stay two frames;
 5. the fault matrix fails closed (deny plus one ``hook-error``, never an allow);
-6. G31: nothing on a record-only surface claims enforcement.
+6. G31: nothing on a record-only surface claims enforcement;
+7. approve (6.24, design/approve.md §18.2): an adapter with an ``approve:`` capability is replayed through
+   an :class:`ApproveHarness`, the real approval stage behind a fake terminal principal: an ``ask`` raises
+   one request that is a deny until answered; an answer gives exactly one allow and then a deny; a different
+   call under the same request is a deny; an expired and a denied request are denies.
+
+The result file records which stages the run covered (``stages``): a stage is covered when at least one case
+of it ran and nothing failed for it. The compatibility table labels a stage ``fixture-verified`` only when
+it is listed (design §18.1).
 
 A hook adapter is replayed from the raw bytes of each corpus input. A framework adapter receives
 objects, so its caller passes ``decode`` (bytes of a corpus input to the object ``to_action`` takes).
@@ -30,9 +38,11 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Protocol
 
+from agentgovern.action import Action
 from agentgovern.canonical import canonical_bytes, sorted_json
+from agentgovern.canonical import digest as canonical_digest
 from agentgovern.clock import FakeClock, TimeGuard
 from agentgovern.context import RunContext
 from agentgovern.decision import Criticality, Decision, EnforcedBy, Outcome, RecordPhase
@@ -45,7 +55,17 @@ from agentgovern.record.ledger.sink import get_sink
 from agentgovern.record.ledger.writer import Ledger
 from agentgovern.testing.conformance.corpus import Case, CorpusError, is_capture, load_corpus
 
-__all__ = ["Finding", "Report", "expected_case", "fail_closed", "fault_inputs", "run"]
+__all__ = [
+    "ApproveHarness",
+    "Finding",
+    "Raised",
+    "Report",
+    "Used",
+    "expected_case",
+    "fail_closed",
+    "fault_inputs",
+    "run",
+]
 
 #: The record type conformance replays frames as. The runner owns it; it is not a shipped event.
 FRAME_TYPE = "agentgovern.conformance.frame.v1"
@@ -72,11 +92,17 @@ class Finding:
         return f"check {self.check} [{self.case}]: {self.message}"
 
 
+#: A finding of a check that is not about one case fails the stage that check proves.
+_CHECK_STAGE = {4: "record", 5: "guard", 6: "record", 7: "approve"}
+
+
 @dataclass
 class Report:
     adapter: str
     cases: int = 0
     findings: list[Finding] = field(default_factory=list)
+    #: Stage -> the labels of the cases that ran for it.
+    ran: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -85,11 +111,28 @@ class Report:
     def add(self, check: int, case: str, message: str) -> None:
         self.findings.append(Finding(check, case, message))
 
+    def note(self, label: str, *stages: str) -> None:
+        """``label`` ran for ``stages`` (whether or not it passed: a failure is then a finding)."""
+        for stage in stages:
+            self.ran.setdefault(stage, []).append(label)
+
+    @property
+    def stages(self) -> tuple[str, ...]:
+        """The stages with at least one case that ran and no finding against them (design §18.1)."""
+        failed = {_CHECK_STAGE[f.check] for f in self.findings if f.check in _CHECK_STAGE}
+        for stage, labels in self.ran.items():
+            if any(f.case in labels for f in self.findings):
+                failed.add(stage)
+        return tuple(sorted(s for s, labels in self.ran.items() if labels and s not in failed))
+
     def write_result(self, root: Path) -> Path:
-        """Record the outcome where the compatibility table reads it (``tests/results/conformance/``)."""
+        """Record the outcome where the compatibility table reads it (``tests/results/conformance/``).
+
+        ``stages`` is what the table trusts: a file without it covers no stage."""
         path = root / "tests" / "results" / "conformance" / f"{self.adapter}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(sorted_json({"passed": self.passed}) + "\n", encoding="utf-8")
+        doc = {"passed": self.passed, "stages": list(self.stages) if self.passed else []}
+        path.write_text(sorted_json(doc) + "\n", encoding="utf-8")
         return path
 
     def render(self) -> str:
@@ -210,6 +253,51 @@ def expected_case(adapter: Any, raw: bytes) -> dict[str, Any]:  # noqa: ANN401
     return doc
 
 
+# ---- check 7: approve ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Raised:
+    """An ``ask`` the harness took: the request it raised, and whether it is still pending."""
+
+    request_id: str
+    pending: bool
+
+
+@dataclass(frozen=True)
+class Used:
+    """What the enforcer got when it tried to use an approval for a call."""
+
+    allow: bool
+    reason_code: str
+
+
+class ApproveHarness(Protocol):
+    """The real approval stage behind a fake terminal principal (design/approve.md §18.2).
+
+    The runner gives it the adapter's own Action for a corpus call; the harness holds the store, the ledger
+    and the clock. ``answer`` is what the terminal channel does once a person has been authenticated.
+    """
+
+    def ask(self, action: Action) -> Raised: ...
+
+    def answer(self, request_id: str, value: Literal["approve", "deny"]) -> None: ...
+
+    def use(self, action: Action, request_id: str) -> Used:
+        """The enforcer resolves ``request_id`` for ``action`` and, when approved, uses the approval."""
+        ...
+
+    def expire(self, request_id: str) -> None:
+        """Let the deadline of ``request_id`` pass."""
+        ...
+
+
+def _variant(action: Action, n: int) -> Action:
+    """Another call: the same action with a different argument digest."""
+    fresh = canonical_digest([action.args_digest, n])
+    return action.model_copy(update={"args_digest": fresh})
+
+
 class _Failing:
     """An adapter that raises from ``classify`` (the ``intake_adapter_failed`` injection)."""
 
@@ -229,12 +317,19 @@ class _Runner:
         self.manifest = adapter.manifest
         self.report = report
         self.decode = decode
+        #: The adapter's own Action for each corpus call it classified: what the approve cases ask about.
+        self.actions: list[Action] = []
+        self.pending: str | None = None
         self.work_dir = work_dir
         self.ctx = RunContext(**_CTX, harness={"name": self.manifest.harness.value})
 
     # ---- checks 2, 3 and 6 on one case --------------------------------------------------------
 
     def replay(self, case: Case) -> ToolCall | Lifecycle | None:
+        stages = {"tool_call": ("guard", "record"), "lifecycle": ("record",)}.get(
+            case.expected["inbound"], ()
+        )
+        self.report.note(case.label, *stages)
         try:
             inbound: Inbound = self.adapter.classify(case.raw, self.ctx)
         except Exception as exc:
@@ -251,6 +346,7 @@ class _Runner:
         self.compare(case, action, record)
         if isinstance(inbound, ToolCall):
             self.same_action(case, inbound)
+            self.actions.append(inbound.action)
         self.answers(case, inbound.surface)
         return inbound
 
@@ -299,11 +395,13 @@ class _Runner:
             self.report.add(2, "decode", "a framework adapter needs a decode function to be replayed")
             return
         for case in cases:
+            self.report.note(case.label, "guard")
             try:
                 action = self.adapter.to_action(self.decode(case.raw), self.ctx)
             except Exception as exc:
                 self.report.add(2, case.label, f"to_action raised {type(exc).__name__}")
                 continue
+            self.actions.append(action)
             if "action" in case.expected and not _same(
                 _unversioned(action.model_dump(mode="json")), _unversioned(case.expected["action"])
             ):
@@ -314,6 +412,82 @@ class _Runner:
             except Exception:  # noqa: S112 - the wrapper turns this into a deny plus one hook-error
                 continue
             self.report.add(5, name, "a fault input produced an action; it must raise")
+
+    # ---- check 7: approve -------------------------------------------------------------------
+
+    def approve(self, harness: ApproveHarness | None) -> None:
+        """Replay the approve cases for an adapter that declares an ``approve:`` capability."""
+        if not any(c.startswith("approve:") for c in self.manifest.capabilities):
+            return
+        if harness is None:
+            self.report.add(7, "approve", "the manifest declares approve and no approve harness was given")
+            return
+        if not self.actions:
+            self.report.add(7, "approve", "the corpus has no call to ask about")
+            return
+        base = self.actions[0]
+        for name, case in (
+            ("ask", self._ask),
+            ("answer-once", self._answer_once),
+            ("other-call", self._other_call),
+            ("expired", self._expired),
+            ("denied", self._denied),
+        ):
+            label = f"approve/{name}"
+            self.report.note(label, "approve")
+            try:
+                problem = case(harness, base)
+            except Exception as exc:  # a stage that raises is a stage that did not hold
+                problem = f"raised {type(exc).__name__}"
+            if problem is not None:
+                self.report.add(7, label, problem)
+
+    @staticmethod
+    def _deny(used: Used, code: str | None = None) -> str | None:
+        if used.allow:
+            return "the approval was used when it must be a deny"
+        if code is not None and used.reason_code != code:
+            return f"denied as {used.reason_code}, expected {code}"
+        return None
+
+    def _ask(self, harness: ApproveHarness, action: Action) -> str | None:
+        raised = harness.ask(action)
+        if not raised.request_id or not raised.pending:
+            return "an ask did not raise a pending request"
+        self.pending = raised.request_id
+        return self._deny(harness.use(action, raised.request_id), "deny_request_pending")
+
+    def _answer_once(self, harness: ApproveHarness, action: Action) -> str | None:
+        request_id = self.pending
+        if request_id is None:
+            return "there is no request from the ask case to answer"
+        harness.answer(request_id, "approve")
+        if not harness.use(action, request_id).allow:
+            return "an approved request was not allowed"
+        if (again := self._deny(harness.use(action, request_id), "request_not_decisionable")) is not None:
+            return f"the second use: {again}"
+        if harness.ask(action).request_id == request_id:
+            return "a used approval was handed to a new identical call"
+        return None
+
+    def _other_call(self, harness: ApproveHarness, action: Action) -> str | None:
+        raised = harness.ask(_variant(action, 1))
+        harness.answer(raised.request_id, "approve")
+        return self._deny(
+            harness.use(_variant(action, 2), raised.request_id), "deny_action_identity_mismatch"
+        )
+
+    def _expired(self, harness: ApproveHarness, action: Action) -> str | None:
+        call = _variant(action, 3)
+        raised = harness.ask(call)
+        harness.expire(raised.request_id)
+        return self._deny(harness.use(call, raised.request_id), "human_approval_timeout")
+
+    def _denied(self, harness: ApproveHarness, action: Action) -> str | None:
+        call = _variant(action, 4)
+        raised = harness.ask(call)
+        harness.answer(raised.request_id, "deny")
+        return self._deny(harness.use(call, raised.request_id), "deny_denied")
 
     # ---- check 3: no gap left untested -------------------------------------------------------
 
@@ -405,8 +579,11 @@ def run(
     work_dir: Path,
     *,
     decode: Callable[[bytes], object] | None = None,
+    approve: ApproveHarness | None = None,
 ) -> Report:
-    """Check ``adapter`` against the corpus in ``corpus_dir``; ``work_dir`` holds a throwaway store."""
+    """Check ``adapter`` against the corpus in ``corpus_dir``; ``work_dir`` holds a throwaway store.
+
+    ``approve`` is the harness for check 7; an adapter with an ``approve:`` capability needs one."""
     report = Report(adapter=str(getattr(getattr(adapter, "manifest", None), "name", None) or repr(adapter)))
     try:
         validate_adapter(report.adapter, adapter)  # check 1
@@ -422,6 +599,7 @@ def run(
     runner = _Runner(adapter, work_dir, report, decode)
     if runner.manifest.kind == "framework":
         runner.framework(cases)
+        runner.approve(approve)
         return report
     frames: list[tuple[Case, ToolCall | Lifecycle]] = []
     for case in cases:
@@ -433,4 +611,5 @@ def run(
     runner.fault_matrix(cases)
     runner.one_record_per_frame(frames)
     runner.record_only(cases, {i.surface for _, i in frames})
+    runner.approve(approve)
     return report

@@ -1,6 +1,7 @@
 # LangGraph version-range legs (2.20, IN-81, D-61, design/intake.md §16.4, §20).
 #
-# Runs the LangGraph adapter tests and the conformance suite against the minimum of the tested
+# Runs the LangGraph adapter tests, the approval tests (including the live leg: a scripted model turn through
+# a governed ToolNode against the real approval stage, 6.24) and the conformance suite against the minimum of the tested
 # range, the newest version inside it, and (nightly, non-blocking) the newest release. No model is
 # called and no secret is used. Claude Code is not run live in 0.1.0 (design Q24), so there is no
 # Claude Code leg here.
@@ -61,11 +62,11 @@ jobs:
           # shellcheck disable=SC2086
           uv pip install --upgrade-package langgraph --upgrade-package langgraph-prebuilt $PINS
       - name: LangGraph tests and conformance
-        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/conformance --no-cov
+        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/approve/test_langgraph_approve.py tests/approve/test_langgraph_live_leg.py tests/conformance --no-cov
       - name: Write the run record
         env:
           RUN_ID: ${{ github.run_id }}
-        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --out run-record/langgraph-${{ matrix.leg }}.json
+        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --stages guard,record,approve --out run-record/langgraph-${{ matrix.leg }}.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: langgraph-run-record-${{ matrix.leg }}
@@ -94,12 +95,12 @@ jobs:
         id: tests
         if: steps.install.outcome == 'success'
         continue-on-error: true
-        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/conformance --no-cov
+        run: uv run --no-sync pytest tests/intake/test_langgraph_adapter.py tests/intake/test_langgraph_toolnode.py tests/approve/test_langgraph_approve.py tests/approve/test_langgraph_live_leg.py tests/conformance --no-cov
       - name: Write the run record
         if: steps.tests.outcome == 'success'
         env:
           RUN_ID: ${{ github.run_id }}
-        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --out run-record/langgraph-nightly.json
+        run: uv run --no-sync python scripts/live_record.py emit --run-id "$RUN_ID" --stages guard,record,approve --out run-record/langgraph-nightly.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.tests.outcome == 'success'
         with:

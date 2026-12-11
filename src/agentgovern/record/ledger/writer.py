@@ -432,6 +432,11 @@ class Ledger:
             return
         self._health = Health(finding.state, finding.reason, finding.detail)
 
+    def degrade(self, reason: str, detail: str) -> None:
+        """Mark the writer ``degraded`` for a fault outside the ledger that the daemon must show (a stopped
+        writer stays stopped). Recording itself carries on."""
+        self._degrade(reason, detail)
+
     def _degrade(self, reason: str, detail: str) -> None:
         if self._health.state != "stopped":
             self._health = Health("degraded", reason, detail)

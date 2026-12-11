@@ -22,7 +22,7 @@ from agentgovern.decide.engine import Engine, default_decider
 from agentgovern.decision import Outcome
 from agentgovern.intake.contract import AdapterManifest
 from agentgovern.intake.langgraph import adapter as lg
-from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder, Resolution
+from agentgovern.intake.langgraph.recorder import ExecState, LedgerRecorder
 from agentgovern.intake.library import LibraryError
 from agentgovern.intake.registry import GROUP, load_adapters
 from agentgovern.layout import ensure_store
@@ -79,7 +79,8 @@ def test_registered_under_the_adapter_entry_point_group() -> None:
     assert isinstance(manifest, AdapterManifest)
     assert (manifest.kind, manifest.tested_versions) == ("framework", lg.TESTED_RANGE)
     assert manifest.can_guard("tool_call")
-    assert "approve:not-built" in manifest.known_gaps
+    assert "approve:interrupt" in manifest.capabilities
+    assert "approve:not-built" not in manifest.known_gaps
     assert "surface:tools_called_outside_toolnode" in manifest.known_gaps
     assert {"credential:not-built", "stop:not-built"} <= manifest.known_gaps
 
@@ -202,10 +203,10 @@ def test_an_error_tool_message_is_recorded_not_ok() -> None:
 # ---- fail closed ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["execution_state", "decision", "started", "keyed"])
+@pytest.mark.parametrize("method", ["execution_state", "decision", "started", "ask"])
 def test_a_recorder_failure_denies_with_audit_sink_error(method: str) -> None:
     counter = Counter()
-    guard, rec, _ = make_guard(Outcome.ASK if method == "keyed" else Outcome.ALLOW)
+    guard, rec, _ = make_guard(Outcome.ASK if method == "ask" else Outcome.ALLOW)
     rec.failing.add(method)
     out = run_call(guard, make_tools(counter), tool_call("lookup", "c1", order_id="o"))
     assert counter.calls == 0
@@ -411,7 +412,9 @@ def test_ask_pauses_the_graph_with_a_card_and_no_argument_text() -> None:
     cfg = thread("run-1")
     graph.invoke({"messages": []}, cfg)
     info = pending(graph, cfg)
-    assert set(info) == {"request_id", "action_digest", "card"}
+    assert set(info) == {"request_id", "action_identity", "card"}
+    assert info["request_id"].startswith("req_")  # the store minted it
+    assert info["action_identity"].startswith("sha256:")
     assert info["card"]["action"] == "payment.refund"
     assert "o1" not in str(info)
     assert counter.calls == 0
@@ -426,8 +429,9 @@ def test_a_resume_value_that_claims_approval_is_never_trusted() -> None:
     graph.invoke({"messages": []}, cfg)
     result = graph.invoke(Command(resume={"approved": True, "decision": "allow"}), cfg)
     assert counter.calls == 0
-    assert "human_approval_required" in tool_messages(result)[0].content
+    assert "deny_request_pending" in tool_messages(result)[0].content  # nobody answered: still pending
     assert [d[0] for d in rec.decisions] == ["pre", "pre", "resolved"]  # the ledger keeps one "pre"
+    assert rec.stage.count("consume") == 0  # nothing was used
 
 
 def test_an_approval_recorded_by_request_id_lets_the_call_run_once() -> None:
@@ -436,31 +440,72 @@ def test_an_approval_recorded_by_request_id_lets_the_call_run_once() -> None:
     cfg = thread("run-1")
     graph.invoke({"messages": []}, cfg)
     info = pending(graph, cfg)
-    rec.resolutions[info["request_id"]] = Resolution("allow", info["action_digest"])
+    assert rec.stage.answer(info["request_id"], "approve")
     result = graph.invoke(Command(resume="pointer"), cfg)
     assert counter.calls == 1
     assert tool_messages(result)[0].content == "refunded o1"
     assert [d[1].reason_code for d in rec.decisions] == ["test_decider", "test_decider", "allow_approved"]
+    assert rec.stage.rows[info["request_id"]].consumed  # the approval was used, once
 
 
-@pytest.mark.parametrize(
-    ("resolution", "code"),
-    [
-        (Resolution("deny", "BOUND"), "deny_denied"),
-        (Resolution("allow", "sha256:other"), "deny_action_identity_mismatch"),
-    ],
-)
-def test_a_denied_or_mismatched_approval_does_not_run_the_tool(resolution: Resolution, code: str) -> None:
+@pytest.mark.parametrize(("how", "code"), [("deny", "deny_denied"), ("cancel", "request_cancelled")])
+def test_a_denied_or_cancelled_request_does_not_run_the_tool(how: str, code: str) -> None:
     counter, rec, saver = Counter(), MemoryRecorder(), InMemorySaver()
     graph = ask_graph(rec, counter, saver)
     cfg = thread("run-1")
     graph.invoke({"messages": []}, cfg)
-    info = pending(graph, cfg)
-    bound = info["action_digest"] if resolution.action_digest == "BOUND" else resolution.action_digest
-    rec.resolutions[info["request_id"]] = Resolution(resolution.outcome, bound)
+    request_id = pending(graph, cfg)["request_id"]
+    if how == "deny":
+        rec.stage.answer(request_id, "deny")
+    else:
+        rec.stage.call("cancel", request_id=request_id, run_id=None)
     result = graph.invoke(Command(resume="pointer"), cfg)
     assert counter.calls == 0
     assert code in tool_messages(result)[0].content
+    assert rec.stage.count("consume") == 0
+
+
+def test_a_request_that_expired_before_the_resume_does_not_run_the_tool() -> None:
+    counter, rec, saver = Counter(), MemoryRecorder(), InMemorySaver()
+    graph = ask_graph(rec, counter, saver)
+    cfg = thread("run-1")
+    graph.invoke({"messages": []}, cfg)
+    request_id = pending(graph, cfg)["request_id"]
+    rec.stage.expire(request_id)
+    result = graph.invoke(Command(resume="pointer"), cfg)
+    assert counter.calls == 0
+    # The request nobody answered is expired (human_approval_timeout, AP-6). The resumed node reads the
+    # request it interrupted for: no new request is raised, and the message is that request's resolution.
+    expired = rec.stage.call("resolve", request_id=request_id, read="enforcer")["resolution"]
+    assert (expired["status"], expired["reason_code"], expired["retryable"]) == (
+        "expired",
+        "human_approval_timeout",
+        False,
+    )
+    message = tool_messages(result)[0]
+    assert "human_approval_timeout" in message.content
+    assert "deny_request_pending" not in message.content
+    assert message.artifact["retryable"] is False
+    assert len(rec.stage.rows) == 1  # no new request
+    assert rec.stage.count("ask") == 1  # nobody was asked again
+    assert rec.stage.count("consume") == 0
+
+
+def test_the_stage_refusing_the_use_of_an_approval_stops_the_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second use, or an identity that is not the approved one, is the stage's deny (AP-2)."""
+    counter, rec, saver = Counter(), MemoryRecorder(), InMemorySaver()
+    graph = ask_graph(rec, counter, saver)
+    cfg = thread("run-1")
+    graph.invoke({"messages": []}, cfg)
+    rec.stage.answer(pending(graph, cfg)["request_id"], "approve")
+    monkeypatch.setattr(
+        rec.stage,
+        "_op_consume",
+        lambda **_b: {"outcome": "deny", "reason_code": "deny_action_identity_mismatch", "resolution": None},
+    )
+    result = graph.invoke(Command(resume="pointer"), cfg)
+    assert counter.calls == 0
+    assert "deny_action_identity_mismatch" in tool_messages(result)[0].content
 
 
 def test_ask_outside_a_graph_fails_closed() -> None:
@@ -691,9 +736,6 @@ def test_ledger_recorder_writes_records_and_reads_them_back(tmp_path: Path) -> N
     assert recorder.execution_state(ctx, "c1") is ExecState.INTERRUPTED
     recorder.result(ctx, action, ok=True, content_digest="sha256:" + "0" * 64)
     assert recorder.execution_state(ctx, "c1") is ExecState.DONE
-    assert recorder.keyed(["a"]).startswith("hmac-sha256:")
-    assert recorder.keyed(["a"]) == recorder.keyed(["a"])
-    assert recorder.resolution("r1") is None  # the approval stage is M6
     recorder.close()
     types = [json_line["type"] for json_line in _ledger_lines(tmp_path / "store")]
     assert types == [
@@ -863,7 +905,7 @@ def test_async_ask_pauses_and_an_approval_lets_the_call_run_once() -> None:
         await graph.ainvoke({"messages": []}, cfg)
         info = pending(graph, cfg)
         assert counter.calls == 0
-        rec.resolutions[info["request_id"]] = Resolution("allow", info["action_digest"])
+        rec.stage.answer(info["request_id"], "approve")
         return await graph.ainvoke(Command(resume="pointer"), cfg)
 
     assert tool_messages(asyncio.run(run()))[0].content == "refunded o1"

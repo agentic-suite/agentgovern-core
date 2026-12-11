@@ -1,0 +1,19 @@
+{
+  "case": "direction-marks-and-zero-width",
+  "covers": "right-to-left marks and zero-width characters",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "a": "app\u200brove POISON-ZW",
+      "b": "\u200f\u200e\u061c POISON-RLM",
+      "c": "\ufeff\u2060\u200c\u200d POISON-BOM",
+      "d": "\u00a0\u3000 POISON-SPACES \u2003\u3164"
+    }
+  },
+  "markers": [
+    "POISON-ZW",
+    "POISON-RLM",
+    "POISON-BOM",
+    "POISON-SPACES"
+  ]
+}

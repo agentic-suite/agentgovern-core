@@ -2,8 +2,11 @@
 
 from agentgovern.testing.conformance.corpus import Case, CorpusError, load_corpus
 from agentgovern.testing.conformance.runner import (
+    ApproveHarness,
     Finding,
+    Raised,
     Report,
+    Used,
     expected_case,
     fail_closed,
     fault_inputs,
@@ -11,10 +14,13 @@ from agentgovern.testing.conformance.runner import (
 )
 
 __all__ = [
+    "ApproveHarness",
     "Case",
     "CorpusError",
     "Finding",
+    "Raised",
     "Report",
+    "Used",
     "expected_case",
     "fail_closed",
     "fault_inputs",

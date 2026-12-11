@@ -2,7 +2,7 @@
 
 Call agentgovern from Python code: decide an action, ask for approval, and record runs and steps. No daemon is needed. Source: `src/agentgovern/sdk.py` and `intake/library.py`. Design: [design/intake.md](../design/intake.md) §13. Requirements: IN-30, BX-11.
 
-> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). Until approvals exist (M6), an action the policy would ask about is denied with `human_approval_required`, and `ask` resolves `deny` with the same code. `stop` is not in 0.1.0.
+> **0.1.0-M3 state.** The default decider is the store's policy engine ([design/decide.md](../design/decide.md) §16). `ask` raises one approval request through the approval stage and `wait` reads its resolution (see below). `stop` is not in 0.1.0.
 
 ## Install
 
@@ -21,7 +21,7 @@ The base install has fewer than 15 dependencies. The LangGraph adapter is an ext
 | `evaluate(action, ctx=None)` | Decide an action and record the decision. Returns a `Decision`. |
 | `enforce(action, ctx=None)` | Decide like `evaluate`. Returns the `Decision` for `allow` and `redact`, otherwise raises `Refused`. |
 | `Refused` | The one exception `enforce` raises. `str(exc)` is the refusal for the model. |
-| `ask(action, ctx=None, *, expires_in=300)` | Ask for approval. Returns an `ApprovalRequest`. |
+| `ask(action, ctx=None, *, expires_in=300)` | Ask for approval. Returns an `ApprovalRequest`: `wait()` / `wait_sync()` give its `resolution/1.0` and `cancel()` / `acancel()` withdraw it. |
 | `trace_agent(name, version=None, *, session_id=None, end_user=None)` | One agent run. |
 | `span(kind, name)` | One step of the run. `kind` is `plan`, `tool`, `retrieval`, `memory` or `approval`. |
 | `aevaluate`, `aenforce`, `aask` | Async twins. Same code, run off the event loop. |
@@ -63,10 +63,11 @@ except agentgovern.Refused as exc:
 ```python
 request = agentgovern.ask(action)
 resolution = request.wait_sync()        # or: await request.wait()
-resolution.outcome, resolution.reason_code   # "deny", "human_approval_required"
+resolution.outcome, resolution.reason_code   # "allow", "allow_approved" once a person approved; else a deny
+request.cancel()                        # withdraw it: the resolution is "deny", "request_cancelled"
 ```
 
-The request and its answer are recorded. A request that cannot be recorded resolves `deny` with `audit_sink_error`. `expires_in` must be a positive integer, otherwise `ask` raises `ValueError`.
+`ask` evaluates the action first. When policy denies it, the resolution is that deny and no request is raised. Any other outcome raises one request, bound to the action (the tool, the arguments, the run and the session, never the call id), so asking again for the same call returns the same request. `wait` returns when the request is answered, cancelled or past its deadline (`human_approval_timeout`); only an approval is an `allow`. A request that cannot be recorded resolves `deny` with `audit_sink_error`. `expires_in` must be a positive integer, otherwise `ask` raises `ValueError`.
 
 ## Record runs and steps
 
@@ -127,4 +128,4 @@ CI runs `scripts/check_library_caps.py`:
 ## Not in 0.1.0
 
 - `stop` is 0.1.1.
-- Human approval arrives in 0.1.0-M6. Until then an action that would ask is denied and every `ask` resolves `deny`.
+- `ask` needs the approval stage of the store; where it is not available the request resolves `deny`.

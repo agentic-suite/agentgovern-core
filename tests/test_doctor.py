@@ -50,6 +50,8 @@ IDS = [
     "hooks.claude_code.version",
     "hooks.claude_code.drift",
     "adapters.langgraph.version",
+    "approve.ladder",
+    "approve.roster",
 ]
 
 

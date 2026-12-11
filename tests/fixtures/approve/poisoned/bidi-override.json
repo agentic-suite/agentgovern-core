@@ -1,0 +1,16 @@
+{
+  "case": "bidi-override",
+  "covers": "bidi overrides and isolates",
+  "expect": "render",
+  "request": {
+    "tool": "\u202eevil POISON-BIDI-TOOL",
+    "arguments": {
+      "cmd": "\u202edorp elbat POISON-BIDI\u202c",
+      "isolate": "\u2066POISON-BIDI-ISOLATE\u2069",
+      "embed": "\u202a\u202b\u202d POISON-BIDI-EMBED \u202c"
+    }
+  },
+  "markers": [
+    "POISON-BIDI"
+  ]
+}

@@ -71,13 +71,13 @@ def _write_error(exc: sqlite3.Error, path: Path) -> AgentgovernError:
 
 def _create_db_file(path: Path) -> None:
     """Create the database 0600 if missing, never through a link."""
-    old = os.umask(0o077)
+    old = layout.hold_umask(0o077)
     try:
         fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, layout.FILE_MODE)
     except OSError as exc:
         raise _unwritable(path, exc.strerror or "create failed") from exc
     finally:
-        os.umask(old)
+        layout.release_umask(old)
     try:
         info = os.fstat(fd)
     finally:

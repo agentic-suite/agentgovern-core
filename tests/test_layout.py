@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -343,3 +344,28 @@ def test_files_never_follow_a_link(tmp_path: Path) -> None:  # M0-CR-01
         write_file_atomic(link, b"x")
     assert victim.read_text() == "keep"
     assert link.is_symlink()
+
+
+def test_concurrent_umask_changes_never_leave_the_umask_changed() -> None:
+    """Every umask change goes through layout.hold_umask/release_umask, so threads never interleave."""
+    start = os.umask(0o022)
+    try:
+        barrier = threading.Barrier(16)
+
+        def churn() -> None:
+            barrier.wait()
+            for _ in range(200):
+                old = layout.hold_umask(0o077)
+                try:
+                    pass
+                finally:
+                    layout.release_umask(old)
+
+        threads = [threading.Thread(target=churn) for _ in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(start)

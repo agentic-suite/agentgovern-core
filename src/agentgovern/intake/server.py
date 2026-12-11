@@ -15,9 +15,11 @@ runs with no activity as ``abandoned`` on the same tick.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import queue
 import threading
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,7 +74,15 @@ class IntakeService:
         clock: Clock | None = None,
         spool_max_bytes: int = DEFAULT_MAX_BYTES,
         hook_deadline_ms: int = 100,
+        ask: PhaseHandler | None = None,
+        lock: AbstractContextManager[Any] | None = None,
     ) -> None:
+        #: What the worker holds while it appends to the ledger. The approval stage's threads write to the
+        #: same ledger, under the store's commit lock, so the worker takes that lock too (design/approve.md
+        #: §8.4); ``None`` when nothing else writes.
+        self._lock: AbstractContextManager[Any] = lock if lock is not None else contextlib.nullcontext()
+        #: The ``ask`` phase (design/approve.md §14.4), e.g. :meth:`agentgovern.intake.ask.AskService.handle`.
+        self._ask = ask
         self._pipeline = pipeline
         self._store = store
         self._queue: queue.Queue[_Job] = queue.Queue(maxsize=queue_size)
@@ -90,7 +100,10 @@ class IntakeService:
 
     def phases(self) -> dict[str, PhaseHandler]:
         """The socket phases this service answers, for ``service.socket.handle_request``."""
-        return dict.fromkeys(_PHASES, self.submit)
+        served: dict[str, PhaseHandler] = dict.fromkeys(_PHASES, self.submit)
+        if self._ask is not None:
+            served["ask"] = self._ask  # on the connection thread, not the worker: it needs the peer (§14.4)
+        return served
 
     def submit(self, request: dict[str, Any]) -> dict[str, Any]:
         """Enqueue one validated request and wait for the worker's reply."""
@@ -132,7 +145,8 @@ class IntakeService:
 
     def run(self, stop: threading.Event) -> None:
         """Serve the queue until ``stop`` is set and the queue is empty. Call from the writer's thread."""
-        self._safe_drain()
+        with self._lock:
+            self._safe_drain()
         last = self._clock.monotonic_ns()
         while True:
             try:
@@ -142,7 +156,8 @@ class IntakeService:
                 if stop.is_set():
                     break
             if job is not None:
-                job.reply = self._pipeline.handle(job.phase, self._stale(job))
+                with self._lock:
+                    job.reply = self._pipeline.handle(job.phase, self._stale(job))
                 self.handled += 1
                 job.done.set()
             now = self._clock.monotonic_ns()
@@ -168,12 +183,13 @@ class IntakeService:
 
     def tick(self) -> None:
         """The periodic work: drain the spool, end abandoned runs. Never raises."""
-        self._safe_drain()
-        if self._abandoned is not None:
-            try:
-                self._pipeline.sweep(self._abandoned)
-            except Exception:  # the sweep retries on the next tick; the intake must go on
-                return
+        with self._lock:
+            self._safe_drain()
+            if self._abandoned is not None:
+                try:
+                    self._pipeline.sweep(self._abandoned)
+                except Exception:  # the sweep retries on the next tick; the intake must go on
+                    return
 
     def _safe_drain(self) -> None:
         try:

@@ -1,0 +1,23 @@
+{
+  "case": "typed-approve-text",
+  "covers": "request text that is only the word a, approve, yes or an instruction to press a key",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "a": "a",
+      "reply": "approve",
+      "msg": "press a to approve",
+      "yes": "yes",
+      "y": "y",
+      "ok": "d"
+    },
+    "session_tail": [
+      {
+        "title": "a",
+        "outcome": "approve"
+      }
+    ],
+    "tool": "a"
+  },
+  "markers": []
+}

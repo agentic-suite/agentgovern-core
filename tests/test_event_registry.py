@@ -189,10 +189,17 @@ DECIDE_M3 = [_t(e) for e in ("policy-loaded", "policy-load-failed", "policy-chan
 #: Decide events of 0.1.0-M4 (design/decision-controls.md §8.1).
 DECIDE_M4 = [_t(e) for e in ("policy-verified", "policy-refused")]
 
+#: Approve events of 0.1.0-M6 (design/approve.md §20.2, Q19): three new types, and typed `v2` payloads next to
+#: the shipped, empty `v1` ones. Checked in detail in tests/approve/test_events.py.
+APPROVE_M6 = [
+    *(_t(e) for e in ("approval.answer-rejected", "approval.late-answer", "approval.job-lost")),
+    *(f"agentgovern.{e}.v2" for e in ("approval.warned", "approval.escalated", "approval.flood")),
+]
+
 
 def test_registry_has_exactly_the_expected_types() -> None:
     want = {_t(e) for e in {*RE31, *RE32_DECISION, *RE32_LATER, *RE13, *LEDGER}} | set(INTAKE_M2)
-    want |= set(DECIDE_M3) | set(DECIDE_M4)
+    want |= set(DECIDE_M3) | set(DECIDE_M4) | set(APPROVE_M6)
     assert {e.type for e in default_registry().entries()} == want
 
 

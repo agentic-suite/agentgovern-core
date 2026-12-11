@@ -23,6 +23,7 @@ from agentgovern.action import Action, Principal, Producer, ProducerKind, RawCal
 from agentgovern.context import RunContext
 from agentgovern.decide import refusal as rf
 from agentgovern.decision import Criticality, Decision, Outcome
+from agentgovern.layout import ensure_store
 from tests.intake.hook_support import FixedDecider
 
 pytestmark = pytest.mark.req("BX-4", "EN-1", "IN-30")
@@ -30,6 +31,20 @@ pytestmark = pytest.mark.req("BX-4", "EN-1", "IN-30")
 PRODUCER = Producer(kind=ProducerKind.SDK, name="agentgovern", version="0.0.1")
 TABLE = {"Read": "fs.read", "Write": "fs.write"}
 CANARY = "CANARYenforce91"
+
+ROSTER = (
+    '[approval.roster.owners]\nmembers = ["alice"]\n'
+    '[approval.class.irreversible]\nttl = 300\nroster = "owners"\n'
+)
+
+
+def with_roster(path: Path) -> Path:
+    """A store whose config names who can answer an approval request (IN-65: no roster, no request)."""
+    ensure_store(path)
+    config = path / "config.toml"
+    config.write_text(ROSTER)
+    config.chmod(0o600)
+    return path
 
 
 class WritesDenied:
@@ -111,7 +126,7 @@ def test_enforce_raises_refused_with_the_decision_and_the_refusal(configured: An
 @pytest.mark.parametrize(
     ("decider", "code", "retryable"),
     [
-        (FixedDecider(Outcome.ASK), "human_approval_required", False),
+        (FixedDecider(Outcome.ASK), "human_approval_required", False),  # no roster: the store owner answers
         (FixedDecider(Outcome.STOP), "policy_match", False),
         (FixedDecider(None), "engine_unavailable", True),
     ],
@@ -123,6 +138,20 @@ def test_every_refusal_is_one_typed_exception(
     with pytest.raises(agentgovern.Refused) as caught:
         agentgovern.enforce(make_action())
     assert (caught.value.refusal.code, caught.value.refusal.retryable) == (code, retryable)
+
+
+def test_an_ask_a_person_can_answer_is_refused_human_approval_required_and_names_the_request(
+    tmp_path: Path,
+) -> None:
+    sdk.configure(store=with_roster(tmp_path / "store"), decider=FixedDecider(Outcome.ASK))
+    try:
+        with pytest.raises(agentgovern.Refused) as caught:
+            agentgovern.enforce(make_action())
+    finally:
+        sdk.configure()
+    refusal = caught.value
+    assert (refusal.refusal.code, refusal.refusal.retryable) == ("human_approval_required", False)
+    assert (refusal.decision.ask_id or "").startswith("req_")
 
 
 def test_a_failure_to_record_is_refused_not_raised_as_another_error(tmp_path: Path) -> None:

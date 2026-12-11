@@ -97,6 +97,32 @@ def test_emit_reads_installed_versions(tmp_path: Path) -> None:
     assert ", langgraph-prebuilt " in rec["harness_version"]
 
 
+def test_emit_names_the_approve_stage_when_the_leg_ran_it(tmp_path: Path) -> None:
+    """IN-81: the LangGraph leg runs the approval tests and says so; the table reads approve live-verified."""
+    out = tmp_path / "rec.json"
+    argv = [
+        "emit",
+        "--run-id",
+        "42",
+        "--stages",
+        "guard,record,approve",
+        "--out",
+        str(out),
+        "--date",
+        "2026-12-10",
+    ]
+    assert lr.main(argv) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["stages"] == ["guard", "record", "approve"]
+
+
+def test_the_workflow_runs_the_approve_leg_and_names_the_stage() -> None:
+    text = (
+        Path(__file__).resolve().parent.parent / ".github" / "workflows" / "langgraph-range.yml"
+    ).read_text()
+    assert text.count("tests/approve/test_langgraph_live_leg.py") == 2  # both pytest steps: range and nightly
+    assert text.count("--stages guard,record,approve") == 2  # the record of each leg that emits one
+
+
 def test_emit_refuses_a_non_numeric_run_id(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rc = lr.main(["emit", "--run-id", "local", "--out", str(tmp_path / "r.json")])
     assert rc == 1

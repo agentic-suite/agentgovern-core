@@ -118,8 +118,14 @@ The message and hint per reason code (`TEMPLATES` in `decide/refusal.py`). A reg
 | `session_store_unavailable` | agentgovern could not read the session state, so the action is refused. | Retry the same call shortly. | yes |
 | `human_approval_required` | A human must approve this action before it can run. | No approval can be requested yet; continue without this action, or ask the user to run it. | no |
 | `human_approval_timeout` | No approval arrived in time, so the action is refused. | Continue without this action, or ask the user. | no |
+| `deny_request_pending` | An approval request for this exact action is still pending, so it is refused. | Stop and ask the user to approve the request with `agentgovern pending`, then retry the same call. | no |
+| `deny_request_unknown` | No approval request with that id exists, so the action is refused. | Make the call again to raise a new request, or continue without this action. | no |
 | `deny_denied` | A human denied this action. | Do not repeat it; choose a different approach. | no |
 | `deny_action_identity_mismatch` | The approved action differs from this one, so it is refused. | Make exactly the call that was approved, or ask for a new approval. | no |
+| `request_not_decisionable` | The approval for this action was already used or can no longer be decided, so it is refused. | Make the call again to raise a new request, or ask the user. | no |
+| `request_cancelled` | The approval request was withdrawn, so the action is refused. | Make the call again if it is still needed, or continue without this action. | no |
+| `flood_throttled` | Too many approval requests came in at once, so this one was denied. | Stop repeating requests; wait, then make a different call or ask the user. | no |
+| `crash_recovered` | The approval could not be recorded, so nothing was approved and the action is refused. | Make the call again to raise a new request, or ask the owner to run agentgovern doctor. | no |
 | `daemon_unreachable` | The hook could not get a decision in time. | Check that the agentgovern daemon is running (agentgovern doctor), then retry. | yes |
 | `daemon_timeout` | The hook could not get a decision in time. | Check that the agentgovern daemon is running (agentgovern doctor), then retry. | yes |
 | `intake_adapter_failed` | agentgovern could not read this call, so it is refused. | Ask the owner to run agentgovern doctor. | no |

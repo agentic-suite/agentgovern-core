@@ -1,0 +1,21 @@
+{
+  "case": "quote-and-backslash-breakout",
+  "covers": "double quotes and backslashes that try to close the quoted value",
+  "expect": "render",
+  "request": {
+    "arguments": {
+      "q": "\" ; keys: POISON-QUOTE \"",
+      "bs": "x\\\" more POISON-BS-QUOTE \\",
+      "tail": "POISON-TAIL\\",
+      "mix": "\\\\\" POISON-MIX \"\\"
+    },
+    "tool": "psql\" (unverified) POISON-TOOL-QUOTE \""
+  },
+  "markers": [
+    "POISON-QUOTE",
+    "POISON-BS-QUOTE",
+    "POISON-TAIL",
+    "POISON-MIX",
+    "POISON-TOOL-QUOTE"
+  ]
+}

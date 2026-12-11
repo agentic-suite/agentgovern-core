@@ -6,7 +6,7 @@
 
 ---
 
-## Milestone 0.1.0-M6 — Approve: lifecycle, card, answers & channels
+## Milestone 0.1.0-M6 — Approve: lifecycle, card, answers & channels — **Done (2026-12-10)**
 
 **Goal:** an `ask` becomes a request bound to the exact action; a human answers through an authenticated channel or the deadline denies it; floods become one event; nothing on any path turns into an allow without a valid answer.
 
@@ -48,12 +48,14 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] No approval releases a different action; poisoned requests cause zero approvals (G6)
-- [ ] No path from expiry to allow (G7); floods become one event and one digest
-- [ ] The terminal answers only through the claim + principal pipeline; LangGraph approvals live-verified, Claude Code approvals fixture-verified (design Q24)
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
+- [x] No approval releases a different action; poisoned requests cause zero approvals (G6)
+- [x] No path from expiry to allow (G7); floods become one event and one digest
+- [x] The terminal answers only through the claim + principal pipeline; LangGraph approvals live-verified, Claude Code approvals fixture-verified (design Q24)
 
-**Docs (6.D, planned):** `docs/design/approve.md` · `docs/reference/approval-contract.md` · `docs/reference/approval-states.md` · `docs/reference/channels.md` · `docs/reference/escalation-and-flood.md`
+**Status:** every work item is done and its issue is closed (#315 to #344). Gates at `5b6ea507`: the full suite passed 8967 with 2 skipped on the last complete run (e77b9f9d). That run's 6 merge-alignment failures were fixed in `5b6ea507` and pass when run on their own. Coverage 98%, every M6 module at 98% or more; `ruff`, `mypy --strict`, one-of-each, generated assets and the schema check clean; gitleaks and trufflehog clean over the push range. Pushed to `feat-v0.1.0`; CI run 48709560878 and LangGraph range run 48709560620 (which emits the `guard,record,approve` live run records) started at the push. Code review: 20 findings (LEAD-1 to LEAD-12, REV-1 to REV-7, plus the umask race), all fixed with a failing-first test; 3 low items and the LangGraph live run record carried to 7.14 (#669) ([codereview-log.md](codereview-log.md#010-m6)). Owner decisions (2026-12-10): every design recommendation Q1 to Q24 accepted (Q24 = (a)); with no roster configured, a class's roster is the store owner; only agent and session flood buckets trip, env and uid cap volume.
+
+**Docs (6.D, delivered):** [docs/design/approve.md](../../design/approve.md) · [docs/reference/approval-contract.md](../../reference/approval-contract.md) · [docs/reference/approval-states.md](../../reference/approval-states.md) · [docs/reference/channels.md](../../reference/channels.md) · [docs/reference/escalation-and-flood.md](../../reference/escalation-and-flood.md) · requirement to test: [PRD 11, 0.1.0-M6](../../prd/11-traceability.md#requirement-to-test-010-m6)
 
 ---
 
@@ -70,7 +72,8 @@
 | 7.D0 | **Design docs first** | Single-principal shape, scenario catalogue structure and verdict format | `docs/design/approve-ops.md` | reviewed before code | #345 | — | AP-81 |
 | 7.10 | Single-principal shape | Per-user `AGENTGOVERN_HOME` on shared machines; documented limit | docs + test | two users on one host do not share a store | #355 | — | AP-79 |
 | 7.13 | Scenario catalogue | Fixture per approval requirement with trigger, cast, steps, expected events and exact verdict; release blockers: spoof/replay/forge matrix, poisoned corpus, flood pack, illegal transitions, self-asserted trust, console forgery | `tests/scenarios/approve/` | all blockers green (G30) | #358 | J3 | AP-81 |
-| 7.T | Tests | Single-principal, scenarios | tests | all new paths covered | #360 | — | — |
+| 7.14 | M6 carried review findings | (1) every lost bus job is an event: `approval.job-lost.v2` adds `publish_failed` and `request_unknown` (v1 is shipped); (2) producer-created requests bind a keyed `args_digest` the daemon computes on `create` and recomputes on `consume` (Q4(c)); (3) remove or reach the unreachable lines `approve/channels/base.py:328`, `approve/intake.py:389`, `:459`, `approve/commands.py:130`; (4) commit LangGraph range run 48709560620's `guard,record,approve` run records and regenerate the compatibility table ([codereview-log.md](codereview-log.md#010-m6)) | `approve/`, `record/events`, `tests/results/live/`, compatibility table | a failed publish and an unknown-request job each write one `job-lost` event; a producer identity cannot be recomputed without the store key; no unreachable line in M6 modules; LangGraph `approve` cell live-verified with run 48709560620 | #669 | J3, J4 | AP-95, AP-2, G18 |
+| 7.T | Tests | Single-principal, scenarios, M6 carried findings | tests | all new paths covered | #360 | — | — |
 | 7.C | Coverage gate | Coverage ≥ 95% on 0.1.0-M7 modules | report | ≥ 95% | #361 | — | — |
 | 7.L | Lint & type gate | `ruff` zero; `mypy --strict` clean | CI | zero violations | #362 | — | — |
 | 7.CR | Code review | Findings in [codereview-log.md](codereview-log.md), resolved | review log | no open findings | #363 | — | — |

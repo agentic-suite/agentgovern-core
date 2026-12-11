@@ -14,8 +14,9 @@ Rules this module keeps:
   alternative (4.14).
 * ``retryable`` comes from one table, :data:`RETRYABLE` (§15.2). The hook client's static deny is a
   literal with no imports from here; a test checks it agrees with this table.
-* Until approvals exist (0.1.0-M6) an ``ask`` is refused as ``human_approval_required``, except an ask
-  that ``[policy] on_error = ask`` made from a failure: it keeps the failure code (Q18).
+* An ``ask`` is refused as ``human_approval_required``, except an ask that ``[policy] on_error = ask`` made
+  from a failure: it keeps the failure code (Q18). When the approval stage raised a request, the decision
+  carries its id (``ask_id``) and the hint tells the agent to stop and ask the user to approve that id (Q5).
 
 This module imports no policy loading, no intake and no Cedar (``decide.failure`` is plain data and
 models), so the adapters may use it and ``agentgovern.Refused`` stays cheap to import.
@@ -23,6 +24,7 @@ models), so the adapters may use it and ``agentgovern.Refused`` stays cheap to i
 
 from __future__ import annotations
 
+import re
 from typing import Final
 
 from pydantic import Field
@@ -56,6 +58,9 @@ RETRYABLE: Final = frozenset(
 )
 
 _APPROVAL_CODE = "human_approval_required"
+#: An identical ask while its request is still pending (Q5(a)): same hint, same request id.
+_PENDING_CODE = "deny_request_pending"
+_REQUEST_ID = re.compile(r"req_[0-9a-f]{16}")
 _FALLBACK_MESSAGE = "The action was refused."
 _GENERIC_HINT = "Use a narrower action or ask the owner to change the policy."
 _FIX_POLICY = "Ask the owner to fix the policy; agentgovern check names the problem."
@@ -119,10 +124,34 @@ TEMPLATES: Final[dict[str, tuple[str, str]]] = {
         "No approval arrived in time, so the action is refused.",
         "Continue without this action, or ask the user.",
     ),
+    "deny_request_pending": (
+        "An approval request for this exact action is still pending, so it is refused.",
+        "Stop and ask the user to approve the request with `agentgovern pending`, then retry the same call.",
+    ),
+    "deny_request_unknown": (
+        "No approval request with that id exists, so the action is refused.",
+        "Make the call again to raise a new request, or continue without this action.",
+    ),
     "deny_denied": ("A human denied this action.", "Do not repeat it; choose a different approach."),
     "deny_action_identity_mismatch": (
         "The approved action differs from this one, so it is refused.",
         "Make exactly the call that was approved, or ask for a new approval.",
+    ),
+    "request_not_decisionable": (
+        "The approval for this action was already used or can no longer be decided, so it is refused.",
+        "Make the call again to raise a new request, or ask the user.",
+    ),
+    "request_cancelled": (
+        "The approval request was withdrawn, so the action is refused.",
+        "Make the call again if it is still needed, or continue without this action.",
+    ),
+    "flood_throttled": (
+        "Too many approval requests came in at once, so this one was denied.",
+        "Stop repeating requests; wait, then make a different call or ask the user.",
+    ),
+    "crash_recovered": (
+        "The approval could not be recorded, so nothing was approved and the action is refused.",
+        "Make the call again to raise a new request, or ask the owner to run agentgovern doctor.",
     ),
     # intake and record
     "daemon_unreachable": _DAEMON,
@@ -193,6 +222,12 @@ def refusal_for(decision: Decision) -> Refusal:
     )
     if retryable and decision.retry_after is not None:
         hint = f"Retry after {decision.retry_after} seconds."
+    if code in (_APPROVAL_CODE, _PENDING_CODE) and decision.ask_id and _REQUEST_ID.fullmatch(decision.ask_id):
+        # Q5(a): the model cannot know when the human answered, so it is told to stop and ask, not to retry.
+        hint = (
+            f"Stop and ask the user to approve {decision.ask_id} with `agentgovern pending`, "
+            "then retry the same call."
+        )
     return Refusal(
         code=code,
         outcome=decision.outcome.value,

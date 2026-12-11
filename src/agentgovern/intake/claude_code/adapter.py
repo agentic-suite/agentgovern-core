@@ -77,7 +77,10 @@ def tool_table() -> Mapping[str, str]:
 
 
 def _manifest() -> AdapterManifest:
-    guard = {"guard:PreToolUse"}
+    # Approve is deny-then-retry (design/approve.md §5.8, Q5): the first call is denied with the request id
+    # and the retry of the same call is allowed once after a person approved it. It is fixture-verified from a
+    # captured payload and never live (IN-81, intake Q24).
+    guard = {"guard:PreToolUse", "approve:deny_retry"}
     record = {
         f"record:{name}"
         for name in (
@@ -100,7 +103,7 @@ def _manifest() -> AdapterManifest:
     gaps = {f"event:{name}" for name in KNOWN_EVENT_GAPS}
     gaps |= {f"session_end:{reason_}" for reason_ in CLAUDE_CODE_END_GAPS}
     # Stages this adapter does not provide yet; the compatibility table shows them as not supported.
-    gaps |= {"approve:not-built", "credential:not-built", "stop:not-built"}
+    gaps |= {"credential:not-built", "stop:not-built"}
     return AdapterManifest(
         name=ADAPTER_NAME,
         harness=HarnessName.CLAUDE_CODE,
