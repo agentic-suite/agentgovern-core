@@ -42,19 +42,19 @@
       "kind": "framework",
       "stages": {
         "approve": {
-          "evidence": "conformance passed on the corpus",
-          "label": "fixture-verified"
+          "evidence": "run 48715147279, langgraph 1.2.25, langgraph-prebuilt 1.1.3, 2026-12-11",
+          "label": "live-verified"
         },
         "credential": {
           "evidence": "credential:not-built",
           "label": "not supported"
         },
         "guard": {
-          "evidence": "run 47294316226, langgraph 1.2.25, langgraph-prebuilt 1.1.3, 2026-12-04",
+          "evidence": "run 48715147279, langgraph 1.2.25, langgraph-prebuilt 1.1.3, 2026-12-11",
           "label": "live-verified"
         },
         "record": {
-          "evidence": "run 47294316226, langgraph 1.2.25, langgraph-prebuilt 1.1.3, 2026-12-04",
+          "evidence": "run 48715147279, langgraph 1.2.25, langgraph-prebuilt 1.1.3, 2026-12-11",
           "label": "live-verified"
         },
         "stop": {
