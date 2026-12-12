@@ -1,0 +1,47 @@
+id = "AP-21-09"
+title = "Step 5: a principal off the roster fails as off_roster"
+requirements = ["AP-21"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "bob"
+claim = "c1"
+confirmation = "right"
+arrival = { peer_uid_ok = true }
+expect = { accepted = false, status = "rejected", reason_code = "off_roster", cause = "off_roster" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["off_roster"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 5, cause = "off_roster", channel = "terminal", principal = "bob" }

@@ -1,0 +1,48 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "blank principal" (function _blank_principal).
+id = "spoof-replay-forge-05"
+title = "An answer whose principal is blank is refused at step 1"
+requirements = ["AP-20", "AP-21"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+arrival = { principal = "   " }
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", cause = "bad_signature", told = "uniform" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["claim_invalid"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 1, cause = "bad_signature", channel = "terminal" }

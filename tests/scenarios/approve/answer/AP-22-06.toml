@@ -1,0 +1,50 @@
+# The runner also checks the canary on every scenario: the claim secret is nowhere in the ledger, logs or output.
+# card_lacks guards the card; the claim id prefix cl_ must not appear in it.
+id = "AP-22-06"
+title = "The claim secret is never printed: the rendered card holds no claim"
+requirements = ["AP-22"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1"]
+reason_codes = ["allow_approved"]
+card_lacks = ["cl_"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "alice"

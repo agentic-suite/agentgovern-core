@@ -1,0 +1,46 @@
+id = "AP-25-01"
+title = "A wrong confirmation phrase is refused and the request stays pending"
+requirements = ["AP-25"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "wrong"
+expect = { accepted = false, status = "rejected", reason_code = "confirmation_required", cause = "confirmation_required" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["confirmation_required"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 5, cause = "confirmation_required", channel = "terminal", principal = "alice" }

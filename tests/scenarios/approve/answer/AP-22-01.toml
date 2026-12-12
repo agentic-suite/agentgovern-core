@@ -1,0 +1,55 @@
+# store_writes is left out: the first answer of this scenario is accepted and writes.
+id = "AP-22-01"
+title = "A claim is single use: the second answer on the same claim is refused"
+requirements = ["AP-22"]
+gates = ["G6", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", cause = "used_claim", told = "uniform" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.answer-rejected.v1"]
+reason_codes = ["allow_approved", "claim_invalid"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "alice"
+
+[[verdict.event_fields]]
+index = 3
+fields = { step = 2, cause = "used_claim", channel = "terminal" }

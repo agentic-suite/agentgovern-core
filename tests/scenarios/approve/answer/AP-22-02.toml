@@ -1,0 +1,54 @@
+id = "AP-22-02"
+title = "A claim is bound to the deadline: after the deadline the answer is late"
+requirements = ["AP-22"]
+gates = ["G7", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "advance"
+seconds = 301
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "late", reason_code = "late", cause = "late" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.warned.v2", "approval.expired.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
+reason_codes = ["late"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+
+[[verdict.event_fields]]
+index = 4
+fields = { request_id = "$r1", state = "expired", principal = "alice", channel = "terminal" }
+
+[[verdict.event_fields]]
+index = 5
+fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }

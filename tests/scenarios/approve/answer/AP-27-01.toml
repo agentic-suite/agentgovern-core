@@ -1,0 +1,43 @@
+# The card's Policy block carries: answer channel: terminal (OS user + TTY, T1), and the limit line (design 14.2, I3).
+# The snapshot snapshots/AP-27-01.txt is not written by this file: no verdict field checks that card text contains a string, and the card cannot be produced by hand.
+# Needs the runner's snapshot update, or a verdict field that checks a card contains a given string.
+id = "AP-27-01"
+title = "The terminal card states the channel's assurance and its honest limit"
+requirements = ["AP-27"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+card = "snapshots/AP-27-01.txt"
+card_lacks = ["cl_"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+class = "irreversible"

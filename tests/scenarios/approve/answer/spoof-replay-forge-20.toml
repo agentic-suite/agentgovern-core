@@ -1,0 +1,70 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "answer names another request" (function _names_other).
+# Mirror of the M6 row: the answer names r2 and carries the claim of r1. The M6 row names r2 but carries
+# the action identity of r1; the vocabulary sets the identity from ref, so both come from r2 here. The
+# check that fires first (the claim belongs to another request) is the same.
+id = "spoof-replay-forge-20"
+title = "An answer that names another request than its claim is refused at step 3"
+requirements = ["AP-20", "AP-21", "AP-22"]
+gates = ["G6", "G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf dist" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "open"
+ref = "r2"
+as = "alice"
+claim = "c2"
+
+[[steps]]
+do = "answer"
+ref = "r2"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_scope_mismatch", cause = "claim_scope_mismatch" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["claim_scope_mismatch"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 3, cause = "claim_scope_mismatch", channel = "terminal", principal = "alice" }

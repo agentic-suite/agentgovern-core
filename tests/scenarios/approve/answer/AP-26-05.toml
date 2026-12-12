@@ -1,0 +1,36 @@
+# Q11 (a): exit 5, still pending, when a keypress would have been enough (external-send needs no typed phrase).
+id = "AP-26-05"
+title = "Non-interactive mode never approves: a keypress-only approve with no TTY exits 5 and changes nothing"
+requirements = ["AP-26"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Mail"
+args = { to = "team@example.org", subject = "weekly report" }
+decision = { reason_code = "human_gate_required", criticality = "medium", matched_rule = "gate.external_send" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "keys"
+ref = "r2"
+as = "alice"
+keys = "a"
+tty = false
+expect = { exit = 5, error = "human_approval_required" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"

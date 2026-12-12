@@ -1,0 +1,36 @@
+# Q11 (a): exit 4 when a typed confirmation was required.
+id = "AP-26-04"
+title = "Non-interactive mode never approves: an irreversible approve with no TTY exits 4 and changes nothing"
+requirements = ["AP-26"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "keys"
+ref = "r1"
+as = "alice"
+keys = "a"
+tty = false
+expect = { exit = 4, error = "confirmation_required" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

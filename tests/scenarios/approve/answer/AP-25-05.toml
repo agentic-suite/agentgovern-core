@@ -1,0 +1,56 @@
+id = "AP-25-05"
+title = "A deny of an irreversible class with a reason is recorded and the call stays denied"
+requirements = ["AP-25"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+value = "deny"
+reason = "not this one"
+expect = { accepted = true, status = "denied", reason_code = "deny_denied" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_denied" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1"]
+reason_codes = ["deny_denied", "deny_denied"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "denied"
+consumed = false
+answered_by = "alice"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "deny"
+reason_code = "deny_denied"
+answered_by = "alice"

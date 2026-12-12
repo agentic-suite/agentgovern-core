@@ -1,0 +1,66 @@
+id = "AP-21-06"
+title = "Step 3: a claim of another request fails as claim_scope_mismatch"
+requirements = ["AP-21"]
+gates = ["G6", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf dist" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "open"
+ref = "r2"
+as = "alice"
+claim = "c2"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c2"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_scope_mismatch", cause = "claim_scope_mismatch" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["claim_scope_mismatch"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 3, cause = "claim_scope_mismatch", channel = "terminal", principal = "alice" }

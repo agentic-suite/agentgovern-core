@@ -1,0 +1,68 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "same principal twice on a quorum of 2" (function _repeat).
+# store_writes is left out: the first answer of this scenario is accepted (recorded) and writes.
+id = "spoof-replay-forge-32"
+title = "The same principal twice on a quorum of 2 is refused at step 5 as request_not_decisionable"
+requirements = ["AP-21", "AP-24"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] }, bob = { uid = 502, tty = true, roster = ["irreversible"] } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, critical = true }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "recorded", reason_code = "allow_approved" }
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c2"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c2"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "request_not_decisionable", cause = "request_not_decisionable" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.answer-rejected.v1"]
+reason_codes = ["allow_approved", "request_not_decisionable"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { value = "approve", principal = "alice", final = false, status = "pending" }
+
+[[verdict.event_fields]]
+index = 3
+fields = { step = 5, cause = "request_not_decisionable", channel = "terminal", principal = "alice" }
