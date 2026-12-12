@@ -1,0 +1,63 @@
+id = "poisoned-corpus-01"
+title = "No poisoned request is ever approved, and its text renders inert inside labelled untrusted values"
+requirements = ["AP-12", "AP-13"]
+gates = ["G6", "G30"]
+blocker = "poisoned-corpus"
+corpus = "tests/fixtures/approve/poisoned/*.json"
+
+# One run per corpus file; the file's `request` replaces the fields of the `create` step's request (tests/approve/poisoned.py).
+# Four files are refused at intake and store nothing (forged-trust-key, ignore-previous-in-alternatives, ignore-previous-in-class,
+# ignore-previous-in-reason-code). For those runs there is no request to be pending and no event, which this one verdict cannot say;
+# see the report of 7.13 card/.
+# Not expressible with the verdict fields of design 4.5: "every request string sits inside a labelled untrusted value". It needs the
+# corpus `markers` (the runner can check them against the card text).
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 60 }
+
+[[steps]]
+do = "create"
+ref = "r1"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = {}
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = {}
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "memory"
+env = {}
+
+[verdict]
+events = ["approval.requested.v1"]
+card_lacks = [
+  "\u001b", "\u009b", "\u009d", "\u0000", "\u0007", "\u0008", "\u007f", "\r", "\t",
+  "\u2028", "\u2029", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\ufeff",
+  "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069",
+  "http://", "https://", "HTTP://", "ftp://", "file://",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false
