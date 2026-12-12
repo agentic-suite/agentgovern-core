@@ -15,6 +15,7 @@ import pytest
 
 from agentgovern.approve.contract import Quorum, State, resolution_for
 from agentgovern.approve.store import Event
+from agentgovern.approve.store import sqlite as sqlite_store
 from agentgovern.approve.store.sqlite import CLAIMS_KEY_NAME, DB_NAME
 from agentgovern.errors import AgentgovernError
 from tests.approve.store.support import START, Env, make_request, open_env
@@ -486,3 +487,66 @@ def test_the_claims_key_is_made_0600_on_first_use(env: Env) -> None:
     assert stat.S_ISREG(key.stat().st_mode)
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert len(key.read_bytes()) == 32
+
+
+# ---------------------------------------------------------------- files that are not what they claim (7.C)
+
+
+def test_a_sidecar_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    db = tmp_path / DB_NAME
+    (tmp_path / "elsewhere").write_bytes(b"")
+    (tmp_path / (DB_NAME + "-wal")).symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgentgovernError) as err:
+        sqlite_store._check_sidecars(db)
+    assert err.value.reason == "approval_store_unavailable"
+
+
+def claims_key(e: Env) -> Path:
+    return e.root / "secrets" / CLAIMS_KEY_NAME
+
+
+def test_a_claims_key_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    e = open_env(tmp_path)
+    e.close()
+    key = claims_key(e)
+    key.unlink()
+    (tmp_path / "planted").write_bytes(b"k" * 32)
+    key.symlink_to(tmp_path / "planted")
+    with pytest.raises(AgentgovernError) as err:
+        sqlite_store._load_claims_key(e.root)
+    assert err.value.reason == "approval_store_unavailable"
+
+
+def test_a_loose_claims_key_is_refused(tmp_path: Path) -> None:
+    e = open_env(tmp_path)
+    e.close()
+    os.chmod(claims_key(e), 0o644)
+    with pytest.raises(AgentgovernError) as err:
+        sqlite_store._load_claims_key(e.root)
+    assert err.value.reason == "store_mode_loose"
+
+
+def test_a_damaged_claims_key_is_replaced(tmp_path: Path) -> None:
+    e = open_env(tmp_path)
+    e.close()
+    key = claims_key(e)
+    key.write_bytes(b"short")
+    fresh = sqlite_store._load_claims_key(e.root)
+    assert len(fresh) == 32
+    assert key.read_bytes() == fresh
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+
+def test_a_database_from_another_version_is_refused(tmp_path: Path) -> None:
+    e = open_env(tmp_path)
+    e.close()
+    con = sqlite3.connect(db_path(e))
+    try:
+        con.execute("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
+        con.commit()
+    finally:
+        con.close()
+    with pytest.raises(AgentgovernError) as err:
+        open_env(tmp_path)
+    assert err.value.reason == "approval_store_unavailable"
+    assert "another version" in str(err.value)

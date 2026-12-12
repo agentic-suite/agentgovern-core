@@ -27,7 +27,7 @@ from agentgovern.decision import Outcome
 from agentgovern.errors import AgentgovernError
 from agentgovern.record import tail as tail_module
 from tests.approve.intake_support import approve, deny, flood_ask, make_intake, make_routing
-from tests.approve.store.support import START, Env, open_env
+from tests.approve.store.support import START, Env, make_request, open_env
 from tests.approve.support import good_request, make_action, make_ctx, make_decision
 
 pytestmark = pytest.mark.req("IN-63", "IN-65", "AP-43", "AP-44")
@@ -256,3 +256,26 @@ def test_a_ladder_whose_second_tier_starts_after_the_deadline_is_refused_before_
         make_intake(env, ladder(300)).raise_request(make_action(), make_ctx(), make_decision())
     assert err.value.reason == "config_invalid"
     assert env.store.list_pending() == []
+
+
+# ---- fail-closed guards (7.14 part 3: reached, not removed) -----------------------------------
+
+
+def test_a_tier_with_no_channel_sends_no_delivery_and_the_ask_still_stands(env: Env) -> None:
+    """Validated routing never has one (``channel_not_configured``); a route without it makes no job."""
+    bus = InProcBus(env.clock, lost)
+    intake = make_intake(env, bus=bus)
+    record = env.store.create_or_get_by_identity(make_request())
+    route = make_routing().classes[record.class_]
+    bare = replace(route, tiers=(replace(route.tiers[0], channels=()),))
+    intake._publish_delivery(record, bare)
+    assert jobs_of(bus, "deliver") == []
+    assert env.store.read(record.request_id).state is State.PENDING  # type: ignore[union-attr]
+
+
+def test_a_resolved_row_with_no_resolution_is_a_deny_never_an_allow(env: Env) -> None:
+    """A store row flipped by hand (same OS user, channels.md) can lack its resolution: the ask denies."""
+    record = env.store.create_or_get_by_identity(make_request())
+    tampered = record.model_copy(update={"state": State.CANCELLED, "resolution": None})
+    seen = ApprovalIntake._seen(tampered, make_decision())
+    assert (seen.outcome, seen.reason_code) == (Outcome.DENY, "request_not_decisionable")

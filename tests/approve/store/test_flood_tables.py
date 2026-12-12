@@ -157,3 +157,12 @@ def test_an_unknown_trip_is_none(env: Env) -> None:
     assert env.store.flood_trip("trip_nope") is None
     assert env.store.digest_pending() == []
     assert env.store.claim_digest("trip_nope") is False
+
+
+def test_a_denial_noted_against_an_unknown_trip_changes_nothing(env: Env) -> None:
+    def note(tx: BucketTx, req: Request, request_id: str, now: datetime) -> Admission:
+        tx.note_denied("trip_unknown", "id0", "Bash shell.run", max_identities=3, max_pairs=1)
+        return Admission(True)
+
+    env.store.create(make_request(), admit=note)
+    assert env.store.flood_trip("trip_unknown") is None

@@ -281,3 +281,38 @@ def test_no_library_op_returns_a_digest_under_the_store_key(tmp_path: Path) -> N
         assert refused.value.reason == "socket_protocol_error"
     finally:
         library.release_all()
+
+
+# ---- the worker, the shared engine and daemon refusals (7.C) ---------------------------------------
+
+
+def test_the_worker_runs_a_nested_call_inline_and_stops_once() -> None:
+    worker = library._Worker("test-worker")
+    assert worker.run(lambda: worker.run(lambda: 5)) == 5  # from its own thread: inline, never a deadlock
+    worker.run(worker.stop)  # a stop from its own thread does not join itself
+    worker.stop()  # and a second stop is a no-op
+    assert worker.stopped
+    with pytest.raises(RuntimeError, match="closed"):
+        worker.run(lambda: 1)
+
+
+def test_a_second_acquirer_that_names_a_decider_sets_it_and_close_is_safe_twice(tmp_path: Path) -> None:
+    first = library.acquire(tmp_path / "store")
+    decider = FixedDecider(Outcome.ALLOW)
+    try:
+        assert library.acquire(tmp_path / "store", decider=decider) is first
+        assert first.decider is decider
+    finally:
+        library.release_all()
+    first.close()  # already closed by release_all: nothing to do
+
+
+def test_a_daemon_refusal_names_its_reason(rt: Path, tmp_path: Path, clean: None) -> None:
+    with Daemon(tmp_path / "s", decider=FixedDecider(Outcome.ALLOW)) as d:
+        engine = library.acquire(d.store)
+        try:
+            with pytest.raises(library.LibraryError) as refused:
+                engine.call("no-such-op")
+            assert refused.value.reason == "socket_protocol_error"
+        finally:
+            library.release_all()

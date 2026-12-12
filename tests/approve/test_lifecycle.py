@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import agentgovern
+from agentgovern.approve import lifecycle
 from agentgovern.approve.contract import Quorum, State
 from agentgovern.approve.lifecycle import (
     DECIDED_TYPE,
@@ -23,6 +24,7 @@ from agentgovern.approve.lifecycle import (
     cancel,
     commit_answer,
     consume,
+    expire_overdue,
     recover,
     target_of,
     transition,
@@ -474,3 +476,55 @@ def test_recovery_aborts_a_prepared_answer_to_deny(env: Env) -> None:
     assert got.resolution is not None
     assert (got.state, got.resolution.reason_code) == (State.DENIED, "crash_recovered")
     assert len(of_type(env, DECIDED_TYPE)) == 1  # the denial is recorded
+
+
+# ---------------------------------------------------------------- races and faults (7.C)
+
+
+def test_lazy_expiry_leaves_a_resolved_request_and_one_not_yet_due(env: Env) -> None:
+    rid = new(env)
+    record = env.store.read(rid)
+    assert record is not None
+    assert expire_overdue(env.store, record) is record  # pending and not yet due
+    assert transition(env.store, rid, "cancel")
+    cancelled = env.store.read(rid)
+    assert cancelled is not None
+    env.advance(10_000)
+    assert expire_overdue(env.store, cancelled) is cancelled  # terminal: never expired afterwards
+    assert state_of(env, rid) is State.CANCELLED
+
+
+def test_an_edge_that_loses_the_compare_and_swap_reports_it_and_writes_nothing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = new(env)
+    before = len(env.records())
+    monkeypatch.setattr(env.store, "cas_status", lambda *_a, **_k: False)
+    assert transition(env.store, rid, "cancel") is False
+    assert state_of(env, rid) is State.PENDING
+    assert len(env.records()) == before
+
+
+def test_an_abort_with_nothing_prepared_still_denies_the_request(env: Env) -> None:
+    rid = new(env)
+    result = lifecycle._aborted(env.store, rid, "tx_none", "ans_none")
+    assert result.outcome == "aborted"
+    assert state_of(env, rid) is State.DENIED
+    assert env.store.read(rid).resolution.reason_code == "crash_recovered"  # type: ignore[union-attr]
+
+
+def test_a_ledger_that_cannot_be_read_never_lets_an_approval_through(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q20 (a): no readable ``approval.decided`` record, no allow."""
+    action = make_action()
+    rid = new(env, action_identity=action_identity(action))
+    assert answer(env, rid).outcome == "committed"
+
+    def unreadable(_request_id: str) -> int:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(env.store, "decided_seq", unreadable)
+    used = consume(env.store, rid, action)
+    assert (used.allow, used.reason_code) == (False, "request_not_decisionable")
+    assert env.store.read(rid).consumed_at is None  # type: ignore[union-attr]

@@ -18,6 +18,7 @@ from agentgovern.approve.channels.terminal import principal_name
 from agentgovern.approve.claims import uniform_refusal
 from agentgovern.approve.contract import State
 from agentgovern.approve.lifecycle import transition
+from agentgovern.intake import ask as ask_module
 from agentgovern.intake.ask import AskService
 from agentgovern.service import socket as svc
 from tests.approve.channels.rig import Rig, make_rig, serve
@@ -475,3 +476,97 @@ def test_a_store_that_cannot_write_the_event_does_not_change_the_reply(
     monkeypatch.setattr(rig.store, "append_event", broken)
     assert reason(answer(rig, record.request_id, claim, "approve", tty=None)) == "claim_invalid"
     assert rig.answers.calls == []
+
+
+# ---------------------------------------------------------------------------- faults (7.C)
+
+
+def test_a_payload_that_is_not_an_object_is_a_protocol_error(rig: Rig) -> None:
+    with svc.peer_context(os.getuid()):
+        reply = rig.service.handle({"v": 1, "id": "t1", "phase": "ask", "payload": "pending"})
+    assert reason(reply) == svc.REASON_PROTOCOL
+
+
+def test_a_store_fault_inside_an_op_is_a_refusal_and_never_a_crash(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = rig.raise_request()
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(rig.store, "get", broken)
+    assert reason(rig.call("get", request_id=record.request_id)) == "approval_store_unavailable"
+
+
+@pytest.mark.req("AP-21")
+def test_an_unstructured_answer_the_store_cannot_log_gets_the_same_reply(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = rig.raise_request()
+    open_claim(rig, record.request_id)
+
+    def broken(_event: Any) -> int:
+        raise OSError("ledger down")
+
+    monkeypatch.setattr(rig.store, "append_event", broken)
+    reply = rig.call("answer", answer="approve", tty=TTY)
+    assert reason(reply) == "claim_invalid"
+    assert reply["error"]["message"] == uniform_refusal().message
+    assert rig.answers.calls == []
+
+
+@pytest.mark.req("AP-21")
+def test_a_wrong_phrase_the_store_cannot_log_is_still_refused(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = rig.raise_request()
+    claim = open_claim(rig, record.request_id)
+
+    def broken(_event: Any) -> int:
+        raise OSError("ledger down")
+
+    monkeypatch.setattr(rig.store, "append_event", broken)
+    assert (
+        reason(answer(rig, record.request_id, claim, "approve", confirmation="no")) == "confirmation_required"
+    )
+    assert rig.answers.calls == []
+    assert rig.store.read(record.request_id).state is State.PENDING  # type: ignore[union-attr]
+
+
+def test_a_ladder_that_cannot_be_read_never_withholds_the_card(tmp_path: Path) -> None:
+    def no_ladder(_record: Any) -> Any:
+        raise RuntimeError("config gone")
+
+    with make_rig(tmp_path, tiers_for=no_ladder) as made:
+        record = made.raise_request()
+        got = ok(made.call("open", request_id=record.request_id))
+        assert got["exact_time_left"] is False
+        assert "claim" in got
+
+
+def test_wait_polls_until_its_timeout_while_the_request_stays_pending(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ask_module, "_WAIT_POLL", 0.01)
+    record = rig.raise_request()
+    got = ok(rig.call("wait", request_id=record.request_id, timeout_s=0.03))
+    assert got["resolution"]["status"] == "pending"
+
+
+def test_wait_stops_polling_once_the_request_is_resolved(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_module, "_WAIT_POLL", 0.01)
+    record = rig.raise_request()
+    reads = 0
+    real_get = rig.store.get
+
+    def get_then_cancel(request_id: str) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            assert transition(rig.store, request_id, "cancel")
+        return real_get(request_id)
+
+    monkeypatch.setattr(rig.store, "get", get_then_cancel)
+    got = ok(rig.call("wait", request_id=record.request_id, timeout_s=5))
+    assert got["resolution"]["status"] == "cancelled"
