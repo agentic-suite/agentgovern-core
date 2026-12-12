@@ -1,0 +1,35 @@
+# See AP-26-01 on the request id.
+id = "AP-26-03"
+title = "approve has no --assume-approved flag: the parser refuses it and nothing is approved"
+requirements = ["AP-26"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "cli"
+argv = ["approve", "req_0000000000000000", "--assume-approved"]
+as = "alice"
+tty = true
+expect = { exit = 2 }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

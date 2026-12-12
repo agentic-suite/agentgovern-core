@@ -1,0 +1,66 @@
+# Per AP-23 and design 12.4 the loser's claim stays valid so the loser can be told who won. Open question for the owner on Q10 (a): see spoof-replay-forge-26.
+id = "AP-23-01"
+title = "Two answers, one winner: the loser is told who answered and when"
+requirements = ["AP-23"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] }, bob = { uid = 502, tty = true, roster = ["irreversible"] } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "bob"
+claim = "c2"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "bob"
+claim = "c2"
+confirmation = "right"
+arrival = { peer_uid_ok = true }
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "late", reason_code = "late", cause = "late", told = "who-and-when" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
+reason_codes = ["allow_approved", "late"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "bob"
+
+[[verdict.event_fields]]
+index = 3
+fields = { request_id = "$r1", state = "approved", winner = "bob", principal = "alice", channel = "terminal" }
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }

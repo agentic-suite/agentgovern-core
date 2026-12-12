@@ -1,0 +1,55 @@
+# The refusal leaves the request pending and the claim unused; the next answer with the right claim commits.
+id = "AP-21-12"
+title = "Only step 6 writes: a refused answer changes nothing and the right claim still answers"
+requirements = ["AP-21"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "wrong-secret"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", cause = "claim_invalid", told = "uniform" }
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1", "approval.decided.v1"]
+reason_codes = ["claim_invalid", "allow_approved"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "alice"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 2, cause = "claim_invalid", channel = "terminal" }

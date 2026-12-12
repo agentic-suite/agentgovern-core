@@ -1,0 +1,55 @@
+id = "AP-23-03"
+title = "An answer after the producer cancelled is a late-answer observation"
+requirements = ["AP-23"]
+gates = ["G7", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "cancel"
+ref = "r1"
+by = "producer"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "late", reason_code = "late", cause = "late" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.cancelled.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
+reason_codes = ["late"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "cancelled"
+
+[[verdict.event_fields]]
+index = 3
+fields = { request_id = "$r1", state = "cancelled", principal = "alice", channel = "terminal" }
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }

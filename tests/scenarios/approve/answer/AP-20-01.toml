@@ -1,0 +1,53 @@
+id = "AP-20-01"
+title = "A valid claim and an authenticated principal approve, and the approval is used once"
+requirements = ["AP-20", "AP-21"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = true, reason_code = "allow_approved" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1"]
+reason_codes = ["allow_approved", "allow_approved"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+consumed = true
+answered_by = "alice"
+
+[[verdict.event_fields]]
+index = 2
+fields = { request_id = "$r1", status = "approved", final = true, value = "approve", principal = "alice", channel = "terminal" }

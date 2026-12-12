@@ -1,0 +1,35 @@
+# A command-line flag that bypasses the card must not exist (AP-26). See AP-26-01 on the request id.
+id = "AP-26-02"
+title = "deny has no --force flag: the parser refuses it and nothing is decided"
+requirements = ["AP-26"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "cli"
+argv = ["deny", "req_0000000000000000", "--reason", "no", "--force"]
+as = "alice"
+tty = true
+expect = { exit = 2 }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
