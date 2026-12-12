@@ -893,9 +893,11 @@ def test_doctor_shows_that_the_default_roster_is_in_use(tmp_path: Path) -> None:
 
 
 def test_doctor_names_only_the_classes_that_use_the_default(tmp_path: Path) -> None:
+    from agentgovern.approve.channels.terminal import principal_name  # noqa: PLC0415
     from agentgovern.doctor import check_approval_roster  # noqa: PLC0415
 
-    user = '[approval.roster.buddy]\nmembers = ["alice"]\n[approval.class.irreversible]\nroster = "buddy"\n'
+    me = principal_name(os.getuid())  # a roster of anyone else is a warning in 0.1.0 (AP-79)
+    user = f'[approval.roster.buddy]\nmembers = ["{me}"]\n[approval.class.irreversible]\nroster = "buddy"\n'
     status, detail, _fix = check_approval_roster(doctor_ctx(tmp_path, user))
     assert status == "ok"
     assert "irreversible" not in detail
@@ -903,11 +905,13 @@ def test_doctor_names_only_the_classes_that_use_the_default(tmp_path: Path) -> N
 
 
 def test_doctor_says_so_when_every_class_has_a_configured_roster(tmp_path: Path) -> None:
+    from agentgovern.approve.channels.terminal import principal_name  # noqa: PLC0415
     from agentgovern.doctor import check_approval_roster  # noqa: PLC0415
 
+    me = principal_name(os.getuid())  # a roster of anyone else is a warning in 0.1.0 (AP-79)
     user = "".join(f'[approval.class.{name}]\nroster = "buddy"\n' for name in routing(tmp_path, USER).classes)
     status, detail, fix = check_approval_roster(
-        doctor_ctx(tmp_path, '[approval.roster.buddy]\nmembers = ["alice"]\n' + user)
+        doctor_ctx(tmp_path, f'[approval.roster.buddy]\nmembers = ["{me}"]\n' + user)
     )
     assert (status, fix) == ("ok", None)
     assert "every approval class names a configured roster" in detail

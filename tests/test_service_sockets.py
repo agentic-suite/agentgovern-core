@@ -211,6 +211,35 @@ def test_peer_uid_mismatch_rejected(rt: Path) -> None:
         srv.close()
 
 
+@pytest.mark.req("AP-79")
+def test_ap79_a_second_os_user_cannot_reach_the_daemon(rt: Path) -> None:
+    """Bob (the next uid) connects to alice's daemon: the peer check closes the connection unanswered (7.10).
+
+    The daemon serves one store for one OS user, so a peer of any other uid is refused before a frame is
+    read, and the owner's own connection still works.
+    """
+    alice, bob = os.getuid(), os.getuid() + 1
+    peers = iter([bob, alice])
+    srv = svc.Server(svc.socket_path("daemon"), uid=alice, peer_uid_fn=lambda _c: next(peers, alice))
+    srv.start()
+    stop = threading.Event()
+    t = threading.Thread(target=srv.serve_forever, args=(stop,), daemon=True)
+    t.start()
+    try:
+        with raw_conn(srv.path) as c:
+            with contextlib.suppress(OSError):
+                c.sendall(svc.encode_frame({"v": 1, "id": "1", "phase": "ping", "ctx": None, "payload": {}}))
+            with contextlib.suppress(ConnectionResetError):
+                assert svc.read_frame(c) is None
+        wait_for(lambda: srv.rejected == 1)
+        assert ping_ok(srv.path)
+        assert srv.rejected == 1
+    finally:
+        stop.set()
+        t.join()
+        srv.close()
+
+
 def test_expected_uid_injectable(rt: Path) -> None:
     srv = svc.Server(svc.socket_path("daemon"), uid=os.getuid() + 1)
     srv.start()

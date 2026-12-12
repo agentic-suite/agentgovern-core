@@ -240,6 +240,153 @@ jobs:
       - name: Scan the repository history
         run: '"$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner --verbose .'
 
+  two-users:
+    # AP-79 (7.10, design/approve-ops.md §3.4, Q4): two OS users on one host do not share a store. The
+    # unit tests inject a uid; this job uses a real second user. The runner user makes a store. The second
+    # user runs `doctor`, `pending` and a library `ask` against it: each must refuse with `store_not_owned`
+    # (exit 4 for the commands), and the store's bytes and metadata must not change (a digest taken by the
+    # owner before and after). The second user then makes their own store and `doctor` passes there.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Install agentgovern where every user can run it
+        run: |
+          set -euo pipefail
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv export --locked --no-dev --no-emit-project --format requirements-txt \
+            --output-file "$RUNNER_TEMP/requirements.txt"
+          sudo python3 -m venv /opt/agentgovern
+          sudo /opt/agentgovern/bin/pip install --require-hashes --no-deps -r "$RUNNER_TEMP/requirements.txt"
+          sudo /opt/agentgovern/bin/pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
+          /opt/agentgovern/bin/agentgovern --help > /dev/null
+      - name: Create the second user
+        run: sudo useradd --create-home --shell /bin/bash bob
+      - name: A store belongs to the user who made it
+        run: |
+          set -euo pipefail
+          ag=/opt/agentgovern/bin/agentgovern
+          py=/opt/agentgovern/bin/python
+          base="$(mktemp -d /tmp/two-users.XXXXXX)"
+          chmod 755 "$base"
+          store="$base/runner-store"
+
+          # A digest of every name, mode, owner, size, mtime and byte in the store, taken by its owner.
+          fingerprint() {
+            {
+              find "$store" -printf '%p %y %m %U %s %T@\n' | LC_ALL=C sort
+              find "$store" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+            } | sha256sum
+          }
+          # Run a command as the second user, in their own home, against the runner's store.
+          as_bob() {
+            sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$store" "$@"
+          }
+          # Run it, show what it printed, and require exit 4 and the reason code in the output.
+          expect_refused() {
+            local name="$1"
+            shift
+            local out code
+            set +e
+            out="$("$@" 2>&1)"
+            code=$?
+            set -e
+            echo "--- $name (exit $code)"
+            echo "$out"
+            if [ "$code" -ne 4 ]; then
+              echo "::error::$name exited $code, expected 4"
+              exit 1
+            fi
+            if ! grep -q 'store_not_owned' <<<"$out"; then
+              echo "::error::$name did not report store_not_owned"
+              exit 1
+            fi
+          }
+
+          # The runner user makes a store with bytes in it.
+          AGENTGOVERN_HOME="$store" "$py" - <<'PY'
+          import os
+          from pathlib import Path
+
+          from agentgovern.layout import create_file, ensure_dir, ensure_store
+
+          store = Path(os.environ["AGENTGOVERN_HOME"])
+          ensure_store(store)
+          ensure_dir(store, "ledger")
+          create_file(store / "ledger" / "seg-00000001.jsonl", b'{"seq":1}\n')
+          create_file(store / "marker", b"the runner user was here\n")
+          PY
+          before="$(fingerprint)"
+          echo "store digest before: $before"
+
+          expect_refused "doctor as the second user" as_bob "$ag" doctor --json
+          expect_refused "pending as the second user" as_bob "$ag" pending --json
+
+          # A library ask: the call is denied, with the reason, and no request is raised.
+          set +e
+          out="$(as_bob "$py" - 2>&1 <<'PY'
+          import random
+          import sys
+
+          from agentgovern import sdk
+          from agentgovern.action import Action, ActionName, Producer
+          from agentgovern.context import RunContext, new_ulid
+
+          ctx = RunContext(
+              run_id=new_ulid(1_700_000_000_000, random.Random(1)),
+              session_id="s1",
+              agent_id="agent-a",
+              harness={"name": "claude_code", "version": "1.2.3"},
+              project="/work/p",
+          )
+          action = Action.build(
+              id="call-1",
+              principal={"agent_id": "agent-a", "agent_class": "unknown"},
+              action=ActionName(domain="db", verb="drop"),
+              resource={"tool": "psql", "target": "prod", "environment": "prod", "data_class": "customer"},
+              arguments={"sql": "drop table t"},
+              ctx=ctx,
+              producer=Producer(kind="hook", name="claude", version="1"),
+          )
+          asked = sdk.ask(action, ctx)
+          print(asked.resolution.outcome, asked.resolution.reason_code, asked.has_request)
+          sys.exit(
+              4
+              if (asked.resolution.outcome, asked.resolution.reason_code, asked.has_request)
+              == ("deny", "store_not_owned", False)
+              else 1
+          )
+          PY
+          )"
+          code=$?
+          set -e
+          echo "--- library ask as the second user (exit $code)"
+          echo "$out"
+          if [ "$code" -ne 4 ]; then
+            echo "::error::the library ask was not refused with store_not_owned (exit $code)"
+            exit 1
+          fi
+
+          after="$(fingerprint)"
+          echo "store digest after:  $after"
+          if [ "$before" != "$after" ]; then
+            echo "::error::the second user changed the runner user's store"
+            exit 1
+          fi
+          AGENTGOVERN_HOME="$store" "$ag" doctor
+          [ "$(fingerprint)" = "$before" ]
+
+          # The second user makes their own store, and works in it.
+          bob_store=/home/bob/.agentgovern
+          sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$bob_store" "$py" -c \
+            'from pathlib import Path; from agentgovern.layout import ensure_store; ensure_store(Path("/home/bob/.agentgovern"))'
+          sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$bob_store" "$ag" doctor
+          [ "$(stat -c %U "$bob_store")" = bob ]
+
   no-network:
     # Skeleton: runs the suite with no network namespace access. M15 (offline proof) fills it in
     # with the egress assertions; for now it proves the suite does not need the network.

@@ -513,6 +513,7 @@ def open_ledger(  # noqa: PLR0913 - the standard way to open the store's ledger
     ``ledger`` key when it has one (1.13); with no key they are written unsigned (Q19), and a key that
     cannot be used fails closed.
     """
+    layout.check_store_owner(store)  # AP-79: before any key or record of another user's store is read
     if checkpoint_signer is None:
         from agentgovern.record.sign.checkpoints import ledger_checkpoint_signer  # noqa: PLC0415 - lazy
 

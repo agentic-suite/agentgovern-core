@@ -9,6 +9,9 @@ Rules:
   (``O_CREAT | O_EXCL``), under a restrictive umask, and the mode is verified with ``stat``.
   M0 creates ``logs/``, ``registry/`` and ``install/`` eagerly; every other directory is
   created lazily by the milestone that uses it.
+- One store belongs to one OS user: the user that owns its directory. A store owned by another uid
+  is refused with ``store_not_owned`` before anything in it is read or written (AP-79, 0.1.0).
+  Nothing is changed to make it work: no chown, no chmod, no fallback to another store.
 - Existing modes are never changed. ``check_modes`` reports loose or foreign-owned entries with
   the exact ``chmod`` line, and the caller decides (``doctor`` warns, RE-6).
 - A path component derived from an identifier must match ``^[a-zA-Z0-9_-]+$`` first.
@@ -149,6 +152,53 @@ def _unwritable(path: Path, why: str) -> AgentgovernError:
     )
 
 
+#: What to do about ``store_not_owned``: the one store every user can make for themselves (AP-79).
+OWN_STORE_FIX = "Use your own store with `export AGENTGOVERN_HOME=~/.agentgovern`"
+
+
+def _owner_label(uid: int) -> str:
+    """``uid 501 (alice)``, or ``uid 501`` when the uid has no name."""
+    try:
+        import pwd  # noqa: PLC0415 - POSIX only
+
+        return f"uid {uid} ({pwd.getpwuid(uid).pw_name})"
+    except (ImportError, KeyError, OverflowError):
+        return f"uid {uid}"
+
+
+def store_owner_error(store: Path, uid: int | None = None) -> AgentgovernError | None:
+    """``store_not_owned`` when the store directory exists and another uid owns it, else ``None``.
+
+    ``uid`` is the caller's uid; it defaults to the process uid, and tests pass one. A store that is not
+    there, or not a directory, is not this check's to report. root is one more uid: it may run its own
+    store and is refused another user's (AP-79). Nothing is read or changed.
+    """
+    caller = _current_uid() if uid is None else uid
+    try:
+        info = store.stat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid == caller:
+        return None
+    return AgentgovernError(
+        "store_not_owned",
+        what=f"The store {store} belongs to {_owner_label(info.st_uid)}, not to you (uid {caller})",
+        now="Nothing was read or written",
+        next_step=OWN_STORE_FIX,
+    )
+
+
+def check_store_owner(store: Path, uid: int | None = None) -> None:
+    """Raise ``store_not_owned`` (exit 4) when another uid owns the store directory (AP-79).
+
+    Every path that opens or creates a store runs this first: :func:`ensure_store`, :func:`ensure_dir`,
+    ``verify``, ``doctor``, the approve commands and the library.
+    """
+    error = store_owner_error(store, uid)
+    if error is not None:
+        raise error
+
+
 def _expected_ok(path: Path, want: int) -> bool:
     return stat.S_IMODE(path.lstat().st_mode) == want
 
@@ -198,11 +248,13 @@ def _require_dir(path: Path) -> bool:
     return True
 
 
-def ensure_store(store: Path) -> None:
+def ensure_store(store: Path, *, uid: int | None = None) -> None:
     """Create the store and the M0 directories if missing; existing entries are left as they are.
 
-    The store and every directory below it must be real directories: a symbolic link is refused.
+    The store and every directory below it must be real directories: a symbolic link is refused. A store
+    another uid owns is refused first with ``store_not_owned`` (AP-79); ``uid`` is the caller's, for tests.
     """
+    check_store_owner(store, uid)
     if _require_dir(store):
         if not os.access(store, os.W_OK | os.X_OK):
             raise _unwritable(store, "it is not writable")
@@ -219,8 +271,11 @@ def ensure_store(store: Path) -> None:
         ensure_dir(store, name)
 
 
-def ensure_dir(store: Path, name: str) -> Path:
-    """Create one known store directory lazily and return its path. A symbolic link is refused."""
+def ensure_dir(store: Path, name: str, *, uid: int | None = None) -> Path:
+    """Create one known store directory lazily and return its path. A symbolic link is refused.
+
+    A store another uid owns is refused with ``store_not_owned`` (AP-79).
+    """
     if name not in STORE_DIRS:
         raise AgentgovernError(
             "identifier_invalid",
@@ -228,6 +283,7 @@ def ensure_dir(store: Path, name: str) -> Path:
             now="Nothing was created",
             next_step="Use one of the directory names in PRD 14 §10a",
         )
+    check_store_owner(store, uid)
     _require_dir(store)
     path = store / name
     if not _require_dir(path):

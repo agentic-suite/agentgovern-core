@@ -24,7 +24,7 @@ from typing import Literal
 from agentgovern.clock import Clock, SystemClock, TimeGuard
 from agentgovern.config import SYSTEM_PATH, EffectiveConfig, load_default
 from agentgovern.errors import AgentgovernError, ExitCode
-from agentgovern.layout import StoreResolution, check_modes, resolve_store
+from agentgovern.layout import OWN_STORE_FIX, StoreResolution, check_modes, resolve_store, store_owner_error
 from agentgovern.redact import DEFAULT
 from agentgovern.service.socket import runtime_dir_path
 
@@ -38,6 +38,10 @@ MIN_FREE_BYTES = 100 * 1024 * 1024
 SUPPORTED_PYTHON = ((3, 11), (3, 13))
 INTERNAL_DETAIL = "internal error in check"
 INTERNAL_FIX = "Run agentgovern doctor again; if it repeats, report a bug and do not paste secrets"
+#: Checks that read inside the store. They do not run when another OS user owns it (AP-79).
+READS_STORE = frozenset(
+    {"store.modes", "keys.files", "keys.ledger", "ledger.chain", "clock.skew", "hooks.claude_code.drift"}
+)
 
 
 @dataclass(frozen=True)
@@ -116,12 +120,15 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
 ) -> DoctorContext:
     """Resolve the store, load the config (keeping the error) and the runtime directory path."""
     store = resolve_store(flag=flag, env=env, cwd=cwd, home=home)
+    uid = os.getuid()
     config: EffectiveConfig | None = None
-    error: AgentgovernError | None = None
-    try:
-        config = load_default(cwd=cwd, home=home, env=env, flags={}, home_flag=flag, system=system)
-    except AgentgovernError as exc:
-        error = exc
+    # AP-79: a store another user owns is not read, so its config is not loaded; ``store.owner`` says why.
+    error: AgentgovernError | None = store_owner_error(store.path, uid)
+    if error is None:
+        try:
+            config = load_default(cwd=cwd, home=home, env=env, flags={}, home_flag=flag, system=system)
+        except AgentgovernError as exc:
+            error = exc
     return DoctorContext(
         store=store,
         env=env,
@@ -131,7 +138,7 @@ def build_context(  # noqa: PLR0913 - every input is an injected fact about the 
         config=config,
         config_error=error,
         runtime_dir=runtime_dir_path(dict(env)),
-        uid=os.getuid(),
+        uid=uid,
         python=(sys.version_info.major, sys.version_info.minor),
         platform=sys.platform,
         managed_dirs=managed_dirs,
@@ -160,6 +167,8 @@ def _nearest_existing(path: Path) -> Path:
 
 def check_config(ctx: DoctorContext) -> Outcome:
     if ctx.config_error is not None:
+        if ctx.config_error.reason == "store_not_owned":
+            return "fail", ctx.config_error.message, OWN_STORE_FIX
         return (
             "fail",
             ctx.config_error.message,
@@ -171,6 +180,16 @@ def check_config(ctx: DoctorContext) -> Outcome:
 
 def check_store_resolved(ctx: DoctorContext) -> Outcome:
     return "ok", f"{ctx.store.path} ({ctx.store.source})", None
+
+
+def check_store_owned(ctx: DoctorContext) -> Outcome:
+    """One store belongs to one OS user: the owner of its directory (AP-79, ``store_not_owned``)."""
+    error = store_owner_error(ctx.store.path, ctx.uid)
+    if error is not None:
+        return "fail", f"store_not_owned: {error.message}", OWN_STORE_FIX
+    if not ctx.store.path.is_dir():
+        return "ok", "not created yet; the user who creates it owns it", None
+    return "ok", f"{ctx.store.path} is owned by you (uid {ctx.uid})", None
 
 
 def check_store_writable(ctx: DoctorContext) -> Outcome:
@@ -567,6 +586,21 @@ def check_approval_roster(ctx: DoctorContext) -> Outcome:
         )
     except AgentgovernError as exc:
         return "fail", exc.message, "Correct the roster in the user config, then run agentgovern doctor again"
+    from agentgovern.approve.channels.terminal import principal_name  # noqa: PLC0415
+
+    me = principal_name(ctx.uid)
+    others = sorted(
+        {m for k in routing.classes.values() for t in k.tiers if not t.default for m in t.members} - {me}
+    )
+    if others:  # AP-79: in 0.1.0 only the store owner reaches the daemon, so these people can never answer
+        return (
+            "warn",
+            f"a roster names {', '.join(f'`{m}`' for m in others)}, who can never answer in 0.1.0: only the "
+            f"store owner `{me}` reaches the daemon, so a request that waits on them expires to deny "
+            "(single-principal store, AP-79)",
+            f"Name `{me}` on the roster, or remove the others; approvers other than the store owner come "
+            "after 0.1.0",
+        )
     using = sorted(k.name for k in routing.classes.values() if k.tiers[0].default)
     if not using:
         return "ok", "every approval class names a configured roster", None
@@ -592,6 +626,12 @@ CHECKS: tuple[Check, ...] = (
         20,
         "Shows which store is in use and why, so you never edit the wrong one.",
         check_store_resolved,
+    ),
+    Check(
+        "store.owner",
+        25,
+        "One store belongs to one OS user; a store another user owns is never read or written.",
+        check_store_owned,
     ),
     Check(
         "store.writable", 30, "Records can only be kept if the store can be written.", check_store_writable
@@ -690,7 +730,11 @@ def _clean(text: str) -> str:
 def run_checks(ctx: DoctorContext, checks: Sequence[Check] = CHECKS) -> list[CheckResult]:
     """Run ``checks`` in ``order``. Never raises; every string is redacted."""
     results: list[CheckResult] = []
+    foreign = store_owner_error(ctx.store.path, ctx.uid) is not None
     for check in sorted(checks, key=lambda c: c.order):
+        if foreign and check.id in READS_STORE:
+            results.append(CheckResult(check.id, "warn", "not run: the store belongs to another user", None))
+            continue
         try:
             status, detail, fix = check.fn(ctx)
         except Exception:  # a check must never take doctor down or leak its error

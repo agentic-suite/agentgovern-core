@@ -322,11 +322,8 @@ def _check_delivery(channel: Channel, card: Card) -> list[str]:
 
 
 def _check_gate(channel: Channel) -> list[str]:
-    stranger = PeerInfo(uid=-1, tty=TtyAttestation("/dev/null", False))
     if channel.can_answer is not True:
-        if authenticate_answer(channel, _GARBAGE, stranger) is not None:
-            return ["a channel that cannot answer produced a principal"]
-        return []
+        return []  # ``authenticate_answer`` never asks a channel that cannot answer (§13)
     check = getattr(channel, "authenticate", None)
     if not callable(check):
         return ["a channel that can answer has no authenticate"]

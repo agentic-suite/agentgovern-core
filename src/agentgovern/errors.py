@@ -357,6 +357,7 @@ config_ambiguous | USAGE | Two config sources disagree
 config_secret_literal | USAGE | A config value looks like a secret; use a reference
 store_mode_loose | FAIL_CLOSED | A store file or directory has loose permissions
 store_unwritable | FAIL_CLOSED | The store cannot be written
+store_not_owned | FAIL_CLOSED | The store belongs to another OS user, so nothing in it is read or written
 store_ambiguous | FAIL_CLOSED | More than one store location matched
 socket_peer_rejected | FAIL_CLOSED | The socket peer is not the owning user
 socket_frame_too_large | FAIL_CLOSED | A socket frame exceeded the size limit

@@ -199,7 +199,9 @@ def _resolve(store: Path | None, env: Mapping[str, str]) -> Path:
 def load_settings(store: Path, env: Mapping[str, str]) -> Settings:
     """The settings of ``store``: its config layered like every other command (PRD 16)."""
     from agentgovern.config import load_default  # noqa: PLC0415
+    from agentgovern.layout import check_store_owner  # noqa: PLC0415
 
+    check_store_owner(store)  # AP-79: nothing in another user's store is read
     config = load_default(cwd=Path.cwd(), home=Path.home(), env=env, flags={}, home_flag=store).config
     return Settings.from_config(config)
 

@@ -55,6 +55,7 @@ __all__ = [
     "confirmation_phrase",
     "needs_deny_reason",
     "needs_typed_confirmation",
+    "no_terminal",
     "require_interactive",
     "require_structured_answer",
 ]
@@ -168,14 +169,19 @@ def require_interactive(stdin: object, stdout: object, *, needs_typing: bool = F
     """
     if _is_tty(stdin) and _is_tty(stdout):
         return
+    raise no_terminal(needs_typing=needs_typing)
+
+
+def no_terminal(*, needs_typing: bool = False) -> AgentgovernError:
+    """The refusal :func:`require_interactive` raises when stdin or stdout is not a terminal."""
     if needs_typing:
-        raise AgentgovernError(
+        return AgentgovernError(
             "confirmation_required",
             what="This answer needs a typed confirmation or a reason, and there is no terminal to type it in",
             now="Nothing was decided and the request is still pending",
             next_step="Run `agentgovern pending` in a terminal and answer there",
         )
-    raise AgentgovernError(
+    return AgentgovernError(
         "human_approval_required",
         what="Approving or denying needs a terminal for both input and output",
         now="Nothing was decided and the request is still pending",

@@ -58,6 +58,7 @@ T = TypeVar("T")
 _CLOCK = SystemClock()
 _REMOTE_TIMEOUT = 5.0
 _LOCKED = "ledger_locked"
+_NOT_OWNED = "store_not_owned"
 
 
 class LibraryError(Exception):
@@ -173,6 +174,8 @@ class Library:
             try:
                 pipeline = self._open()
             except AgentgovernError as err:
+                if err.reason == _NOT_OWNED:  # AP-79: say whose store it is, not a generic sink failure
+                    raise LibraryError(_NOT_OWNED, err.message) from err
                 if err.reason != _LOCKED:
                     raise LibraryError("audit_sink_error", err.reason) from err
                 self._remote = True  # another process (the daemon) is the writer

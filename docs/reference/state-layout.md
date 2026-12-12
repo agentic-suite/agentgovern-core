@@ -17,6 +17,41 @@ In M0 no command accepts `--home`, so level 1 is not reachable from the command 
 
 `doctor` shows the chosen path and its source in the `store.resolved` check.
 
+## One store, one OS user
+
+A store belongs to the OS user that owns its directory (AP-79). Only that user's processes open it, write it, serve it or answer its requests. Two users on one host each have their own store. This is the 0.1.0 shape. Several people sharing one store through the daemon come after 0.1.0.
+
+Every command that opens or creates a store checks the owner first. If the store directory exists and its owner is not the user running the command, the command stops with `store_not_owned` (exit 4), before it reads or writes anything:
+
+```
+The store /srv/app/.agentgovern belongs to uid 501 (alice), not to you (uid 502). Nothing was read or written. Use your own store with `export AGENTGOVERN_HOME=~/.agentgovern`.
+```
+
+The owner's name comes from the password database; if the uid has none, only the uid is shown. The check changes nothing on disk: no `chown`, no `chmod`, and no fallback to another store. Which commands check:
+
+| Path | Where |
+|---|---|
+| Creating or opening a store, or one of its directories | `ensure_store`, `ensure_dir`: `init`, the registry, the ledger writer, the approval store, the library (`ask`, `evaluate`) |
+| Reading a store | `verify`, `rejects`, `audit query`, and every command that loads policy settings (`policy check`, `posture`, `explain`, `policy sign`, `policy init`) |
+| Approval commands | `pending`, `approve`, `deny`, before the daemon is asked anything |
+| `doctor` | the `store.owner` check (below) |
+
+root is one more uid. root may use its own store, and root opening another user's store is refused too, so `sudo agentgovern ...` cannot read or answer for another user. Use `sudo -u <owner>` instead.
+
+### Two users on one host
+
+The store choice above can send two users to one store. Three ways it happens, and the fix for each:
+
+| Case | Why they meet | Fix for the second user |
+|---|---|---|
+| A shared checkout | both work in `/srv/app`, which holds `.agentgovern/`, so level 3 picks it for both | `export AGENTGOVERN_HOME=~/.agentgovern`, or pass `--home ~/.agentgovern` |
+| An explicit path | `--home` or `AGENTGOVERN_HOME` names another user's store | point it at a directory you own |
+| `sudo` | root's uid is not the owner's | run as the owner |
+
+The first user keeps `.agentgovern/` in the checkout; the second works in their own store. Neither store holds anything of the other's. The daemon socket is per user too (see [Sockets and the runtime directory](#sockets-and-the-runtime-directory)), and every connection must come from the daemon's own uid. The terminal answers only for the OS user and a TTY that user owns ([channels.md](channels.md#who-can-answer-in-010)).
+
+Proved two ways: unit tests inject the uid on every open path (`tests/test_store_owner.py`), and the `two-users` job in `.github/workflows/ci.yml` makes a real second Linux user try to use the first user's store.
+
 ## Directory tree
 
 Every directory is `0700` and every file is `0600`.
@@ -58,6 +93,7 @@ The log never holds content or secrets. Every line is redacted first.
 |---|---|---|---|
 | `config.loads` | config loads; shows the digest | | config error; shows its message |
 | `store.resolved` | shows path and source | | |
+| `store.owner` | the store is yours, or does not exist yet | | another uid owns the store (`store_not_owned`); gives the `export AGENTGOVERN_HOME=~/.agentgovern` line. The checks that read inside the store (`store.modes`, `keys.files`, `keys.ledger`, `ledger.chain`, `clock.skew`, `hooks.claude_code.drift`) are shown as `warn` with "not run" and the config is not loaded, so nothing of the other user's store is read |
 | `store.writable` | writable, or not created yet and the nearest existing parent is writable | | exists and is not a directory; not writable; parent not writable |
 | `store.modes` | every entry is owner-only and owned by you (or the store does not exist yet) | entries with a loose mode or another owner; gives the `chmod` line | |
 | `store.disk_free` | at least 100 MiB free | less than 100 MiB | |
@@ -65,6 +101,7 @@ The log never holds content or secrets. Every line is redacted first.
 | `clock.skew` | no high-water mark yet, or the wall clock is within the tolerance | high-water file unreadable; wall clock behind the mark by more than `clock.skew_tolerance_s` (default 60 s) | |
 | `python.version` | 3.11 to 3.13 | newer than 3.13 | older than 3.11 |
 | `os.supported` | macOS or Linux | | any other platform |
+| `approve.roster` | every class has a roster of the store owner, or the default roster | a roster names someone other than the store owner, who can never answer in 0.1.0; those requests expire to deny | the approval config does not load or is invalid |
 
 A `warn` exits 0. Any `fail` exits 4.
 

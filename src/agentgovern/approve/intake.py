@@ -456,11 +456,9 @@ class ApprovalIntake:
     # ------------------------------------------------------------------ building
 
     def _route(self, klass: str) -> ClassRouting:
-        route = self._routing.classes.get(klass)
-        if route is None:
-            self._routing.validate(klass)  # names the class and raises config_invalid
-            raise AssertionError("validate accepted a class the routing does not hold")  # pragma: no cover
-        return route
+        """The class's routing. Both callers run ``validate`` first (IN-65), which raises ``config_invalid``
+        for a class the routing does not hold."""
+        return self._routing.classes[klass]
 
     def _body(
         self, action: Action, ctx: RunContext, source: TrustSource, deadlines: Deadlines

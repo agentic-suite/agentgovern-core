@@ -152,6 +152,7 @@ An exit of "by outcome" means the decision decides the exit code.
 | <a id="config_secret_literal"></a>`config_secret_literal` | 2 `USAGE` | A config value looks like a secret; use a reference |
 | <a id="store_mode_loose"></a>`store_mode_loose` | 4 `FAIL_CLOSED` | A store file or directory has loose permissions |
 | <a id="store_unwritable"></a>`store_unwritable` | 4 `FAIL_CLOSED` | The store cannot be written |
+| <a id="store_not_owned"></a>`store_not_owned` | 4 `FAIL_CLOSED` | The store belongs to another OS user, so nothing in it is read or written |
 | <a id="store_ambiguous"></a>`store_ambiguous` | 4 `FAIL_CLOSED` | More than one store location matched |
 | <a id="socket_peer_rejected"></a>`socket_peer_rejected` | 4 `FAIL_CLOSED` | The socket peer is not the owning user |
 | <a id="socket_frame_too_large"></a>`socket_frame_too_large` | 4 `FAIL_CLOSED` | A socket frame exceeded the size limit |
