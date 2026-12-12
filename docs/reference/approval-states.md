@@ -143,7 +143,7 @@ All are written through the one ledger. Types are in [events.md](events.md).
 | `approval.flood` (v2) | One per flood trip |
 | `approval.answer-rejected` | An answer failed a step of the pipeline |
 | `approval.late-answer` | An answer arrived after the request was resolved or expired |
-| `approval.job-lost` | The bus lost a job (queue overflow or an unreadable job file) |
+| `approval.job-lost` | The bus lost a job (queue overflow, an unreadable job file, a failed publish or a job for an unknown request); written as `job-lost.v2` |
 | `illegal-transition-rejected` | See above |
 
 `approval.requested` carries `request_id`, `action_identity`, `class`, `tier`, `expires_at`, `reason_code`, `criticality`, `matched_rule` and `clamp`. `clamp` is `null`, or the producer's requested deadline, the one applied and the floor and ceiling when a producer deadline was moved.

@@ -144,10 +144,10 @@ Delivery, warnings and digests travel as jobs on a bus. Both buses carry the sam
 
 | Bus | Behaviour |
 |---|---|
-| `InProcBus` | A bounded queue (default 1,024). An overflow is a loss and writes `approval.job-lost` with cause `overflow`. It does not survive a restart. |
-| `SpoolBus` | One file per job in `spool/jobs`, with a `done/` directory. The job is on disk before it is visible. A single owner holds `locks/jobs.lock`; a second owner refuses to start (`bus_locked`). A job is at most 4,096 bytes. An unreadable job file is a loss (`unreadable`). |
+| `InProcBus` | A bounded queue (default 1,024). An overflow is a loss and writes `approval.job-lost.v2` with cause `overflow`. It does not survive a restart. |
+| `SpoolBus` | One file per job in `spool/jobs`, with a `done/` directory. The job is on disk before it is visible. A single owner holds `locks/jobs.lock`; a second owner refuses to start (`bus_locked`). A job is at most 4,096 bytes. An unreadable job file is a loss (`unreadable`), and so is a publish that fails (`publish_failed`). |
 
-`consume_once` makes every job idempotent. A request in a terminal state, a stale tier or a delivery already made is a no-op. An unknown request is a loss. A `digest` is handled even when the request is terminal. A redelivered job after a crash changes nothing.
+`consume_once` makes every job idempotent. A request in a terminal state, a stale tier or a delivery already made is a no-op. An unknown request is a loss (`request_unknown`), written once per request and job kind while the stage runs. A `digest` is handled even when the request is terminal. A redelivered job after a crash changes nothing.
 
 ### Delivery retry and failover
 

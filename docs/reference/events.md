@@ -21,6 +21,7 @@ is a new type; old types stay readable.
 | `agentgovern.approval.flood.v2` | 0.1.0 | no | `key`, `burst`, `per_minute`, `window_s`, `at` | Approval requests exceeded the flood limit: one event per trip (§16.3). |
 | `agentgovern.approval.handoff.v1` | 0.1.0 | no | none | An approval was handed to another approver. |
 | `agentgovern.approval.job-lost.v1` | 0.1.0 | yes | `cause` | A bus job was lost: an unreadable job file or a queue overflow (§17.3, AP-95). |
+| `agentgovern.approval.job-lost.v2` | 0.1.0 | yes | `cause`, `detail` | A bus job was lost: unreadable, queue overflow, failed publish or unknown request (§17.3, AP-95). |
 | `agentgovern.approval.late-answer.v1` | 0.1.0 | no | `request_id`, `state`, `decided_at` | An answer arrived after the request was resolved or expired (§12.4, AP-23). |
 | `agentgovern.approval.needs-changes.v1` | 0.1.0 | no | none | An approver asked for changes. |
 | `agentgovern.approval.requested.v1` | 0.1.0 | no | none | An approval was requested. |
