@@ -260,7 +260,9 @@ jobs:
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           uv export --locked --no-dev --no-emit-project --format requirements-txt \
             --output-file "$RUNNER_TEMP/requirements.txt"
-          sudo python3 -m venv /opt/agentgovern
+          # A supported interpreter (UV_PYTHON), installed where the second user can run it: the runner's
+          # own python3 is outside requires-python.
+          sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" venv --seed --python "$UV_PYTHON" /opt/agentgovern
           sudo /opt/agentgovern/bin/pip install --require-hashes --no-deps -r "$RUNNER_TEMP/requirements.txt"
           sudo /opt/agentgovern/bin/pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
           /opt/agentgovern/bin/agentgovern --help > /dev/null

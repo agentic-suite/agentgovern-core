@@ -11,6 +11,7 @@ Run one with ``pytest tests/scenarios/approve/test_catalogue.py -k AP-3-01``.
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -48,6 +49,11 @@ FOUND = discover()
 def test_scenario(found: Case | ScenarioError, tmp_path: Path) -> None:
     if isinstance(found, ScenarioError):
         pytest.fail(str(found), pytrace=False)
+    cast = found.scenario.cast
+    owner_uid = cast.people[cast.owner].uid
+    taken = [name for name, p in cast.people.items() if p.uid == os.getuid() and p.uid != owner_uid]
+    if taken:  # the suite runs as that uid (root under `unshare -r`), so the store is theirs, not the owner's
+        pytest.skip(f"the suite runs as uid {os.getuid()}, which the cast gives to {taken[0]}")
     played = play(found.scenario, tmp_path, found.corpus, case_id=found.id)
     assert played.ok, played.report()
 
