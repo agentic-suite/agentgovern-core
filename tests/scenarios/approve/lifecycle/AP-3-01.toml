@@ -1,0 +1,62 @@
+id = "AP-3-01"
+title = "An unanswered irreversible request expires and the call is denied"
+requirements = ["AP-3", "AP-6"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 240
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "human_approval_timeout" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+reason_codes = ["human_approval_timeout"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+consumed = false
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "expired"
+reason_code = "human_approval_timeout"
+retryable = false
+rescope_hint = true

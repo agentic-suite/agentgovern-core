@@ -1,0 +1,55 @@
+id = "illegal-transitions-29"
+title = "A raw transition from flood_denied to expired is rejected and recorded"
+requirements = ["AP-1"]
+gates = ["G7", "G30"]
+blocker = "illegal-transitions"
+# Graph version 1 has no edge from flood_denied to expired. The lifecycle refuses it, changes nothing and writes one
+# illegal-transition-rejected. The request stays flood_denied.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.flood" = { burst = 1, per_minute = 1, window_s = 30 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf cache" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "transition"
+ref = "r2"
+to = "expired"
+expect = { accepted = false }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "illegal-transition-rejected.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { from = "flood_denied", graph_version = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "flood_denied"

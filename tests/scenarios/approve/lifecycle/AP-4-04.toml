@@ -1,0 +1,54 @@
+id = "AP-4-04"
+title = "A producer deadline past the ceiling is clamped to the ceiling and the clamp is recorded"
+requirements = ["AP-4"]
+gates = [""]
+blocker = ""
+# The producer asks for 31 days (2678400 s). The irreversible ceiling is 300 s, the floor 120 s.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", expires_at = "2026-02-01T00:00:00+00:00" }
+arguments = { command = "rm -rf build" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 240
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { expires_at = "2026-01-01T00:05:00+00:00", clamp = { requested_s = 2678400, applied_s = 300, bound = "ceiling", floor_s = 120, ceiling_s = 300 } }
+
+[[verdict.event_fields]]
+index = 4
+fields = { decided_at = "2026-01-01T00:05:00+00:00" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"

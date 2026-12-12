@@ -1,0 +1,47 @@
+id = "AP-6-04"
+title = "Resolution of a cancelled request"
+requirements = ["AP-6", "AP-7"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "cancel"
+ref = "r1"
+by = "producer"
+expect = { accepted = true }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "request_cancelled" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.cancelled.v1",
+]
+reason_codes = ["request_cancelled"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "cancelled"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "cancelled"
+reason_code = "request_cancelled"
+retryable = false
+rescope_hint = true

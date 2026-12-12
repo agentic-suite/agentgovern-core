@@ -1,0 +1,54 @@
+id = "AP-5-02"
+title = "A warning overdue at start fires once with the scheduler-recovered marker"
+requirements = ["AP-5", "AP-4"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "jump"
+seconds = 250
+
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "advance"
+seconds = 1
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { marker = "scheduler-recovered" }
+
+[[verdict.event_fields]]
+index = 3
+fields = { kind = "warn", channel = "terminal" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

@@ -1,0 +1,73 @@
+id = "AP-1-06"
+title = "An answer after expiry is a late-answer and approves nothing"
+requirements = ["AP-1", "AP-3"]
+gates = ["G7"]
+blocker = ""
+# The claim was opened while the request was pending, so the answer reaches step 4.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "advance"
+seconds = 300
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, cause = "late", reason_code = "late" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+  "approval.late-answer.v1",
+  "approval.answer-rejected.v1",
+]
+reason_codes = ["late"]
+
+[[verdict.event_fields]]
+index = 3
+fields = { state = "expired", principal = "alice", channel = "terminal" }
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 4, cause = "late", principal = "alice" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "expired"
+reason_code = "human_approval_timeout"
+retryable = false
+rescope_hint = true

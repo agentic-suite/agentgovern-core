@@ -1,0 +1,52 @@
+id = "AP-6-05"
+title = "Resolution of a flood-denied request"
+requirements = ["AP-6", "AP-1"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.flood" = { burst = 1, per_minute = 1, window_s = 30 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf cache" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "consume"
+ref = "r2"
+args = "same"
+expect = { allow = false, reason_code = "flood_throttled" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.flood.v2",
+]
+reason_codes = ["flood_throttled"]
+
+[[verdict.requests]]
+ref = "r2"
+state = "flood_denied"
+
+[[verdict.resolutions]]
+ref = "r2"
+status = "flood_denied"
+reason_code = "flood_throttled"
+retryable = false
+rescope_hint = true

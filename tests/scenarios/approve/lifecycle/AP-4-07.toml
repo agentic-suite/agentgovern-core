@@ -1,0 +1,28 @@
+id = "AP-4-07"
+title = "A producer deadline inside the floor and the ceiling is kept"
+requirements = ["AP-4"]
+gates = [""]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", expires_at = "2026-01-01T00:03:20+00:00" }
+arguments = { command = "rm -rf build" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { expires_at = "2026-01-01T00:03:20+00:00" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

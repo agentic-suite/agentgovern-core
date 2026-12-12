@@ -1,0 +1,49 @@
+id = "AP-1-02"
+title = "A request answered with a deny ends denied"
+requirements = ["AP-1"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "deny"
+claim = "c1"
+reason = "not this one"
+expect = { accepted = true, reason_code = "deny_denied" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.decided.v1",
+]
+reason_codes = ["deny_denied"]
+
+[[verdict.event_fields]]
+index = 1
+fields = { status = "denied", final = true, principal = "alice", reason_code = "deny_denied", graph_version = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "denied"
+answered_by = "alice"
