@@ -155,6 +155,8 @@ What the design does against it in 0.1.0:
 - An approval counts only if the ledger holds its final `approval.decided` record ([approval states](approval-states.md#binding-and-single-use)). A flipped store row alone is a deny.
 - A typed confirmation is required for the `irreversible` class.
 
+The same user can also void the approver's claim. `open` takes no TTY attestation, and a re-open revokes the earlier unused claim of that request (Q10), so a process of that user that calls `open` makes the approver's answer fail as `revoked_claim`. Nothing is approved by it; the approver opens the request again. A TTY check on `open` would not stop it, for the reason above (owner decision 2026-12-11, M7-CR-5).
+
 What stops it: OS-user separation. Run the agent as another user (`run --user`). That is the 0.1.1 and later answer, together with the T2 and T3 channels.
 
 ## Differs from the design
