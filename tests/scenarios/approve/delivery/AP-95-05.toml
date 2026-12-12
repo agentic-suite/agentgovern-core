@@ -1,0 +1,54 @@
+id = "AP-95-05"
+title = "A failed publish writes one job-lost.v2 event and the request stays answerable"
+requirements = ["AP-95", "AP-44"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "lose-job"
+kind = "deliver"
+cause = "publish-failed"
+
+# The store still holds the request, so a person can still answer it.
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+expect = { accepted = true, status = "approved" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.job-lost.v2",
+  "approval.decided.v1",
+]
+
+[[verdict.event_fields]]
+index = 1
+fields = { cause = "publish_failed", kind = "deliver" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "alice"

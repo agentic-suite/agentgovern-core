@@ -1,0 +1,41 @@
+id = "AP-95-06"
+title = "A job for an unknown request writes one job-lost.v2 event per request and kind"
+requirements = ["AP-95"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The same unknown request, the same kind, lost twice: one event (a redelivered job must not
+# write one event per delivery).
+[[steps]]
+do = "lose-job"
+kind = "deliver"
+cause = "request-unknown"
+
+[[steps]]
+do = "lose-job"
+kind = "deliver"
+cause = "request-unknown"
+
+# A different kind for the same request is a different key: a second event.
+[[steps]]
+do = "lose-job"
+kind = "warn"
+cause = "request-unknown"
+
+[verdict]
+events = [
+  "approval.job-lost.v2",
+  "approval.job-lost.v2",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { cause = "request_unknown", kind = "deliver" }
+
+[[verdict.event_fields]]
+index = 1
+fields = { cause = "request_unknown", kind = "warn" }

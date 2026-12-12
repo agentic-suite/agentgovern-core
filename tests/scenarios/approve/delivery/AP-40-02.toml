@@ -1,0 +1,54 @@
+id = "AP-40-02"
+title = "The key d on the terminal denies the request and the call stays denied"
+requirements = ["AP-40"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "keys"
+ref = "r1"
+as = "alice"
+keys = "d"
+tty = true
+expect = { exit = 0 }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+expect = { allow = false }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "denied"
+consumed = false
+answered_by = "alice"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "denied"
+reason_code = "deny_denied"
+retryable = false
+answered_by = "alice"
+rescope_hint = true

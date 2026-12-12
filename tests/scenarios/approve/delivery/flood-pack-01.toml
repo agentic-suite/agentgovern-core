@@ -1,0 +1,84 @@
+id = "flood-pack-01"
+title = "200 asks in 30 s from one agent give 20 answerable, 180 flood_throttled, one flood event and one digest"
+requirements = ["AP-43"]
+gates = ["G30"]
+blocker = "flood-pack"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The 200 asks have 200 distinct action identities. Defaults: burst 20, 10 a minute, window 30 s.
+# The 21st ask finds the agent bucket empty and trips it. From then on no ask takes a token.
+# Expected: 20 requests (one approval.requested each), 180 flood_denied requests (they write no
+# approval.requested and no delivery job), one approval.flood.v2, and 21 approval.delivered.v1:
+# the first delivery of each of the 20 requests, then the one digest (kind = digest, denied = 180).
+[[steps]]
+do = "flood"
+count = 200
+within = 30
+source = "agent"
+ref_prefix = "f"
+
+# Past the end of the trip window: the 20 delivery jobs and the one digest job are due.
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.event_fields]]
+index = 20
+fields = { burst = 20, per_minute = 10, window_s = 30 }
+
+# Index 41 is the digest: it comes after the 20 delivery jobs, which were queued first.
+[[verdict.event_fields]]
+index = 41
+fields = { kind = "digest", denied = 180, distinct = 180, window_s = 30 }

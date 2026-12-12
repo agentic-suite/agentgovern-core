@@ -1,0 +1,54 @@
+id = "AP-40-01"
+title = "The key a on the terminal approves a request that needs only a keypress"
+requirements = ["AP-40"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "keys"
+ref = "r1"
+as = "alice"
+keys = "a"
+tty = true
+expect = { exit = 0 }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+expect = { allow = true, reason_code = "allow_approved" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+consumed = true
+answered_by = "alice"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "approved"
+reason_code = "allow_approved"
+retryable = false
+answered_by = "alice"
+rescope_hint = false

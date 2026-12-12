@@ -1,0 +1,55 @@
+id = "AP-40-06"
+title = "Without a terminal, pending prints JSON and exits 5 while a request waits, 0 when none does"
+requirements = ["AP-40", "AP-26"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# Nothing pending yet: the JSON lists no request and the exit is 0.
+[[steps]]
+do = "pending"
+as = "alice"
+json = true
+expect = { exit = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+# One request waits: the same command prints it and exits 5, still pending.
+[[steps]]
+do = "pending"
+as = "alice"
+json = true
+expect = { exit = 5 }
+
+# The plain command with no TTY on stdin and stdout is the same non-interactive output.
+[[steps]]
+do = "cli"
+argv = ["pending"]
+as = "alice"
+tty = false
+expect = { exit = 5 }
+
+# The verdict has no field for what pending printed (age, class, time left), so this file
+# proves the exit codes and that nothing was decided, not the columns.
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

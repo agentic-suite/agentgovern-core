@@ -1,0 +1,91 @@
+id = "AP-42-05"
+title = "A three-tier ladder moves one tier at a time and still ends at the original deadline"
+requirements = ["AP-42", "AP-3"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["bob"] }
+"approval.roster.exec" = { members = ["alice", "bob"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", channels = ["terminal"], ladder = [{ delay = 100, roster = "oncall", channels = ["terminal"] }, { delay = 200, roster = "exec", channels = ["terminal"] }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# t = 101 s: tier 2.
+[[steps]]
+do = "advance"
+seconds = 101
+
+[[steps]]
+do = "drain"
+
+# t = 201 s: tier 3, the last tier.
+[[steps]]
+do = "advance"
+seconds = 100
+
+[[steps]]
+do = "drain"
+
+# t = 246 s: the warning (240 s) goes to tier 3.
+[[steps]]
+do = "advance"
+seconds = 45
+
+[[steps]]
+do = "drain"
+
+# t = 306 s: the original deadline has passed. Two escalations did not move it.
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.escalated.v2",
+  "approval.delivered.v1",
+  "approval.escalated.v2",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { from_tier = 1, to_tier = 2 }
+
+[[verdict.event_fields]]
+index = 4
+fields = { from_tier = 2, to_tier = 3 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+tier = 3
+consumed = false
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "expired"
+reason_code = "human_approval_timeout"
+retryable = false
+rescope_hint = true

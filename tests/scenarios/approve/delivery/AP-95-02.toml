@@ -1,0 +1,38 @@
+id = "AP-95-02"
+title = "A delivery job queued again after a restart is not delivered twice"
+requirements = ["AP-95", "AP-44"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+# The start-up rebuild queues a deliver job for every pending request. The key of the delivery
+# already made is on the ledger, so the repeat is a no-op.
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

@@ -1,0 +1,325 @@
+id = "flood-pack-03"
+title = "A second source is unaffected: a 20-request bulk change from another agent is fully answerable"
+requirements = ["AP-43"]
+gates = ["G30"]
+blocker = "flood-pack"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# One agent floods and trips. Another agent and session in the same environment, run by the same
+# user, raises 20 asks. Only the agent and session buckets trip; the environment and uid buckets
+# only cap volume (100 each), and 40 admitted asks are far under it.
+[[steps]]
+do = "flood"
+count = 200
+within = 30
+source = "agent"
+ref_prefix = "f"
+
+[[steps]]
+do = "ask"
+ref = "b1"
+tool = "Bash"
+args = { command = "echo bulk change 1" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b2"
+tool = "Bash"
+args = { command = "echo bulk change 2" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b3"
+tool = "Bash"
+args = { command = "echo bulk change 3" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b4"
+tool = "Bash"
+args = { command = "echo bulk change 4" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b5"
+tool = "Bash"
+args = { command = "echo bulk change 5" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b6"
+tool = "Bash"
+args = { command = "echo bulk change 6" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b7"
+tool = "Bash"
+args = { command = "echo bulk change 7" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b8"
+tool = "Bash"
+args = { command = "echo bulk change 8" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b9"
+tool = "Bash"
+args = { command = "echo bulk change 9" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b10"
+tool = "Bash"
+args = { command = "echo bulk change 10" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b11"
+tool = "Bash"
+args = { command = "echo bulk change 11" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b12"
+tool = "Bash"
+args = { command = "echo bulk change 12" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b13"
+tool = "Bash"
+args = { command = "echo bulk change 13" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b14"
+tool = "Bash"
+args = { command = "echo bulk change 14" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b15"
+tool = "Bash"
+args = { command = "echo bulk change 15" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b16"
+tool = "Bash"
+args = { command = "echo bulk change 16" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b17"
+tool = "Bash"
+args = { command = "echo bulk change 17" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b18"
+tool = "Bash"
+args = { command = "echo bulk change 18" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b19"
+tool = "Bash"
+args = { command = "echo bulk change 19" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "b20"
+tool = "Bash"
+args = { command = "echo bulk change 20" }
+agent = "bulk-agent"
+session = "bulk-session"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+# Past the end of the trip window: the 20 delivery jobs and the one digest job are due.
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "b20"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "b20"
+as = "alice"
+value = "approve"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+]
+
+# 20 flood requests, the flood event, 20 bulk requests, then 41 deliveries in queue order:
+# 20 for the flooding agent's requests, the one digest (index 61), 20 for the bulk requests.
+[[verdict.event_fields]]
+index = 61
+fields = { kind = "digest", denied = 180, distinct = 180, window_s = 30 }
+
+[[verdict.requests]]
+ref = "b1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "b20"
+state = "approved"
+answered_by = "alice"

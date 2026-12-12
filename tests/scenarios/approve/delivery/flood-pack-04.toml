@@ -1,0 +1,96 @@
+id = "flood-pack-04"
+title = "An ask during the trip is denied flood_throttled and writes no further event"
+requirements = ["AP-43"]
+gates = ["G30"]
+blocker = "flood-pack"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# 200 asks in 10 s trip the agent bucket at the 21st. The window is 30 s from the trip, so the
+# ask below, made when the flood ends, is inside it. It is denied flood_throttled and is one more
+# denied ask in the one digest: 180 + 1 = 181. It writes no second approval.flood.
+[[steps]]
+do = "flood"
+count = 200
+within = 10
+source = "agent"
+ref_prefix = "f"
+
+[[steps]]
+do = "ask"
+ref = "late"
+tool = "Bash"
+args = { command = "echo one more" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { reason_code = "flood_throttled" }
+
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.event_fields]]
+index = 41
+fields = { kind = "digest", denied = 181, distinct = 181, window_s = 30 }
+
+[[verdict.requests]]
+ref = "late"
+state = "flood_denied"
+consumed = false
+
+[[verdict.resolutions]]
+ref = "late"
+status = "flood_denied"
+reason_code = "flood_throttled"
+retryable = false
+rescope_hint = true
