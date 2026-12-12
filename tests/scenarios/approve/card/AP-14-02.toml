@@ -1,0 +1,59 @@
+id = "AP-14-02"
+title = "NO_COLOR removes all colour and the card still says criticality and unknown in words"
+requirements = ["AP-14"]
+gates = ["G30"]
+blocker = ""
+
+# Snapshot assumptions: no `open` step, so the terminal holds no claim and the card is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. With NO_COLOR set the card has no colour code; criticality and unverified are words in the text.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 60 }
+
+[[steps]]
+do = "create"
+ref = "r1"
+
+[steps.request]
+tool = "psql"
+server = "pg-main"
+action = { domain = "db", verb = "drop" }
+arguments = { sql = "drop table t" }
+environment = "prod"
+data_class = "customer"
+class = "irreversible"
+reason_code = "irreversible_action"
+matched_rule = "gate.destructive_shell"
+criticality = "high"
+expires_at = "2026-01-01T00:05:00+00:00"
+requested_by = { kind = "hook", name = "claude", version = "1" }
+blast_radius = { resource = "prod db", reversibility = "irreversible", affected_estimate = 1, credential_class = "db-admin" }
+session_tail = [{ title = "db.query", outcome = "allow" }]
+alternatives = ["fs.read"]
+policy_ref = { version = "3", hash = "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", posture = "balanced", packs = [] }
+ctx = { run_id = "01HZX3Q8R5K7M2N4P6S8T0V1W2", session_id = "s1", agent_id = "agent-a", harness = { name = "claude_code", version = "1.2.3" }, project = "/work/p" }
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = { NO_COLOR = "1" }
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "memory"
+env = {}
+
+[verdict]
+events = ["approval.requested.v1"]
+card = "AP-14-02.txt"
+card_lacks = ["\u001b"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

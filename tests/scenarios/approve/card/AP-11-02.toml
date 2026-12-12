@@ -1,0 +1,52 @@
+id = "AP-11-02"
+title = "One unknown member is marked alone, and the known ones beside it are shown"
+requirements = ["AP-11", "AP-10"]
+gates = ["G30"]
+blocker = ""
+
+# Snapshot assumptions: no `open` step, so the terminal holds no claim and the card is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. 
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 60 }
+
+[[steps]]
+do = "create"
+ref = "r1"
+
+[steps.request]
+tool = "psql"
+server = "pg-main"
+action = { domain = "db", verb = "drop" }
+arguments = { sql = "drop table t" }
+environment = "prod"
+data_class = "customer"
+class = "irreversible"
+reason_code = "irreversible_action"
+matched_rule = "gate.destructive_shell"
+criticality = "high"
+expires_at = "2026-01-01T00:05:00+00:00"
+requested_by = { kind = "hook", name = "claude", version = "1" }
+blast_radius = { resource = "prod db", reversibility = "irreversible", affected_estimate = "unknown", credential_class = "unknown" }
+session_tail = []
+alternatives = ["fs.read"]
+policy_ref = { version = "3", hash = "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", posture = "balanced", packs = [] }
+ctx = { run_id = "01HZX3Q8R5K7M2N4P6S8T0V1W2", session_id = "s1", agent_id = "agent-a", harness = { name = "claude_code", version = "1.2.3" }, project = "/work/p" }
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = {}
+
+[verdict]
+events = ["approval.requested.v1"]
+card = "AP-11-02.txt"
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

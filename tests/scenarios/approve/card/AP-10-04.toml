@@ -1,0 +1,38 @@
+id = "AP-10-04"
+title = "A request the decision stage raised carries trusted policy fields, so its card shows no unverified word"
+requirements = ["AP-10", "IN-62"]
+gates = ["G30"]
+blocker = ""
+
+# The values of the Policy block come from the decision itself, so the stage vouches for them (approval-contract.md, Trust).
+# No snapshot: the action name, policy hash and environment come from the runner's own decision, which this file does not fix.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 60 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = {}
+
+[verdict]
+events = ["approval.requested.v1"]
+card_lacks = ["unverified"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false
+trust = { class = "trusted", reason_code = "trusted", criticality = "trusted" }
