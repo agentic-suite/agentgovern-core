@@ -1,0 +1,60 @@
+id = "AP-4-03"
+title = "A bulk request gets 1800 s and a warning at T-60 s"
+requirements = ["AP-4"]
+gates = [""]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "bulk"
+decision = { reason_code = "human_gate_required", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 1740
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { expires_at = "2026-01-01T00:30:00+00:00", class = "bulk" }
+
+[[verdict.event_fields]]
+index = 3
+fields = { kind = "warn", channel = "terminal", tier = 1 }
+
+[[verdict.event_fields]]
+index = 4
+fields = { decided_at = "2026-01-01T00:30:00+00:00" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+class = "bulk"

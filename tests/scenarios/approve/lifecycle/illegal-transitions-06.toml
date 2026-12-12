@@ -1,0 +1,56 @@
+id = "illegal-transitions-06"
+title = "A raw transition from approved to cancelled is rejected and recorded"
+requirements = ["AP-1"]
+gates = ["G7", "G30"]
+blocker = "illegal-transitions"
+# Graph version 1 has no edge from approved to cancelled. The lifecycle refuses it, changes nothing and writes one
+# illegal-transition-rejected. The request stays approved.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, reason_code = "allow_approved" }
+
+[[steps]]
+do = "transition"
+ref = "r1"
+to = "cancelled"
+expect = { accepted = false }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.decided.v1",
+  "illegal-transition-rejected.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { from = "approved", graph_version = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"

@@ -1,0 +1,64 @@
+id = "AP-7-02"
+title = "A run-end cancel cancels that run's pending requests and no others"
+requirements = ["AP-7"]
+gates = ["G7"]
+blocker = ""
+# r1 and r2 belong to one run (session s-1). r3 belongs to another (session s-2) and stays pending.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s-1"
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf cache" }
+session = "s-1"
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "ask"
+ref = "r3"
+tool = "Bash"
+args = { command = "rm -rf dist" }
+session = "s-2"
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "cancel"
+ref = "r1"
+by = "run-end"
+expect = { accepted = true }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.cancelled.v1",
+  "approval.cancelled.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "cancelled"
+
+[[verdict.requests]]
+ref = "r2"
+state = "cancelled"
+
+[[verdict.requests]]
+ref = "r3"
+state = "pending"

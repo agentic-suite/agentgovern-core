@@ -1,0 +1,28 @@
+id = "AP-4-06"
+title = "A producer deadline below the floor is raised to the floor and the clamp is recorded"
+requirements = ["AP-4"]
+gates = [""]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", expires_at = "2026-01-01T00:00:10+00:00" }
+arguments = { command = "rm -rf build" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { expires_at = "2026-01-01T00:02:00+00:00", clamp = { requested_s = 10, applied_s = 120, bound = "floor", floor_s = 120, ceiling_s = 300 } }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

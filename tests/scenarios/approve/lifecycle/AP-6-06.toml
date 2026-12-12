@@ -1,0 +1,34 @@
+id = "AP-6-06"
+title = "A read of a request that is still pending is a deny with deny_request_pending"
+requirements = ["AP-6"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+]
+reason_codes = ["deny_request_pending"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

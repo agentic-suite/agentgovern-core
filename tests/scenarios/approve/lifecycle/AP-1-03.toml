@@ -1,0 +1,43 @@
+id = "AP-1-03"
+title = "An unanswered request ends expired at its deadline"
+requirements = ["AP-1", "AP-3"]
+gates = ["G7"]
+blocker = ""
+# warning_s = 0 keeps the warning out of this scenario; the warning is proven in AP-4.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 300
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { status = "expired", from = "pending", reason_code = "human_approval_timeout", graph_version = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"

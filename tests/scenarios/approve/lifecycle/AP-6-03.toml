@@ -1,0 +1,53 @@
+id = "AP-6-03"
+title = "Resolution of an expired request is a deny, human_approval_timeout, not retryable, with a rescope hint"
+requirements = ["AP-6", "AP-3"]
+gates = ["G7"]
+blocker = ""
+# No person answered, so answered_by is null (the field is left out here: a verdict cannot state null).
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 300
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "human_approval_timeout" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+reason_codes = ["human_approval_timeout"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "expired"
+reason_code = "human_approval_timeout"
+retryable = false
+rescope_hint = true

@@ -1,0 +1,29 @@
+id = "AP-4-05"
+title = "A producer deadline past the external-send ceiling is clamped to 900 s"
+requirements = ["AP-4"]
+gates = [""]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "external-send", expires_at = "2026-01-02T00:00:00+00:00" }
+arguments = { command = "curl -X POST https://example.com/hook" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { expires_at = "2026-01-01T00:15:00+00:00", clamp = { requested_s = 86400, applied_s = 900, bound = "ceiling", floor_s = 120, ceiling_s = 900 } }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+class = "external-send"

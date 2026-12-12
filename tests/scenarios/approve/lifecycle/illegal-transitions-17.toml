@@ -1,0 +1,51 @@
+id = "illegal-transitions-17"
+title = "A raw transition from expired to expired is rejected and recorded"
+requirements = ["AP-1"]
+gates = ["G7", "G30"]
+blocker = "illegal-transitions"
+# Graph version 1 has no edge from expired to expired. The lifecycle refuses it, changes nothing and writes one
+# illegal-transition-rejected. The request stays expired.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 300
+
+[[steps]]
+do = "transition"
+ref = "r1"
+to = "expired"
+expect = { accepted = false }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+  "illegal-transition-rejected.v1",
+]
+
+[[verdict.event_fields]]
+index = 3
+fields = { from = "expired", graph_version = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"

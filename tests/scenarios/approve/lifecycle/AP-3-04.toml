@@ -1,0 +1,64 @@
+id = "AP-3-04"
+title = "A retry after expiry raises a new request and never revives the expired one"
+requirements = ["AP-3"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.class.irreversible" = { ttl = 300, warning_s = 0 }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 300
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf build" }
+class = "irreversible"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "human_approval_timeout" }
+
+[[steps]]
+do = "consume"
+ref = "r2"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+  "approval.requested.v1",
+]
+reason_codes = ["human_approval_timeout", "deny_request_pending"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
