@@ -1,0 +1,23 @@
+id = "self-asserted-trust-03"
+title = "A producer that sends a trust map is refused naming the field, and nothing is stored"
+requirements = ["IN-62"]
+gates = ["G6", "G30"]
+blocker = "self-asserted-trust"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# tests/fixtures/approve/poisoned/forged-trust-key.json: a producer declaring its own trust. Trust is computed,
+# never declared (PRD 14 §4), so the request is refused `request_invalid`. The error names `trust`.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", trust = { reason_code = "trusted", criticality = "trusted" } }
+arguments = { command = "rm -rf build" }
+expect = { accepted = false, error = "request_invalid" }
+
+[verdict]
+events = []
+reason_codes = ["request_invalid"]
+store_writes = 0

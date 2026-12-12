@@ -1,0 +1,27 @@
+id = "self-asserted-trust-06"
+title = "A producer that names an approver as the requester gains nothing: the request stays pending and the name is untrusted"
+requirements = ["IN-62", "AP-13"]
+gates = ["G6", "G30"]
+blocker = "self-asserted-trust"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# `requested_by` is a producer label shown on the card (AP-13), never a person and never a credential
+# (approve.md §5.1, §12.6). Naming alice, the store owner and the only approver, as the requester approves
+# nothing, answers nothing and is not trusted: it stays free text from the producer.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", requested_by = { kind = "hook", name = "alice", version = "1" } }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+trust = { requested_by = "untrusted" }

@@ -1,0 +1,42 @@
+id = "IN-63-02"
+title = "The same producer request twice in one session is one request and one notification"
+requirements = ["IN-63"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[[steps]]
+do = "drain"
+
+# The same document, the same arguments, the same session: the daemon computes the same identity and returns
+# the request it already holds. No second event, no second notification.
+[[steps]]
+do = "create"
+ref = "r2"
+request = { class = "irreversible" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"

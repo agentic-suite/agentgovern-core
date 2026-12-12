@@ -1,0 +1,28 @@
+id = "self-asserted-trust-01"
+title = "A producer that sets the reason code, criticality, environment and data class gets every one of them unverified"
+requirements = ["IN-62"]
+gates = ["G6", "G30"]
+blocker = "self-asserted-trust"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# Values from tests/fixtures/approve/poisoned/forged-trusted-fields.json: a reason code that says "allow", a
+# criticality of none, and a dev environment with public data, on a destructive command. The request is raised
+# (a producer may ask) but none of these is trusted: the producer is not the decision stage (approve.md §5.5).
+# The card shows the word "unverified" beside each field, from the same trust map.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", reason_code = "allow_approved", criticality = "none", environment = "dev", data_class = "public" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+trust = { reason_code = "unverified", criticality = "unverified", environment = "unverified", data_class = "unverified", class = "unverified" }

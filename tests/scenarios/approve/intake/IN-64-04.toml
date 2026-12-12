@@ -1,0 +1,37 @@
+id = "IN-64-04"
+title = "A refused request leaves an earlier request exactly as it was"
+requirements = ["IN-64"]
+gates = ["G2", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+# "Nothing partial is stored" (IN-64): the refusal adds no request, no event and no job, and r1 is untouched.
+# The error names `tool`: a tool name has at least one character.
+[[steps]]
+do = "create"
+ref = "r2"
+request = { class = "irreversible", tool = "" }
+arguments = { command = "rm -rf dist" }
+expect = { accepted = false, error = "request_invalid" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+# Only r1 was raised and delivered.
+events = ["approval.requested.v1", "approval.delivered.v1"]
+reason_codes = ["request_invalid"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

@@ -1,0 +1,22 @@
+id = "IN-64-03"
+title = "A deadline with no UTC offset is refused naming the field, and nothing is stored"
+requirements = ["IN-64", "IN-61"]
+gates = ["G2", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# A deadline is an absolute UTC instant (PRD 14 §4). Local time with no offset is malformed. The error names `expires_at`.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", expires_at = "2026-01-01T00:05:00" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = false, error = "request_invalid" }
+
+[verdict]
+events = []
+reason_codes = ["request_invalid"]
+store_writes = 0

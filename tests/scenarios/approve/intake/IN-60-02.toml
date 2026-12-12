@@ -1,0 +1,22 @@
+id = "IN-60-02"
+title = "A shadow ask runs and raises no request"
+requirements = ["IN-60"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# A policy marked shadow lets an ask run, so the call is not denied and no approval request is made
+# (approve.md §5.6: "A shadow ask that is let through raises no request"). Nothing is written by the approval stage.
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high", shadow = true }
+
+[verdict]
+events = []
+store_writes = 0

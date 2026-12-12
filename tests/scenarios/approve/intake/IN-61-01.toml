@@ -1,0 +1,28 @@
+id = "IN-61-01"
+title = "A valid producer request is accepted and stored once, with nothing it sent trusted"
+requirements = ["IN-61", "IN-62"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# A producer's own approval-request/1.0 document over the `create` frame. The daemon computes the action
+# identity from the arguments (approve-ops.md §6.2); the producer sends none.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+class = "irreversible"
+# No decision stage stands behind a producer (approve.md §5.5), so nothing it supplied is trusted.
+trust = { reason_code = "unverified", criticality = "unverified", class = "unverified", environment = "unverified", data_class = "unverified" }
