@@ -352,3 +352,20 @@ def test_high_water_refuses_symlinked_path(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         guard.now()
     assert target.read_text() == "keep"
+
+
+def test_now_elapsed_keeps_up_with_real_time_after_a_backward_wall_jump(tmp_path: Path) -> None:
+    """Design §10.4, M7-CR-4: effective time never goes back and never runs slower than real time."""
+    clock = FakeClock()
+    guard = TimeGuard(clock, tmp_path / "hw", persist_step=timedelta(minutes=10))
+    start = guard.now_elapsed()  # the first reading anchors it
+    clock.advance(5)
+    assert guard.now_elapsed() == start + timedelta(seconds=5)  # the wall clock leads: nothing to raise
+    clock.jump_wall(timedelta(hours=-1))
+    clock.advance(3)
+    assert guard.now_elapsed() == start + timedelta(seconds=8)  # raised, not yet due to persist
+    assert guard.now() == start + timedelta(seconds=8)  # the raised mark holds for every reader
+    clock.advance(timedelta(minutes=11).total_seconds())
+    later = guard.now_elapsed()
+    assert later == start + timedelta(seconds=8 + 660)
+    assert (tmp_path / "hw").read_text(encoding="ascii").strip() == later.isoformat()  # persisted

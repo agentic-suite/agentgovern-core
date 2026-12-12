@@ -455,14 +455,15 @@ class SqliteApprovalStore:
     # ------------------------------------------------------------------ time
 
     def now(self) -> datetime:
-        """Effective now. A guard that cannot persist its mark raises ``OSError``: the caller fails closed."""
-        return self._guard.now()
+        """Effective now, kept up with the monotonic clock after a backward wall jump (§10.4). A guard that
+        cannot persist its mark raises ``OSError``: the caller fails closed."""
+        return self._guard.now_elapsed()
 
     def expiry_now(self) -> datetime:
         """Now for a check that can only expire or deny something: the in-memory mark when the file cannot
         be written (§10.4). Never used for anything that can allow."""
         try:
-            return self._guard.now()
+            return self._guard.now_elapsed()
         except OSError:
             mark = self._guard.high_water
             if mark is None:

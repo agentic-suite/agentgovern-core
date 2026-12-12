@@ -362,9 +362,19 @@ def test_a_backward_wall_jump_never_extends_a_deadline(
     s = sched(env, make_bus(env), routing)
     assert s.tick().expired == ()  # not yet: effective time did not go back
     env.advance(1)
-    assert s.tick().expired == ()  # the wall clock is 5 h behind; effective time stays at the mark
-    env.advance(timedelta(hours=5).total_seconds())  # the wall clock passes the deadline again
+    # The wall clock is 5 h behind, but 300 s of real time have passed: the monotonic clock expires it
+    # (design §10.4, M7-CR-4), not the wall clock catching up 5 h later.
     assert s.tick().expired == (rid,)
+
+
+def test_after_a_backward_wall_jump_an_answer_past_the_real_deadline_is_late(env: Env) -> None:
+    env.store.now()
+    start = env.store.now()
+    env.advance(10)
+    env.clock.jump_wall(timedelta(hours=-1))
+    env.advance(5)
+    assert env.store.now() == start + timedelta(seconds=15)  # real time, not the frozen mark
+    assert env.store.expiry_now() == start + timedelta(seconds=15)
 
 
 def test_a_forward_wall_jump_expires_at_once_and_never_revives(

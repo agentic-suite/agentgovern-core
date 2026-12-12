@@ -36,9 +36,11 @@ seconds = 59
 do = "jump"
 seconds = -3600
 
+# One real second later the deadline has passed: the monotonic clock expires it although the wall clock is
+# an hour behind (design 10.4, M7-CR-4).
 [[steps]]
 do = "advance"
-seconds = 3601
+seconds = 1
 
 [[steps]]
 do = "drain"

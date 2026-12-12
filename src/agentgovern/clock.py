@@ -115,6 +115,8 @@ class TimeGuard:
         self._step = persist_step
         self._high: datetime | None = None
         self._persisted: datetime | None = None
+        #: Effective now and the monotonic clock at this guard's first ``now_elapsed`` (§10.4).
+        self._anchor: tuple[datetime, int] | None = None
         self.load_error: str | None = None
         if high_water_path is not None:
             self._load(high_water_path)
@@ -151,6 +153,25 @@ class TimeGuard:
         if self._persisted is None or self._high - self._persisted >= self._step:
             self._write()
         return self._high
+
+    def now_elapsed(self) -> datetime:
+        """:meth:`now`, and never behind the first reading plus the monotonic time since (§10.4).
+
+        A backward wall jump then does not slow time in this process: a deadline falls due after the real
+        time it names, not when the wall clock catches up. The raised mark is persisted like any other.
+        """
+        effective = self.now()
+        mono = self._clock.monotonic_ns()
+        if self._anchor is None:
+            self._anchor = (effective, mono)
+            return effective
+        floor = self._anchor[0] + timedelta(microseconds=(mono - self._anchor[1]) // 1000)
+        if floor <= effective:
+            return effective
+        self._high = floor
+        if self._persisted is None or self._high - self._persisted >= self._step:
+            self._write()
+        return floor
 
     def flush(self) -> None:
         """Force the current high-water mark to disk (no-op without a path)."""

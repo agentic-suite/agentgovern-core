@@ -458,7 +458,7 @@ For each request the store holds `expires_at`, `warn_at` and `escalate_at` (PRD 
 
 ### 10.4 Clock jumps
 
-- **Backward wall jump.** `TimeGuard.now()` returns `max(clock.now(), high_water)`, and the high-water mark is persisted. Effective time never goes back, so `now >= expires_at` stays true once true, and no deadline is extended. `Deadline` also checks monotonic elapsed time in-process.
+- **Backward wall jump.** `TimeGuard.now()` returns `max(clock.now(), high_water)`, and the high-water mark is persisted. Effective time never goes back, so `now >= expires_at` stays true once true, and no deadline is extended. The approval store reads `TimeGuard.now_elapsed()`, which is also never behind its first reading plus the monotonic time since, so in-process a deadline falls due after the real time it names, not when the wall clock catches up (M7-CR-4).
 - **Forward wall jump.** The request expires at once and is `expired`. A forward jump past the deadline expires the request; it never revives one, because terminal has no edges.
 - **Persisted-mark failure.** `TimeGuard` raises `OSError` when it cannot persist. The scheduler treats that as "time cannot be trusted": it fails closed, which for approvals means it does not approve anything (answers need the ledger anyway) and expires what is due by the current in-memory time.
 - The test is a property test over random jump sequences, with `FakeClock.jump_wall` and `advance`: no request ever reaches `approved` after its `expires_at`, and none leaves a terminal state (G7, §22).
