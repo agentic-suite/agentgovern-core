@@ -285,8 +285,9 @@ jobs:
             } | sha256sum
           }
           # Run a command as the second user, in their own home, against the runner's store.
+          # sudo keeps the runner's XDG_RUNTIME_DIR and TMPDIR; a logged-in second user has their own.
           as_bob() {
-            sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$store" "$@"
+            sudo -H -u bob env -u XDG_RUNTIME_DIR -u TMPDIR -C /home/bob AGENTGOVERN_HOME="$store" "$@"
           }
           # Run it, show what it printed, and require exit 4 and the reason code in the output.
           expect_refused() {
@@ -307,6 +308,10 @@ jobs:
               echo "::error::$name did not report store_not_owned"
               exit 1
             fi
+            if grep -q 'internal error in check' <<<"$out"; then
+              echo "::error::$name hit an internal error in a check"
+              exit 1
+            fi
           }
 
           # The runner user makes a store with bytes in it.
@@ -319,7 +324,6 @@ jobs:
           store = Path(os.environ["AGENTGOVERN_HOME"])
           ensure_store(store)
           ensure_dir(store, "ledger")
-          create_file(store / "ledger" / "seg-00000001.jsonl", b'{"seq":1}\n')
           create_file(store / "marker", b"the runner user was here\n")
           PY
           before="$(fingerprint)"
@@ -384,9 +388,9 @@ jobs:
 
           # The second user makes their own store, and works in it.
           bob_store=/home/bob/.agentgovern
-          sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$bob_store" "$py" -c \
+          sudo -H -u bob env -u XDG_RUNTIME_DIR -u TMPDIR -C /home/bob AGENTGOVERN_HOME="$bob_store" "$py" -c \
             'from pathlib import Path; from agentgovern.layout import ensure_store; ensure_store(Path("/home/bob/.agentgovern"))'
-          sudo -H -u bob env -C /home/bob AGENTGOVERN_HOME="$bob_store" "$ag" doctor
+          sudo -H -u bob env -u XDG_RUNTIME_DIR -u TMPDIR -C /home/bob AGENTGOVERN_HOME="$bob_store" "$ag" doctor
           [ "$(stat -c %U "$bob_store")" = bob ]
 
   no-network:

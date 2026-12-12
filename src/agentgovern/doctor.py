@@ -240,6 +240,13 @@ def check_sockets(ctx: DoctorContext) -> Outcome:
         info = path.lstat()
     except FileNotFoundError:
         return "ok", f"not created yet: {path}", None
+    except PermissionError:
+        # `sudo -u other` keeps XDG_RUNTIME_DIR, which then names another user's 0700 directory.
+        return (
+            "fail",
+            f"runtime directory {path} cannot be read: a directory above it is not yours",
+            "Point XDG_RUNTIME_DIR at a directory you own",
+        )
     if not stat.S_ISDIR(info.st_mode):
         return "fail", f"runtime path is not a directory: {path}", f"Move {_quote(path)} aside"
     if info.st_uid != ctx.uid:

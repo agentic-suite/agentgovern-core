@@ -348,6 +348,23 @@ def test_sockets_ok_loose_foreign_not_dir(tmp_path: Path) -> None:
     assert "not a directory" in result(ctx, "sockets.dir_modes").detail
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search a 0700 directory")
+def test_sockets_under_a_directory_you_cannot_search_is_a_fail_not_an_internal_error(tmp_path: Path) -> None:
+    """``sudo -u other`` keeps XDG_RUNTIME_DIR: the runtime path sits in another user's 0700 directory."""
+    parent = tmp_path / "run"
+    (parent / "agentgovern").mkdir(parents=True)
+    parent.chmod(0o000)
+    try:
+        r = result(ctx_for(tmp_path), "sockets.dir_modes")
+    finally:
+        parent.chmod(0o700)
+    assert r.status == "fail"
+    assert r.detail != doctor.INTERNAL_DETAIL
+    assert "cannot be read" in r.detail
+    assert r.fix is not None
+    assert "XDG_RUNTIME_DIR" in r.fix
+
+
 # --- clock.skew ------------------------------------------------------------------------------
 
 
