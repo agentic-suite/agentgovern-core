@@ -51,12 +51,26 @@ if TYPE_CHECKING:
     from agentgovern.config import ApprovalRouting, Config
     from agentgovern.record.ledger.writer import Ledger
 
-__all__ = ["JOB_LOST_TYPE", "AnswerEntry", "ApprovalStage", "open_stage"]
+__all__ = ["JOB_LOST_TYPE", "AnswerEntry", "ApprovalStage", "JobLosses", "open_stage"]
 
-JOB_LOST_TYPE: Final = "agentgovern.approval.job-lost.v1"
-#: The bus's loss causes the ``job-lost`` schema can name (§17.3). Another cause (a failed publish, an
-#: unknown request) is logged only: the schema has no value for it.
-_LOSS_CAUSES: Final = {"queue_overflow": "overflow", "unreadable_job_file": "unreadable"}
+JOB_LOST_TYPE: Final = "agentgovern.approval.job-lost.v2"
+#: The bus's loss causes and the ``job-lost.v2`` cause each is written as (§17.3, §6.1 of approve-ops). A
+#: cause not named here is logged only. Every loss writes v2; nothing writes v1 (Q9).
+_LOSS_CAUSES: Final = {
+    "queue_overflow": "overflow",
+    "unreadable_job_file": "unreadable",
+    "publish_failed": "publish_failed",
+    "request_unknown": "request_unknown",
+}
+#: The ``detail`` of each cause: a fixed phrase, never text from a job or an exception.
+_LOSS_DETAILS: Final = {
+    "overflow": "the bus queue was full",
+    "unreadable": "the job file could not be read",
+    "publish_failed": "the bus could not publish the job",
+    "request_unknown": "the store holds no request for the job",
+}
+#: What the spool names a job file it could not read (its kind and request id are then not known).
+_UNREAD: Final = "unknown"
 _CONSUMER_INTERVAL: Final = 0.25
 _log = get_logger("approve.stage")
 
@@ -105,6 +119,8 @@ class ApprovalStage:
     _threads: list[threading.Thread]
     _halt: threading.Event
     _recovered: bool = False
+    #: The bus's loss writer; its kept losses are written again after each pass (AP-95).
+    losses: JobLosses | None = None
 
     # ------------------------------------------------------------------ the ask socket phase
 
@@ -136,6 +152,7 @@ class ApprovalStage:
             self.consumer.drain()
         except Exception as exc:
             _log.warning("approval stage pass failed", extra={"cause": type(exc).__name__})
+        self._flush_losses()
 
     def start(self, stop: threading.Event | None = None) -> None:
         """Run the scheduler and the consumer on their own threads until :meth:`stop` (the daemon)."""
@@ -187,26 +204,74 @@ class ApprovalStage:
                 self.consumer.drain()
             except Exception as exc:
                 _log.warning("bus consumer pass failed", extra={"cause": type(exc).__name__})
+            self._flush_losses()
             halt.wait(_CONSUMER_INTERVAL)
 
+    def _flush_losses(self) -> None:
+        if self.losses is not None:
+            self.losses.flush()
 
-def _losses(holder: list[ApprovalStore]) -> Callable[[str, str, str], None]:
-    """The bus's ``on_loss``: every lost job is an event (§17.3). ``holder`` holds the open store."""
 
-    def lost(kind: str, request_id: str, cause: str) -> None:
+class JobLosses:
+    """The bus's ``on_loss``: every lost job is one ``job-lost.v2`` event (§17.3, AP-95).
+
+    A job for a request the store does not hold is written once per ``(request_id, kind)`` for the life of
+    this object, so a redelivery does not write another. A loss the ledger cannot take is kept in memory and
+    written by the next :meth:`flush` or the next loss that succeeds; it is never dropped silently. If the
+    process ends first, the start-up rebuild (§17.3) and the recording-gap event cover it.
+    """
+
+    def __init__(self, holder: list[ApprovalStore]) -> None:
+        self._holder = holder
+        self._lock = threading.Lock()  # guards the two collections only: never held across a ledger append
+        self._unknown: set[tuple[str, str]] = set()
+        self._pending: list[dict[str, Any]] = []
+
+    @property
+    def pending(self) -> int:
+        """How many losses are kept for the next successful append."""
+        with self._lock:
+            return len(self._pending)
+
+    def __call__(self, kind: str, request_id: str, cause: str) -> None:
         mapped = _LOSS_CAUSES.get(cause)
         _log.warning("job lost", extra={"job_kind": kind, "request_id": request_id, "cause": cause})
-        if mapped is None or not holder:
+        if mapped is None or not self._holder:
             return
         payload: dict[str, Any] = {
             "kind": kind if kind in JOB_KINDS else None,
-            "request_id": request_id or None,
+            "request_id": None if request_id in ("", _UNREAD) else request_id,
             "cause": mapped,
+            "detail": _LOSS_DETAILS[mapped],
         }
-        with contextlib.suppress(Exception):  # a ledger that is down cannot take the event; the log has it
-            holder[0].append_event(Event(JOB_LOST_TYPE, payload, None))
+        with self._lock:
+            if mapped == "request_unknown":
+                key = (request_id, kind)
+                if key in self._unknown:
+                    return
+                self._unknown.add(key)
+            self._pending.append(payload)
+        self.flush()
 
-    return lost
+    def flush(self) -> None:
+        """Write the kept losses in order; stop at the first the ledger cannot take, and keep it."""
+        while self._holder:
+            with self._lock:
+                if not self._pending:
+                    return
+                payload = self._pending.pop(0)
+            try:
+                self._holder[0].append_event(Event(JOB_LOST_TYPE, payload, None))
+            except Exception as exc:  # the ledger is down: kept, and the log names the cause
+                with self._lock:
+                    self._pending.insert(0, payload)
+                _log.warning("job-lost event kept", extra={"cause": type(exc).__name__})
+                return
+
+
+def _losses(holder: list[ApprovalStore]) -> JobLosses:
+    """The bus's ``on_loss`` over the open store in ``holder``."""
+    return JobLosses(holder)
 
 
 def _retry(config: Config) -> RetryPolicy:
@@ -296,7 +361,16 @@ def open_stage(  # noqa: PLR0913 - what a daemon and the library each hand in, o
         store.close()
         raise
     return ApprovalStage(
-        store, intake, answers, bus, scheduler, consumer, store.commit_lock, [], threading.Event()
+        store,
+        intake,
+        answers,
+        bus,
+        scheduler,
+        consumer,
+        store.commit_lock,
+        [],
+        threading.Event(),
+        losses=lost,
     )
 
 

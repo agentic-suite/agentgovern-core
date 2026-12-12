@@ -1,0 +1,63 @@
+{
+  "$id": "agentgovern.approval.job-lost.v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A bus job was lost: unreadable, queue overflow, failed publish or unknown request (§17.3, AP-95).",
+  "properties": {
+    "cause": {
+      "enum": [
+        "unreadable",
+        "overflow",
+        "publish_failed",
+        "request_unknown"
+      ],
+      "title": "Cause",
+      "type": "string"
+    },
+    "detail": {
+      "title": "Detail",
+      "type": "string"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "deliver",
+            "warn",
+            "escalate",
+            "digest",
+            "expire"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kind"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    }
+  },
+  "required": [
+    "cause",
+    "detail"
+  ],
+  "title": "ApprovalJobLostV2",
+  "type": "object",
+  "x-agentgovern": {
+    "ctx_nullable": true,
+    "since": "0.1.0"
+  }
+}

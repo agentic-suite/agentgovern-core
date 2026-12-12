@@ -8,7 +8,8 @@ and carry ``record_phase`` and ``enforced_by``, each defaulting to ``unknown`` (
 The ``approval.*.v1`` payloads are shipped, open and empty, so they stay that way (Q19 option (b),
 design/approve.md §24). Typed payloads are ``v2`` types, added by the work item that writes the event once
 the design fixes its fields (``warned``, ``escalated`` and ``flood`` first). The M6 events that did not
-exist before (``answer-rejected``, ``late-answer``, ``job-lost``) are typed ``v1``.
+exist before (``answer-rejected``, ``late-answer``, ``job-lost``) are typed ``v1``. ``job-lost.v2`` adds the
+causes a failed publish and an unknown request, and a fixed ``detail``; ``v1`` stays registered, unwritten.
 ``credential.*``, ``stop.*`` and ``trigger.*`` are ``since 0.1.1``. ``ctx`` is required unless the
 event is not about a run (holds, incident mode, self-test, attestation, systemic failure): a type may
 later loosen to nullable, but never tighten, so the default is required.
@@ -194,6 +195,21 @@ class ApprovalJobLost(EventPayload):
     kind: Literal["deliver", "warn", "escalate", "digest", "expire"] | None = None
     request_id: str | None = None
     cause: Literal["unreadable", "overflow"]
+
+
+class ApprovalJobLostV2(EventPayload):
+    """A bus job was lost: unreadable, queue overflow, failed publish or unknown request (§17.3, AP-95)."""
+
+    SCHEMA_ID = "agentgovern.approval.job-lost.v2"
+    CTX_NULLABLE = True
+
+    #: ``deliver``, ``warn``, ``escalate``, ``digest`` or ``expire``; ``null`` when the file cannot be read.
+    kind: Literal["deliver", "warn", "escalate", "digest", "expire"] | None = None
+    #: ``null`` when the job could not be read.
+    request_id: str | None = None
+    cause: Literal["unreadable", "overflow", "publish_failed", "request_unknown"]
+    #: A fixed phrase for the cause. Never text from the job or from an exception.
+    detail: str
 
 
 class DecisionRejected(DecisionRecord):
@@ -411,6 +427,7 @@ EVENTS: tuple[type[EventPayload], ...] = (
     ApprovalAnswerRejected,
     ApprovalLateAnswer,
     ApprovalJobLost,
+    ApprovalJobLostV2,
     DecisionRejected,
     IllegalTransitionRejected,
     IncidentModeChanged,

@@ -207,18 +207,26 @@ def test_the_ask_service_of_the_stage_raises_a_producers_request(staged: Staged)
 
 
 @pytest.mark.parametrize(
-    ("cause", "wanted"), [("queue_overflow", "overflow"), ("unreadable_job_file", "unreadable")]
+    ("cause", "wanted"),
+    [
+        ("queue_overflow", "overflow"),
+        ("unreadable_job_file", "unreadable"),
+        ("publish_failed", "publish_failed"),
+        ("request_unknown", "request_unknown"),
+    ],
 )
 def test_a_lost_job_is_an_event(staged: Staged, cause: str, wanted: str) -> None:
     lost = stage_module._losses([staged.stage.store])
     lost("deliver", "req_" + "a" * 16, cause)
     (event,) = staged.records(JOB_LOST_TYPE)
-    assert event["payload"] == {"kind": "deliver", "request_id": "req_" + "a" * 16, "cause": wanted}
+    assert event["payload"]["cause"] == wanted
+    assert event["payload"]["kind"] == "deliver"
+    assert event["payload"]["request_id"] == "req_" + "a" * 16
 
 
 def test_a_loss_the_schema_has_no_cause_for_is_only_logged(staged: Staged) -> None:
     lost = stage_module._losses([staged.stage.store])
-    lost("deliver", "req_" + "a" * 16, "publish_failed")
+    lost("deliver", "req_" + "a" * 16, "something_else")
     assert staged.records(JOB_LOST_TYPE) == []
 
 

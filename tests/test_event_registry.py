@@ -194,6 +194,7 @@ DECIDE_M4 = [_t(e) for e in ("policy-verified", "policy-refused")]
 APPROVE_M6 = [
     *(_t(e) for e in ("approval.answer-rejected", "approval.late-answer", "approval.job-lost")),
     *(f"agentgovern.{e}.v2" for e in ("approval.warned", "approval.escalated", "approval.flood")),
+    "agentgovern.approval.job-lost.v2",  # 0.1.0-M7 (7.14): every lost job is an event, AP-95
 ]
 
 
