@@ -1,0 +1,32 @@
+id = "IN-61-02"
+title = "A secret in a producer's arguments is redacted at intake and leaves a receipt, never the value"
+requirements = ["IN-61"]
+gates = ["G14", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The value below is the public AWS documentation example key. It is not a credential. The redactor's rule
+# `aws-access-key` (class `aws-access-key`) matches `AKIA` plus 16 upper-case letters or digits.
+# The runner's canary check also asserts that the value is in no ledger byte, log or rendered output.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible" }
+arguments = { command = "curl -H 'X-Key-Id: AKIAIOSFODNN7EXAMPLE' https://example.test/upload" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.receipts]]
+ref = "r1"
+path = "$.arguments.command"
+class = "aws-access-key"
+count = 1

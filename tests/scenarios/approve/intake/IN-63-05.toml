@@ -1,0 +1,60 @@
+id = "IN-63-05"
+title = "An identical ask after a cancel finds the cancelled request and asks nobody again"
+requirements = ["IN-63"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "cancel"
+ref = "r1"
+by = "producer"
+
+# approve.md §24 Q22 (a): the dedup window is the request's own life, in any state except an approval already
+# used. After a cancel an identical retry returns the same resolved request, denied with its reason, and writes
+# no new request and no notification.
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "request_cancelled" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.cancelled.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "cancelled"
+
+[[verdict.requests]]
+ref = "r2"
+state = "cancelled"
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "cancelled"
+reason_code = "request_cancelled"
+retryable = false
+rescope_hint = true
+
+[[verdict.resolutions]]
+ref = "r2"
+status = "cancelled"
+reason_code = "request_cancelled"
+retryable = false
+rescope_hint = true

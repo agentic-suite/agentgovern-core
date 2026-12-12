@@ -1,0 +1,47 @@
+id = "IN-63-01"
+title = "The same ask twice in one session is one request and one notification"
+requirements = ["IN-63"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+# The retry finds the same request. While it is pending it is denied deny_request_pending (approve.md Q5 (a)),
+# writes no second approval.requested and publishes no second delivery job.
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "deny_request_pending" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+# One request event and one delivery: the second ask notified nobody.
+events = ["approval.requested.v1", "approval.delivered.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"

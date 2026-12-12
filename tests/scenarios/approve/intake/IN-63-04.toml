@@ -1,0 +1,51 @@
+id = "IN-63-04"
+title = "An ask with changed arguments in the same session is another request"
+requirements = ["IN-63"]
+gates = ["G6", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# A changed argument is another action identity (approve.md §9), so it is never folded into the first request
+# and never rides on its approval.
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "rm -rf dist" }
+session = "s1"
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"

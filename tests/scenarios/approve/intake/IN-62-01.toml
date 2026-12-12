@@ -1,0 +1,39 @@
+id = "IN-62-01"
+title = "The same fields are trusted from the decision stage and unverified from a producer"
+requirements = ["IN-62"]
+gates = ["G6", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# r1 comes from the product's own decision stage; r2 is a producer's document with the same values. The two
+# differ in arguments, so they are two requests. Trust is where a value came from, not what it says (approve.md §5.5).
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = true, allow = false }
+
+[[steps]]
+do = "create"
+ref = "r2"
+request = { class = "irreversible", reason_code = "irreversible_action", criticality = "high" }
+arguments = { command = "rm -rf dist" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1", "approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+trust = { reason_code = "trusted", criticality = "trusted", class = "trusted", environment = "trusted", data_class = "trusted" }
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
+trust = { reason_code = "unverified", criticality = "unverified", class = "unverified", environment = "unverified", data_class = "unverified" }

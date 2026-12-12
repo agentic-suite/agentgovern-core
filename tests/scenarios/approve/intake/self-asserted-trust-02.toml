@@ -1,0 +1,34 @@
+id = "self-asserted-trust-02"
+title = "A producer that claims the weakest class gets the strictest class, and its long deadline is clamped"
+requirements = ["IN-62", "AP-4"]
+gates = ["G6", "G30"]
+blocker = "self-asserted-trust"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The producer names `bulk` (30 minutes, the weakest class) and asks for 30 minutes (2026-01-01T00:30:00Z) on a
+# destructive command. Its class is unverified, so it does not choose its own rules: the request gets the
+# strictest class, `irreversible` (approve.md §24 Q1, approve-ops.md §5.1), and with it that class's 300 s
+# ceiling. The clamp is recorded in the requested event (approve.md §24 Q3 (i)): floor 120 s is the class
+# warning (60) plus 60; the ceiling is the class ttl.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "bulk", expires_at = "2026-01-01T00:30:00+00:00" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.event_fields]]
+index = 0
+fields = { class = "irreversible", clamp = { requested_s = 1800, applied_s = 300, bound = "ceiling", floor_s = 120, ceiling_s = 300 } }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+class = "irreversible"
+trust = { class = "unverified" }

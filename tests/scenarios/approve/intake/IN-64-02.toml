@@ -1,0 +1,22 @@
+id = "IN-64-02"
+title = "A request with an unknown field is refused naming the field, and nothing is stored"
+requirements = ["IN-64", "IN-61"]
+gates = ["G2", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# Intake is strict (approve.md §5.3): a field that is not in approval-request/1.0 is refused. The error names `webhook`.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", webhook = "https://example.test/hook" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = false, error = "request_invalid" }
+
+[verdict]
+events = []
+reason_codes = ["request_invalid"]
+store_writes = 0

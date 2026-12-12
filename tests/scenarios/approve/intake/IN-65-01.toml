@@ -1,0 +1,30 @@
+id = "IN-65-01"
+title = "An ask whose class routes to no enabled channel is refused at intake, and nothing is stored"
+requirements = ["IN-65"]
+gates = ["G2", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The terminal is the only channel that can answer in 0.1.0 (approve.md §14.2). With it off, nobody could be
+# reached: a config error at intake (approve.md §5.7), exit USAGE, no request, no event, no delivery job.
+[config]
+"channels.terminal" = { enabled = false }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+expect = { accepted = false, error = "channel_not_configured" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = []
+reason_codes = ["channel_not_configured"]
+store_writes = 0

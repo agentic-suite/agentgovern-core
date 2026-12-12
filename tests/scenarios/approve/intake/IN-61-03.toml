@@ -1,0 +1,31 @@
+id = "IN-61-03"
+title = "A secret in any free-text field of a producer's request is redacted, not only in the arguments"
+requirements = ["IN-61"]
+gates = ["G14", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# The token below is made up. The redactor's rule `slack-token` (class `slack-token`) matches `xox` plus one of
+# a, b, p, o, s or r, a dash and 10 or more letters, digits or dashes. The value is not a real Slack token.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", session_tail = [{ title = "Slack post with xoxb-FAKEFAKEFAKEFAKE", outcome = "allow" }] }
+arguments = { command = "rm -rf build" }
+expect = { accepted = true }
+
+[verdict]
+events = ["approval.requested.v1"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.receipts]]
+ref = "r1"
+path = "$.session_tail[0].title"
+class = "slack-token"
+count = 1

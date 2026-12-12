@@ -1,0 +1,24 @@
+id = "IN-61-04"
+title = "A create that carries an action identity is refused naming the field, and nothing is stored"
+requirements = ["IN-61"]
+gates = ["G6", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# approve-ops.md §6.2: the daemon computes the keyed identity, so a producer never sends one. A create that
+# carries `action_identity` is refused `request_invalid` naming that field, so an identity written for the old
+# contract never matches. The error names `action_identity`.
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible", action_identity = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = false, error = "request_invalid" }
+
+[verdict]
+events = []
+reason_codes = ["request_invalid"]
+store_writes = 0

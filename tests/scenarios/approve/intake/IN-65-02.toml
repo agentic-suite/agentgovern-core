@@ -1,0 +1,27 @@
+id = "IN-65-02"
+title = "A producer request whose class routes to no enabled channel is refused at intake, and nothing is stored"
+requirements = ["IN-65"]
+gates = ["G2", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"channels.terminal" = { enabled = false }
+
+[[steps]]
+do = "create"
+ref = "r1"
+request = { class = "irreversible" }
+arguments = { command = "rm -rf build" }
+expect = { accepted = false, error = "channel_not_configured" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = []
+reason_codes = ["channel_not_configured"]
+store_writes = 0
