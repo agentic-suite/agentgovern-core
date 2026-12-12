@@ -12,7 +12,7 @@ No JSON Schema file is published for these three documents in 0.1.0. `schemas/` 
 |---|---|---|
 | An `ask` decision | The pipeline, for a policy `ask` that a shadow policy does not let through (IN-60) | Builds the request from the action, the run context and the decision. Fills every trusted field from the decision, so they are `trusted`. The call is denied until a human approves it. |
 | Library `ask()` | `agentgovern.ask(action, ctx, expires_in=300)` | Evaluates the action first. A policy `deny` with no request behind it raises no request and returns a deny. Any other outcome finds or raises one request. It never uses an approval. |
-| Socket `create` op | A producer on the `ask` phase | Takes a whole `approval-request/1.0` object. Nothing in it is trusted. The deadline is clamped. Its `action_identity` is checked against the one the stage computes from the document, and a difference is `request_invalid` (see below). |
+| Socket `create` op | A producer on the `ask` phase | Takes a whole `approval-request/1.0` object, without `action_identity`. Nothing in it is trusted. The deadline is clamped. The daemon computes the keyed digest of the `arguments`, builds the identity from it and stores the request with the arguments redacted. A document that carries an `action_identity` is `request_invalid`, naming that field (see below). |
 
 An `ask` that cannot raise a request (a config error, a store or ledger failure) is a deny. Nothing is left half stored.
 
@@ -29,7 +29,7 @@ A request has no `trust` field. A producer cannot declare any.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `schema` | const `"approval-request/1.0"` | yes | |
-| `action_identity` | `sha256:<64 hex>` | yes | What the approval is bound to. See [identity](approval-states.md#binding-and-single-use). |
+| `action_identity` | `sha256:<64 hex>` | set by the daemon | What the approval is bound to. A producer does not send it: the daemon computes it from the keyed digest of the producer's `arguments` and stores it. A `create` that carries the field is refused `request_invalid` on `action_identity`. See [identity](approval-states.md#binding-and-single-use). |
 | `tool` | text, 1 or more characters | yes | Request text. |
 | `server` | text or `null` | no | Request text. |
 | `action` | `{domain, verb}` | yes | From the normalizer. |
@@ -48,7 +48,7 @@ A request has no `trust` field. A producer cannot declare any.
 | `alternatives` | list of `domain.verb` | no | Each matches `^[a-z_]+\.[a-z_]+$`. Defaults to `[]`. |
 | `decision_ref` | `{ledger_id, seq}` or `null` | no | The ledger record of the `ask` decision, when raised inside the product. |
 
-A missing field is rejected by name. So is an unknown one.
+A missing field is rejected by name. So is an unknown one. `action_identity` is the one field a producer must leave out: a producer holds no store key, so it could only send an unkeyed digest, and a stored unkeyed digest lets someone test guesses at redacted arguments offline (I9).
 
 On the internal path the stage fills the values as follows. The identity is computed from the action. The deadline is the class deadline, or the producer's value clamped to the class floor and ceiling. In `blast_radius`, `reversibility` is `irreversible` when the declared class is `irreversible` or the reason code is `irreversible_action`. Every other member is `unknown`. `session_tail` is the last decisions of the session read from the ledger (`decision.evaluated` and `denied` records), as `domain.verb (tool)` and the outcome. A ledger that cannot be read gives an empty list.
 
@@ -179,5 +179,5 @@ Rules the renderer keeps:
 | Where | Design | Code |
 |---|---|---|
 | Redaction (§5.4) | `alternatives` pass through the redactor | They do. An alternative the redactor would change is refused with `request_invalid`, not stored with a placeholder, because the contract limits it to `domain.verb`. `blast_radius.credential_class`, `matched_rule`, `environment` and `data_class` are also redacted, which the design does not list. |
-| Producer identity (§9.1) | A producer-supplied identity is compared with the computed one, and a difference is `request_invalid` | The same, on the one path that takes a producer document: `ApprovalIntake.submit`, which the socket `create` op calls, runs `lifecycle.verify_request_identity` on it. The document has no store key, so the computed identity uses the plain digest of the producer's unredacted `arguments` and no declaration digest. A producer builds it with `action_identity(request_action(request, arguments))`. A hook or library ask is never given an identity: the stage computes it. |
+| Producer identity (§9.1) | The identity is the stage's computation from the keyed `args_digest` of the unredacted arguments; a producer-supplied identity is `request_invalid` | The same. A producer sends its `arguments` and no identity. `ApprovalIntake.submit`, which the socket `create` op calls, computes the keyed digest (HMAC under the store key, canonical form, so key order does not matter), builds the identity from it with no declaration digest, stores it, and stores the arguments redacted. A document that carries `action_identity` is refused `request_invalid` naming the field. The producer never sends or sees the keyed form. To use the approval it sends the same `arguments` again in the `consume` frame ([socket protocol](socket-protocol.md#producer-requests-and-consume)). The change is made in `approval-request/1.0` in place: 0.1.0 is unreleased. |
 | Schemas (§4) | `approval-request/1.0` and `resolution/1.0` each get a JSON Schema | None is published. |

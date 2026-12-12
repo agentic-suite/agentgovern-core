@@ -14,14 +14,13 @@ import pytest
 
 from agentgovern import canonical
 from agentgovern.action import Action, ActionName, Producer, keyed_args_digest
-from agentgovern.approve.contract import Quorum, RequestRejected, State, resolution_for, validate_request
+from agentgovern.approve.contract import Quorum, State, resolution_for, validate_request
 from agentgovern.approve.lifecycle import (
     DECIDED_TYPE,
     action_identity,
     commit_answer,
     consume,
     transition,
-    verify_request_identity,
 )
 from agentgovern.context import new_ulid
 from tests.approve.store.support import Env, open_env
@@ -148,17 +147,6 @@ def test_a_keyed_digest_gives_another_identity_than_an_unkeyed_one() -> None:
     with keyed_args_digest(b"k" * 32):
         keyed = act()
     assert action_identity(keyed) != action_identity(act())
-
-
-def test_a_producer_supplied_identity_that_differs_is_request_invalid() -> None:
-    a = act()
-    req = validate_request(good_request(ctx=a.ctx.model_dump(mode="json"))).request  # the fixture identity
-    with pytest.raises(RequestRejected) as err:
-        verify_request_identity(req, a)
-    assert err.value.reason == "request_invalid"
-    assert err.value.field == "action_identity"
-    ok = validate_request(good_request(action_identity=action_identity(a))).request
-    assert verify_request_identity(ok, a) == action_identity(a)
 
 
 # ---------------------------------------------------------------- single use and the allow (§9.2)

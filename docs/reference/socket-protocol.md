@@ -176,7 +176,7 @@ The payload names an operation: `{"v": 1, "id": "<hex>", "phase": "ask", "payloa
 
 | `op` | Payload fields | Reply payload |
 |---|---|---|
-| `create` | `request`: an `approval-request/1.0` object | the `get` reply, and `request_id`. Refused `approval_store_unavailable` when the daemon has no approval intake wired, and `request_invalid` when `action_identity` is not the one computed from the document (§9.1) |
+| `create` | `request`: an `approval-request/1.0` object with the call's `arguments` and no `action_identity` | the `get` reply, and `request_id`. The daemon computes the keyed `args_digest` and the identity, and stores the arguments redacted. Refused `approval_store_unavailable` when the daemon has no approval intake wired, and `request_invalid` naming `action_identity` when the document carries one (§9.1) |
 | `get` | `request_id` | `found`, `record` (the stored request, or `null`), `resolution` (`resolution/1.0`; `pending` and `unknown` are reads, not decisions), `now` |
 | `wait` | `request_id`, `timeout_s` (at most 25) | the `get` reply after the request leaves `pending` or the time is up |
 | `cancel` | `request_id`, `run_id` | the `get` reply. Refused `request_not_decisionable` unless the request is pending and `run_id` is the run that raised it |
@@ -185,6 +185,18 @@ The payload names an operation: `{"v": 1, "id": "<hex>", "phase": "ask", "payloa
 | `answer` | `answer`: `{request_id, claim, action_identity, value, reason?, confirmation?}`; `tty`: `{path, owned}` | `resolution`, `now` |
 
 `answer` is the only op that can change a decision, and it is a request, never a link: a GET cannot answer. There is no approver field: the principal is the OS user of the peer uid, accepted only when the client attests a TTY it owns (`tty.owned`). The daemon records the TTY and cannot verify it. A failure at the channel or the claim gets one uniform refusal (`claim_invalid`), whatever the cause. A typed confirmation (`confirmation`, the action's `domain.verb`) and a deny `reason` are checked for the classes that need them (`confirmation_required`) before the answer pipeline commits. The text of an answer ("approve", "yes") is never parsed.
+
+### Producer requests and `consume`
+
+A producer never sends or sees the keyed form of its arguments. `create` takes the `arguments` and the daemon computes the keyed `args_digest` (HMAC under the store key over the canonical form, so key order does not matter), then the `action_identity` from it. The stored request holds the identity and the redacted arguments only, so the identity cannot be recomputed without the store key (AP-2, I9).
+
+A producer uses its approval with the `consume` library frame, which takes the `arguments` again:
+
+```json
+{"op": "consume", "observed_at": 1800000000000, "ctx": {...}, "action": {...}, "request_id": "req_<16 hex>", "arguments": {"sql": "drop table t"}}
+```
+
+The daemon recomputes the keyed digest from `arguments`, ignores the `args_digest` of `action`, and compares the identity with the stored one. The reply is `{outcome, reason_code, resolution}`. A difference in the arguments, or in the tool, action, run or session, is `deny_action_identity_mismatch`, and nothing is used up (G6). The same arguments after an approval allow once. `arguments` must be an object, or the frame is refused `socket_protocol_error`. A caller that sends no `arguments` gets the identity computed from the digest in `action`, as the library `ask` does.
 
 ## Daemon start and stop
 

@@ -48,7 +48,8 @@ Two more doors share the same steps. :meth:`ApprovalIntake.ask` is the library `
 finds or raises the request but never uses an approval, because the caller wants the request and the enforcer
 that runs the call is a different step (``consume``). :meth:`ApprovalIntake.submit` is the ``create`` op of
 the ``ask`` socket phase (§14.4): a producer's own ``approval-request/1.0`` document, in which nothing is
-trusted (§5.5) and the deadline is clamped to the class floor and ceiling (§10.2, Q3).
+trusted (§5.5), the deadline is clamped to the class floor and ceiling (§10.2, Q3), and the identity is the
+stage's own computation from the keyed digest of the producer's arguments (§9.1, AP-2).
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ from agentgovern.approve.contract import (
     ApprovalRecord,
     BlastRadius,
     Request,
+    RequestRejected,
     SessionTailItem,
     State,
     Trust,
@@ -98,6 +100,8 @@ __all__ = [
 ]
 
 REQUESTED_TYPE: Final = "agentgovern.approval.requested.v1"
+#: Stands in for ``action_identity`` while a producer's document is checked, before the stage computes it.
+_PENDING_IDENTITY: Final = "sha256:" + "0" * 64
 #: ``tail(store, session_id)``: the session's last decisions, oldest first (Q13(a)).
 TailReader = Callable[[ApprovalStore, str], list[SessionTailItem]]
 
@@ -309,22 +313,33 @@ class ApprovalIntake:
 
         Nothing in it is trusted (§5.5): it is validated, redacted and size-checked (IN-64), its class is
         routed (IN-65), its deadline is clamped to the class floor and ceiling (§10.2), and the identical
-        request in the same session is the one request (IN-63). The producer's ``action_identity`` is compared
-        with the one computed from the document (:func:`~agentgovern.approve.lifecycle.request_action`), and a
-        difference is ``request_invalid`` (§9.1, AP-2); the producer's value is never used on its own.
+        request in the same session is the one request (IN-63).
+
+        The document carries no ``action_identity``: a producer holds no store key, so the stage computes it
+        (§9.1, AP-2, I9). It takes the keyed ``args_digest`` of the producer's own unredacted ``arguments``
+        and stores the identity built from that, with the arguments redacted. A document that carries an
+        ``action_identity`` was written for an older contract and is ``request_invalid`` naming the field.
         """
-        checked = validate_request(body, max_bytes=self._routing.max_request_bytes)
-        # §9.1, AP-2: the identity is the stage's computation, from the producer's own unredacted arguments.
-        lifecycle.verify_request_identity(
-            checked.request, lifecycle.request_action(checked.request, body["arguments"])
+        if "action_identity" in body:
+            raise RequestRejected(
+                "action_identity", "the daemon computes the identity; send the arguments and not this field"
+            )
+        # The identity is not known yet, so a placeholder of the same length stands in for it: the shape and
+        # the size checks then see the document exactly as it will be stored.
+        checked = validate_request(
+            {**body, "action_identity": _PENDING_IDENTITY}, max_bytes=self._routing.max_request_bytes
         )
+        digest = lifecycle.arguments_digest(self._store, body["arguments"])
+        identity = lifecycle.action_identity(lifecycle.request_action(checked.request, digest))
         klass = checked.request.class_
         self._routing.validate(klass)
         route = self._route(klass)
         now = self._store.now()
         asked = datetime.fromisoformat(checked.request.expires_at)
         deadlines = plan_deadlines(route, now, asked)
-        request = checked.request.model_copy(update={"expires_at": _iso(deadlines.expires_at)})
+        request = checked.request.model_copy(
+            update={"action_identity": identity, "expires_at": _iso(deadlines.expires_at)}
+        )
         created = self._create(request, checked.trust, route, now, deadlines)
         if created.admission is not None and not created.admission.admit:
             self._flood_effects(created)

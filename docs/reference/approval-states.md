@@ -104,11 +104,11 @@ The deadline is an absolute instant, stored with the request and never changed. 
 
 ## Binding and single use
 
-An approval covers one exact action. The identity is `canonical.digest` of seven values, computed by the stage and never taken from a producer (a producer's own value, on the socket `create` op, is only compared with it):
+An approval covers one exact action. The identity is `canonical.digest` of seven values, computed by the stage and never taken from a producer (a socket `create` that carries one is refused `request_invalid`):
 
 `[tool, server, [domain, verb], args_digest, run_id, session_id, declaration digest or null]`
 
-`args_digest` is the keyed digest of the unredacted arguments, so two different secrets that redact alike have different identities. The harness call id is not an input, so a retried call finds its approval. The card shows the last 8 hex characters.
+`args_digest` is the keyed digest of the unredacted arguments, so two different secrets that redact alike have different identities. For a request a producer made with `create`, the daemon computes that digest from the producer's `arguments` under the store key, and `consume` recomputes it from the `arguments` the producer sends again. The harness call id is not an input, so a retried call finds its approval. The card shows the last 8 hex characters.
 
 `consume(request_id, action)` is what the enforcer calls for the call it is about to run. It allows for exactly one reason and denies for everything else. The checks run in this order:
 
@@ -159,4 +159,4 @@ Events that name a request carry its run context, so `export_session` finds them
 | Store tables (§8.2) | A `timers` table | There is none. The timers are columns of `requests`, with a fired column each for warn and escalate. |
 | Expiry latch (§7.3, §10.3) | The scheduler wraps each deadline in an `ExpiryLatch` | Nothing in `approve/` uses it. Expiry is sticky because terminal has no edges and the time guard never goes back. |
 | Commit key (§8.4) | `(approval.decided, request_id)` | `(approval.decided, answer_id)`, so each answer of a quorum is its own transaction. |
-| Producer identity (§9.1) | Compared with the computed identity at intake | See [approval contract](approval-contract.md#differs-from-the-design). |
+| Producer identity (§9.1) | Computed by the daemon from the keyed digest of the arguments; a producer-supplied one is refused | See [approval contract](approval-contract.md#differs-from-the-design). |

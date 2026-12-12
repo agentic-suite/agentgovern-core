@@ -409,6 +409,8 @@ The suite also runs against a deliberately broken sample driver, which must fail
 - The harness `tool_use_id` / `Action.id` is **not** a candidate field for the Claude Code path (Q5): a retry of a denied call carries a new `tool_use_id`. The existing LangGraph digest includes `action.id`; Q4 settles whether that stays.
 - The card shows the last 8 hex characters (AP-13, §11.4).
 
+> **Amended 2026-12-11 (7.14, #669):** a producer's request binds the keyed digest the daemon computes; see [approve-ops.md §6.2](approve-ops.md#62-a-producers-request-binds-a-keyed-digest-ap-2-m6-q4c-i9).
+
 ### 9.2 Single use
 
 AP-2 says single-use. PRD 14 gives no field for it. M6 adds `consumed_at` (§5.2).
