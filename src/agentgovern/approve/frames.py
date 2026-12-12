@@ -10,13 +10,19 @@ JSON object, and nothing is decided here that the stage does not already decide.
 ``ask``      ``{ctx, action, expires_in?}`` ->
              ``{request_id, action_identity, expires_at, resolution}``
 ``resolve``  ``{request_id, read: "status" | "enforcer"}`` -> ``{resolution}``
-``consume``  ``{ctx, action, request_id}`` -> ``{outcome, reason_code, resolution}``
+``consume``  ``{ctx, action, request_id, arguments?}`` -> ``{outcome, reason_code, resolution}``
 ``cancel``   ``{request_id, run_id}`` -> ``{resolution}``
 
 ``ask`` never uses an approval and never upgrades a policy deny (§6.3, Q6): it decides the action itself,
 with the pipeline's decider, and refuses a ``deny``. A ``decision`` in the body is never read, so a caller
 cannot upgrade a deny or make its own fields look trusted (IN-62, G6). The identity an approval is bound
 to is always computed here, from the action (§9.1); the caller never supplies it.
+
+A request a producer made with the socket ``create`` op bound the keyed digest of the producer's own arguments
+(AP-2, I9). The producer holds no store key, so ``consume`` takes those ``arguments`` again: the stage
+recomputes the keyed digest from them, ignores the ``args_digest`` of the ``action``, and a difference is
+``deny_action_identity_mismatch`` (G6). Without ``arguments`` the action's own digest is used, as for the
+library ``ask``.
 """
 
 from __future__ import annotations
@@ -111,6 +117,13 @@ class ApprovalFrames:
         """Use the approval for the call the enforcer is about to run: allow once, or a deny (§9.2)."""
         ctx = RunContext.model_validate(body.get("ctx"))
         action = _action(body, ctx)
+        if "arguments" in body:
+            arguments = body["arguments"]
+            if not isinstance(arguments, Mapping):
+                raise FrameBad("arguments must be an object")
+            # AP-2, I9: the keyed digest is the stage's own computation, so a caller cannot supply a match.
+            digest = lifecycle.arguments_digest(self._store, arguments)
+            action = action.model_copy(update={"args_digest": digest})
         used = lifecycle.consume(self._store, _text(body, "request_id"), action)
         return {
             "outcome": "allow" if used.allow else "deny",

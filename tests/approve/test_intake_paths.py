@@ -18,10 +18,9 @@ import pytest
 
 from agentgovern.approve.bus import Job
 from agentgovern.approve.bus.inproc import InProcBus
-from agentgovern.approve.contract import State, validate_request
+from agentgovern.approve.contract import State
 from agentgovern.approve.flood import FloodControl
 from agentgovern.approve.intake import REQUESTED_TYPE, ApprovalIntake
-from agentgovern.approve.lifecycle import action_identity, request_action
 from agentgovern.approve.store import Created
 from agentgovern.config import ApprovalRouting, Flood, Tier
 from agentgovern.decision import Outcome
@@ -62,12 +61,10 @@ def requested(env: Env) -> list[dict[str, Any]]:
 
 
 def producer_body(n: int, **over: Any) -> dict[str, Any]:
-    """A producer's own request: a different ``n`` is a different action. Its ``action_identity`` is the
-    one the stage computes (§9.1, AP-2): a producer's own value must equal it."""
+    """A producer's own request: a different ``n`` is a different action. It carries no ``action_identity``:
+    the daemon computes it from the keyed digest of the arguments (§9.1, AP-2)."""
     body = good_request(arguments={"sql": f"drop table t{n}"}, **over)
-    body["action_identity"] = action_identity(
-        request_action(validate_request(body).request, body["arguments"])
-    )
+    del body["action_identity"]
     return body
 
 

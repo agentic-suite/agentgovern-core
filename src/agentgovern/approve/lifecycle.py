@@ -37,13 +37,13 @@ from agentgovern.approve.contract import (
     ApprovalRecord,
     Quorum,
     Request,
-    RequestRejected,
     Resolution,
     State,
     resolution_for,
 )
 from agentgovern.approve.store import PrepareRefusedError
 from agentgovern.errors import AgentgovernError
+from agentgovern.record.ledger.dedup import keyed_digest, local_key
 from agentgovern.record.ledger.transaction import FinalizeError, TransactionRecovery, recover_transactions
 
 if TYPE_CHECKING:
@@ -61,6 +61,7 @@ __all__ = [
     "Consumed",
     "Edge",
     "action_identity",
+    "arguments_digest",
     "cancel",
     "commit_answer",
     "consume",
@@ -73,7 +74,6 @@ __all__ = [
     "required_approvers",
     "target_of",
     "transition",
-    "verify_request_identity",
 ]
 
 #: Stored on every request and written into every transition event (§7.1).
@@ -480,13 +480,24 @@ def action_identity(action: Action) -> str:
     )
 
 
-def request_action(request: Request, arguments: Mapping[str, Any]) -> Action:
+def arguments_digest(store: ApprovalStore, arguments: Mapping[str, Any]) -> str:
+    """The keyed ``args_digest`` of a producer's own, **unredacted** arguments (§9.1, AP-2, I9).
+
+    ``hmac-sha256`` under the store key, over the canonical form of the arguments, so two key orders give
+    one digest. The key never leaves the daemon: a producer sends its arguments and never sees this value,
+    so a stored identity cannot be used to test guesses at redacted arguments offline.
+    """
+    key, _persistent = local_key(store.ledger)
+    return keyed_digest(key, canonical.decimalize(dict(arguments)))
+
+
+def request_action(request: Request, args_digest: str) -> Action:
     """The :class:`~agentgovern.action.Action` a producer's request describes, to compute its identity.
 
-    ``arguments`` are the producer's own, **unredacted** (the identity binds those, never the redacted copy
-    a request keeps, §9.1). The digest is the plain ``canonical.digest``: a producer holds no store key. A
-    request carries no tool declaration, so none enters the identity. A producer puts
-    ``action_identity(request_action(request, arguments))`` in its document.
+    ``args_digest`` is the daemon's keyed digest of the producer's unredacted arguments
+    (:func:`arguments_digest`); the identity binds that, never the redacted copy a request keeps (§9.1). A
+    request carries no tool declaration, so none enters the identity. A producer never builds the identity:
+    ``ApprovalIntake.submit`` computes it, and a request that carries one is refused.
     """
     return Action(
         id="producer-request",  # never an input to the identity (Q5)
@@ -500,21 +511,10 @@ def request_action(request: Request, arguments: Mapping[str, Any]) -> Action:
             data_class=request.data_class,
         ),
         arguments=request.arguments,
-        args_digest=canonical.digest(canonical.decimalize(dict(arguments))),
+        args_digest=args_digest,
         ctx=request.ctx,
         producer=request.requested_by,
     )
-
-
-def verify_request_identity(request: Request, action: Action) -> str:
-    """The computed identity, after checking the one a producer supplied (§9.1).
-
-    A difference is ``request_invalid`` on ``action_identity``; the producer's value is never used.
-    """
-    computed = action_identity(action)
-    if request.action_identity != computed:
-        raise RequestRejected("action_identity", "does not match the identity computed from the action")
-    return computed
 
 
 @dataclass(frozen=True)

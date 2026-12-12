@@ -188,16 +188,12 @@ def test_the_answer_entry_raises_the_pipelines_refusal(staged: Staged) -> None:
 
 
 def test_the_ask_service_of_the_stage_raises_a_producers_request(staged: Staged) -> None:
-    from agentgovern.approve.contract import validate_request  # noqa: PLC0415 - next to its only use
-    from agentgovern.approve.lifecycle import action_identity, request_action  # noqa: PLC0415
-    from tests.approve.support import good_request  # noqa: PLC0415
+    from tests.approve.support import good_request  # noqa: PLC0415 - next to its only use
 
     service = staged.stage.ask_service(uid=0)
     assert service is not None
     body = good_request()
-    body["action_identity"] = action_identity(
-        request_action(validate_request(body).request, body["arguments"])
-    )  # the identity is the stage's computation (§9.1): a producer's own value must equal it
+    del body["action_identity"]  # the identity is the stage's computation (§9.1): a producer sends none
     record = staged.stage.intake.submit(body)
     assert record.state.value == "pending"
     assert staged.stage.store.get(record.request_id) is not None
