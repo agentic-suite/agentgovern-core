@@ -35,7 +35,12 @@ from agentgovern.approve.channels.terminal import (
     summarize,
 )
 from agentgovern.approve.contract import ApprovalRecord, State, exit_code_of
-from agentgovern.approve.guard import needs_deny_reason, needs_typed_confirmation, require_interactive
+from agentgovern.approve.guard import (
+    needs_deny_reason,
+    needs_typed_confirmation,
+    no_terminal,
+    require_interactive,
+)
 from agentgovern.canonical import sorted_json
 from agentgovern.errors import AgentgovernError, ExitCode
 
@@ -121,13 +126,10 @@ def _refuse_without_terminal(client: AskClient, request_id: str, *, deny: bool) 
         print(sorted_json({"schema": PENDING_SCHEMA, "decided": True, "resolution": doc}))
         return int(exit_code_of(view.resolution))
     typing = needs_deny_reason(record) if deny else needs_typed_confirmation(record)
-    try:
-        require_interactive(sys.stdin, sys.stdout, needs_typing=typing)
-    except AgentgovernError as err:
-        rows = [{**summarize(record, view.now), "record": record.model_dump(mode="json")}]
-        print(_document(rows, err.reason))
-        raise
-    return int(ExitCode.PENDING)  # unreachable: a terminal was found after all, and nothing was asked
+    err = no_terminal(needs_typing=typing)  # the caller found that stdin or stdout is not a terminal
+    rows = [{**summarize(record, view.now), "record": record.model_dump(mode="json")}]
+    print(_document(rows, err.reason))
+    raise err
 
 
 def _answer(args: argparse.Namespace, *, deny: bool) -> int:
