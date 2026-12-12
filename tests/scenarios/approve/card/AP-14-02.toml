@@ -4,7 +4,7 @@ requirements = ["AP-14"]
 gates = ["G30"]
 blocker = ""
 
-# Snapshot assumptions: no `open` step, so the terminal holds no claim and the card is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. With NO_COLOR set the card has no colour code; criticality and unverified are words in the text.
+# Snapshot assumptions: a `terminal` render is the card as an answering terminal draws it (keys and confirmation shown), a `memory` render is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. With NO_COLOR set the card has no colour code; criticality and unverified are words in the text.
 
 [cast]
 owner = "alice"
@@ -50,7 +50,7 @@ env = {}
 
 [verdict]
 events = ["approval.requested.v1"]
-card = "AP-14-02.txt"
+card = ["AP-14-02.txt", "AP-14-02-memory.txt"]
 card_lacks = ["\u001b"]
 
 [[verdict.requests]]

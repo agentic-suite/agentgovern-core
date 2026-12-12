@@ -48,7 +48,7 @@ expect = { accepted = false, status = "rejected", reason_code = "claim_invalid",
 [verdict]
 events = ["approval.requested.v1", "approval.delivered.v1", "approval.escalated.v2", "approval.delivered.v1", "approval.answer-rejected.v1"]
 reason_codes = ["claim_invalid"]
-store_writes = 0
+store_writes = 1  # the tier move; the refused answer writes nothing
 
 [[verdict.requests]]
 ref = "r1"

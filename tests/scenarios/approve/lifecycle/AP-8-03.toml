@@ -38,6 +38,9 @@ confirmation = "right"
 expect = { accepted = false }
 
 [[steps]]
+do = "restart"
+
+[[steps]]
 do = "ask"
 ref = "r2"
 tool = "Bash"

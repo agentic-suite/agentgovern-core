@@ -1,17 +1,16 @@
-# Mirrors tests/approve/test_claims_matrix.py, row "answer after another approver won" (function _lost_race).
-# store_writes is left out: the winner's answer is accepted and writes. bob is on the roster and
-# answers through arrival.peer_uid_ok = true: the 0.1.1 shape of two principals. Open question for the owner, Q10 (a):
-# a second open revokes the first claim, so the loser may be refused at step 2 on a runner whose open
-# calls AnswerPipeline.open.
+# Mirrors tests/approve/test_claims_matrix.py, row "answer after another approver won" (function _lost_race),
+# in its 0.1.0 shape (owner decision 2026-12-11): one person per store (AP-79), and a re-open revokes the
+# earlier terminal's claim (M6 Q10 (a)), so the loser is refused at step 2, told uniform. The two-principal
+# race refused at step 4 is 0.1.1; the matrix row keeps covering the pipeline's step-4 path.
 id = "spoof-replay-forge-26"
-title = "An answer after another approver won is refused at step 4 and the loser is told who and when"
+title = "An answer from a terminal whose claim a re-open revoked is refused at step 2, told uniform"
 requirements = ["AP-21", "AP-23"]
 gates = ["G30"]
 blocker = "spoof-replay-forge"
 
 [cast]
 owner = "alice"
-principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] }, bob = { uid = 502, tty = true, roster = ["irreversible"] } }
+principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] } }
 
 [[steps]]
 do = "ask"
@@ -23,25 +22,26 @@ decision = { reason_code = "irreversible_action", criticality = "high" }
 [[steps]]
 do = "drain"
 
+# The first terminal opens the request.
 [[steps]]
 do = "open"
 ref = "r1"
 as = "alice"
 claim = "c1"
 
+# A second terminal opens it again: the re-open revokes the unused earlier claim (M6 Q10 (a)).
 [[steps]]
 do = "open"
 ref = "r1"
-as = "bob"
+as = "alice"
 claim = "c2"
 
 [[steps]]
 do = "answer"
 ref = "r1"
-as = "bob"
+as = "alice"
 claim = "c2"
 confirmation = "right"
-arrival = { peer_uid_ok = true }
 expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
 
 [[steps]]
@@ -50,21 +50,18 @@ ref = "r1"
 as = "alice"
 claim = "c1"
 confirmation = "right"
-expect = { accepted = false, status = "late", reason_code = "late", cause = "late", told = "who-and-when" }
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", cause = "revoked_claim", told = "uniform" }
 
 [verdict]
-events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
-reason_codes = ["allow_approved", "late"]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.answer-rejected.v1"]
+reason_codes = ["allow_approved", "claim_invalid"]
+store_writes = 1  # the winning answer; the refused one writes nothing
 
 [[verdict.requests]]
 ref = "r1"
 state = "approved"
-answered_by = "bob"
+answered_by = "alice"
 
 [[verdict.event_fields]]
 index = 3
-fields = { request_id = "$r1", state = "approved", winner = "bob", principal = "alice", channel = "terminal" }
-
-[[verdict.event_fields]]
-index = 4
-fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }
+fields = { step = 2, cause = "revoked_claim", channel = "terminal" }

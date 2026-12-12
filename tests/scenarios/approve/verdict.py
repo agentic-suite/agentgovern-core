@@ -48,9 +48,7 @@ VERDICT_KEYS: Final = frozenset(
         "card_lacks",
     }
 )
-REQUEST_KEYS: Final = frozenset(
-    {"ref", "state", "consumed", "tier", "answered_by", "class", "trust"}
-)
+REQUEST_KEYS: Final = frozenset({"ref", "state", "consumed", "tier", "answered_by", "class", "trust"})
 RESOLUTION_KEYS: Final = frozenset(
     {"ref", "status", "reason_code", "retryable", "answered_by", "rescope_hint"}
 )
@@ -126,7 +124,8 @@ class Verdict:
     resolutions: tuple[ResolutionExpect, ...] = ()
     receipts: Mapping[str, tuple[ReceiptItem, ...]] = field(default_factory=dict)
     store_writes: int | None = None
-    card: str | None = None
+    #: One snapshot for every render, or one per render in order.
+    card: tuple[str, ...] = ()
     card_lacks: tuple[str, ...] = ()
 
 
@@ -166,6 +165,19 @@ def _opt_int(table: Mapping[str, Any], key: str, where: str) -> int | None:
     if type(value) is not int:
         raise ScenarioError(f"{where}.{key} must be a whole number")
     return value
+
+
+def _card_names(table: Mapping[str, Any]) -> tuple[str, ...]:
+    """``card``: one snapshot name, compared with every render, or a list of names, one per render."""
+    if "card" not in table:
+        return ()
+    value = table["card"]
+    if type(value) is str:
+        return (value,)
+    names = _strings(value, "verdict.card")
+    if not names:
+        raise ScenarioError("verdict.card must name at least one snapshot")
+    return names
 
 
 def _opt_str(table: Mapping[str, Any], key: str, where: str) -> str | None:
@@ -282,7 +294,7 @@ def parse_verdict(raw: object) -> Verdict:
         resolutions=_parse_resolutions(table["resolutions"]) if "resolutions" in table else (),
         receipts=_parse_receipts(table["receipts"]) if "receipts" in table else {},
         store_writes=store_writes,
-        card=_opt_str(table, "card", "verdict"),
+        card=_card_names(table),
         card_lacks=_strings(table["card_lacks"], "verdict.card_lacks") if "card_lacks" in table else (),
     )
 
@@ -329,7 +341,7 @@ class Normalizer:
         value = _CLAIM_ID.sub("$claim?", value)
         return _DIGEST.sub("$digest?", value)
 
-    def value(self, value: Any) -> Any:  # noqa: ANN401 - any JSON-like value
+    def value(self, value: Any) -> Any:
         """Normalize every text in a JSON-like value (keys stay as they are)."""
         if isinstance(value, str):
             return self.text(value)
@@ -478,8 +490,7 @@ def _compare_receipts(verdict: Verdict, seen: Observed) -> list[Mismatch]:
             continue
         want_view = [_receipt_view(i, with_rule=i.rule_id is not None) for i in items]
         have_view = [
-            _receipt_view(g, with_rule=w.rule_id is not None)
-            for g, w in zip(got, items, strict=False)
+            _receipt_view(g, with_rule=w.rule_id is not None) for g, w in zip(got, items, strict=False)
         ] + [_receipt_view(g, with_rule=False) for g in got[len(items) :]]
         if want_view != have_view:
             out.append(Mismatch(f"receipts.{ref}", want_view, have_view))
@@ -502,14 +513,18 @@ def compare(
     out += _compare_receipts(verdict, seen)
     if verdict.store_writes is not None and verdict.store_writes != seen.store_writes:
         out.append(Mismatch("store_writes", verdict.store_writes, seen.store_writes))
-    if verdict.card is not None:
+    if verdict.card:
         if snapshot is None or not seen.cards:
-            out.append(Mismatch("card", verdict.card, "<no card was rendered>", "add a `render` step"))
+            out.append(Mismatch("card", list(verdict.card), "<no card was rendered>", "add a `render` step"))
+        elif len(verdict.card) > 1 and len(verdict.card) != len(seen.cards):
+            wanted_n, seen_n = f"{len(verdict.card)} renders", f"{len(seen.cards)} renders"
+            out.append(Mismatch("card", wanted_n, seen_n, "card list"))
         else:
-            wanted = snapshot(verdict.card)
-            for n, text in enumerate(seen.cards):  # every render is compared with the one snapshot
+            names = verdict.card if len(verdict.card) > 1 else verdict.card * len(seen.cards)
+            for n, (name, text) in enumerate(zip(names, seen.cards, strict=True)):
+                wanted = snapshot(name)
                 if text != wanted:
-                    out.append(Mismatch("card", wanted, text, f"snapshot {verdict.card}, render {n + 1}"))
+                    out.append(Mismatch("card", wanted, text, f"snapshot {name}, render {n + 1}"))
                     break
     for text in verdict.card_lacks:
         found = [n for n, card in enumerate(seen.cards) if text in card]

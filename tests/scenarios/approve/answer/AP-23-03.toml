@@ -40,7 +40,7 @@ expect = { accepted = false, status = "late", reason_code = "late", cause = "lat
 [verdict]
 events = ["approval.requested.v1", "approval.delivered.v1", "approval.cancelled.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
 reason_codes = ["late"]
-store_writes = 0
+store_writes = 1  # the cancel; the refused answer writes nothing
 
 [[verdict.requests]]
 ref = "r1"

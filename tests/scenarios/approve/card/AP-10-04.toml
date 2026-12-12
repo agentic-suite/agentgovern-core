@@ -25,7 +25,7 @@ decision = { reason_code = "irreversible_action", criticality = "high" }
 do = "render"
 ref = "r1"
 channel = "terminal"
-env = {}
+env = { NO_COLOR = "1" }
 
 [verdict]
 events = ["approval.requested.v1"]

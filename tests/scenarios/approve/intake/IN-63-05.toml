@@ -32,7 +32,7 @@ tool = "Bash"
 args = { command = "rm -rf build" }
 session = "s1"
 decision = { reason_code = "irreversible_action", criticality = "high" }
-expect = { accepted = true, allow = false, reason_code = "request_cancelled" }
+expect = { accepted = false, allow = false, status = "cancelled", reason_code = "request_cancelled" }
 
 [verdict]
 events = ["approval.requested.v1", "approval.cancelled.v1"]

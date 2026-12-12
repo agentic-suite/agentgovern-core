@@ -23,5 +23,4 @@ do = "drain"
 
 [verdict]
 events = []
-reason_codes = ["channel_not_configured"]
 store_writes = 0

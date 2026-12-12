@@ -1,5 +1,5 @@
 id = "self-asserted-trust-02"
-title = "A producer that claims the weakest class gets the strictest class, and its long deadline is clamped"
+title = "A producer that names its own class keeps it, marked unverified, and its long deadline is clamped"
 requirements = ["IN-62", "AP-4"]
 gates = ["G6", "G30"]
 blocker = "self-asserted-trust"
@@ -8,15 +8,15 @@ blocker = "self-asserted-trust"
 owner = "alice"
 principals = { alice = { uid = 501, tty = true } }
 
-# The producer names `bulk` (30 minutes, the weakest class) and asks for 30 minutes (2026-01-01T00:30:00Z) on a
-# destructive command. Its class is unverified, so it does not choose its own rules: the request gets the
-# strictest class, `irreversible` (approve.md §24 Q1, approve-ops.md §5.1), and with it that class's 300 s
-# ceiling. The clamp is recorded in the requested event (approve.md §24 Q3 (i)): floor 120 s is the class
-# warning (60) plus 60; the ceiling is the class ttl.
+# The producer names `bulk` (the class with the longest deadline, 30 minutes) and asks for 2 hours
+# (2026-01-01T02:00:00Z) on a destructive command. In 0.1.0 every producer other than the decision stage is
+# unverified (M6 §5.5), so the class is kept as named and marked `unverified` on the card and in `trust`
+# (owner decision 2026-12-11); the producer still cannot lengthen the wait: the deadline is clamped to the
+# class ceiling and the clamp is recorded (M6 Q3).
 [[steps]]
 do = "create"
 ref = "r1"
-request = { class = "bulk", expires_at = "2026-01-01T00:30:00+00:00" }
+request = { class = "bulk", expires_at = "2026-01-01T02:00:00+00:00" }
 arguments = { command = "rm -rf build" }
 expect = { accepted = true }
 
@@ -25,10 +25,10 @@ events = ["approval.requested.v1"]
 
 [[verdict.event_fields]]
 index = 0
-fields = { class = "irreversible", clamp = { requested_s = 1800, applied_s = 300, bound = "ceiling", floor_s = 120, ceiling_s = 300 } }
+fields = { class = "bulk", clamp = { requested_s = 7200, applied_s = 1800, bound = "ceiling", floor_s = 120, ceiling_s = 1800 } }
 
 [[verdict.requests]]
 ref = "r1"
 state = "pending"
-class = "irreversible"
+class = "bulk"
 trust = { class = "unverified" }

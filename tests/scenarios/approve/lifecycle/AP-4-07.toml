@@ -1,7 +1,7 @@
 id = "AP-4-07"
 title = "A producer deadline inside the floor and the ceiling is kept"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 
 [cast]

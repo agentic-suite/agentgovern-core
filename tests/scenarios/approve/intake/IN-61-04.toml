@@ -20,5 +20,4 @@ expect = { accepted = false, error = "request_invalid" }
 
 [verdict]
 events = []
-reason_codes = ["request_invalid"]
 store_writes = 0

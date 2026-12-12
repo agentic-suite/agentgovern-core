@@ -42,6 +42,7 @@ from agentgovern.approve.channels.base import (
     authenticate_answer,
 )
 from agentgovern.approve.channels.terminal import TERMINAL, TerminalChannel, summarize
+from agentgovern.approve.claims import uniform_refusal
 from agentgovern.approve.contract import ApprovalRecord, Resolution, State, current_resolution
 from agentgovern.approve.escalation import shows_exact_time_left
 from agentgovern.approve.guard import check_confirmation, check_deny_reason, require_structured_answer
@@ -86,13 +87,9 @@ TiersFor = Callable[[ApprovalRecord], Sequence[Tier]]
 
 
 def _uniform() -> AgentgovernError:
-    """Steps 1 and 2 of the pipeline fail with one body whatever the cause (§12.1, PRD 06 §4)."""
-    return AgentgovernError(
-        "claim_invalid",
-        what="The answer could not be accepted",
-        now="Nothing was decided and the request is unchanged",
-        next_step="Open the request again from `agentgovern pending` and answer there",
-    )
+    """Steps 1 and 2 of the pipeline fail with one body whatever the cause (§12.1, PRD 06 §4): the pipeline's
+    own, so a refusal here and one from the pipeline cannot be told apart."""
+    return uniform_refusal()
 
 
 def _unavailable(what: str) -> AgentgovernError:
@@ -224,6 +221,27 @@ class AskService:
         except Exception:  # the reply is the same without it, and a store fault is not an answer
             self._log("answer-rejected-unwritten", {"cause": cause})
 
+    def _reject_unstructured(self, payload: Mapping[str, Any], principal: str) -> None:
+        """Write ``approval.answer-rejected`` for an answer that is not structured: no claim can be read from
+        it, so it fails at step 2 as ``claim_invalid`` (AP-21: every failure is logged; AP-20: a name in the
+        frame is not a principal, so the one step 1 authenticated is recorded). Only ids of the right shape
+        are kept from the frame; a ledger that cannot take the event never changes the refusal."""
+        given = payload.get("answer")
+        body = given if isinstance(given, Mapping) else {}
+        parsed = _split_claim(body.get("claim"))
+        event = rejection_payload(
+            2,
+            "claim_invalid",
+            channel=self._channel.name,
+            request_id=well_formed_request(body.get("request_id")),
+            claim_id=parsed[0] if parsed is not None else None,
+            principal=principal,
+        )
+        try:
+            self._store.append_event(Event(REJECTED_TYPE, event))
+        except Exception:  # the reply is the same without it, and a store fault is not an answer
+            self._log("answer-rejected-unwritten", {"cause": "claim_invalid"})
+
     def _exact_time_left(self, record: ApprovalRecord) -> bool:
         """True when ``record`` is at the last ladder tier it can reach, so its card shows the exact time left
         (AP-42, §15.2). A daemon with no ladder to read, or a class it does not know, shows none."""
@@ -343,7 +361,7 @@ class AskService:
     def _op_answer(self, payload: Mapping[str, Any], peer: int) -> dict[str, Any]:
         if self._accept is None:
             raise _unavailable("This daemon has no answer pipeline wired, so it cannot take an answer")
-        answer = require_structured_answer(payload.get("answer"))
+        # Step 1 runs before the answer is parsed (AP-21): a frame from no TTY is refused whatever it holds.
         principal = authenticate_answer(
             self._channel, encode_body(dict(payload)), PeerInfo(peer, _tty(payload.get("tty")))
         )
@@ -351,6 +369,11 @@ class AskService:
             self._log("channel-authenticity", {"channel": self._channel.name, "uid": peer})
             self._reject_step_one(self._step_one_cause(_tty(payload.get("tty"))), payload)
             raise _uniform()
+        try:
+            answer = require_structured_answer(payload.get("answer"))
+        except AgentgovernError:
+            self._reject_unstructured(payload, principal.principal)
+            raise _uniform() from None
         self._check_typing(answer, principal.principal)
         resolution = self._accept(answer, answer["claim"], principal)
         doc = resolution.model_dump(mode="json") if isinstance(resolution, Resolution) else dict(resolution)

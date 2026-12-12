@@ -14,7 +14,7 @@ do = "ask"
 ref = "r2"
 tool = "Mail"
 args = { to = "team@example.org", subject = "weekly report" }
-decision = { reason_code = "human_gate_required", criticality = "medium", matched_rule = "gate.external_send" }
+decision = { reason_code = "human_gate_required", criticality = "med", matched_rule = "gate.external_send" }
 
 [[steps]]
 do = "drain"

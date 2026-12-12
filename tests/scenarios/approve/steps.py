@@ -39,6 +39,7 @@ from agentgovern.approve.answer import REJECTED_TYPE
 from agentgovern.approve.bus import JOB_KINDS, JobKind, new_job
 from agentgovern.approve.card import TextOptions, format_text, render
 from agentgovern.approve.channels.terminal import KEY_PROMPT
+from agentgovern.approve.claims import uniform_refusal
 from agentgovern.approve.contract import ApprovalRecord, State
 from agentgovern.approve.escalation import shows_exact_time_left
 from agentgovern.approve.frames import FrameBad, FrameRefused
@@ -83,7 +84,7 @@ _STATE_EDGE: Final = {
 }
 
 
-class StepFailure(AssertionError):
+class StepFailure(AssertionError):  # noqa: N818 - a failed step is an assertion of the scenario, not an error
     """A step's ``expect`` did not hold, or the step could not run. The message names the step."""
 
 
@@ -91,7 +92,7 @@ class MissingSeam(StepFailure):
     """The step cannot be built without a product change. The message names the missing seam."""
 
 
-class SimulatedCrash(BaseException):  # noqa: N818 - a process death, not an error: nothing may catch it
+class SimulatedCrash(BaseException):
     """The process died here (``crash`` at ``after-prepare``). It is a ``BaseException`` so that no
     ``except Exception`` of the code under test can turn a death into a handled failure."""
 
@@ -155,9 +156,7 @@ SPECS: Final[Mapping[str, Spec]] = {
         confirmation=("right", "wrong", "none"),
         method=("POST", "GET"),
     ),
-    "consume": _spec(
-        {**_REFS, "args": (dict, str), "tool": _STR, "session": _STR}, required=("ref",)
-    ),
+    "consume": _spec({**_REFS, "args": (dict, str), "tool": _STR, "session": _STR}, required=("ref",)),
     "cancel": _spec({**_REFS, "by": _STR}, required=("ref",), by=("producer", "run-end")),
     "advance": _spec({"seconds": _NUM}, required=("seconds",)),
     "jump": _spec({"seconds": _NUM}, required=("seconds",)),
@@ -318,7 +317,7 @@ def check_expect(step: Step, result: StepResult) -> list[str]:
 
 def _run_context(w: World, agent: str, session: str) -> RunContext:
     n = w.agent_index(agent)
-    return RunContext.model_validate(
+    ctx: RunContext = RunContext.model_validate(
         {
             "run_id": new_ulid(1_700_000_000_000 + n, random.Random(n)),  # noqa: S311 - deterministic
             "session_id": session,
@@ -327,6 +326,7 @@ def _run_context(w: World, agent: str, session: str) -> RunContext:
             "project": "/work/p",
         }
     )
+    return ctx
 
 
 def _ask_action(  # noqa: PLR0913 - the parts of one call
@@ -423,7 +423,7 @@ def do_ask(w: World, p: Mapping[str, Any]) -> StepResult:
     builder = _ask_builder(w, tool=tool, args=args, session=session, agent=agent)
     action, ctx, _ = builder(None, None, None)
     if lets_through(decision):  # a shadow ask runs, so it raises nothing (IN-60)
-        return StepResult(accepted=False, status="shadow", reason_code=decision.reason_code)
+        return StepResult(accepted=False, allow=True, status="shadow", reason_code=decision.reason_code)
     try:
         with w.intake_spies() as seen:
             record, answered = w.intake.ask_decided(action, ctx, decision)
@@ -431,7 +431,10 @@ def do_ask(w: World, p: Mapping[str, Any]) -> StepResult:
         return StepResult(accepted=False, error=err.reason)
     w.bind(ref, record, builder, receipts=seen.receipts_for(record))
     return StepResult(
-        accepted=record.state is State.PENDING, status=record.state.value, reason_code=answered.reason_code
+        accepted=record.state is State.PENDING,
+        allow=answered.outcome is Outcome.ALLOW,
+        status=record.state.value,
+        reason_code=answered.reason_code,
     )
 
 
@@ -615,10 +618,7 @@ def _answer_body(w: World, p: Mapping[str, Any], known: Known, record: ApprovalR
     wire = _claim_wire(w, p, known)
     identity = "sha256:" + "cd" * 32 if p.get("identity", "match") == "other" else record.action_identity
     if p.get("method", "POST") == "GET":
-        return (
-            f"http://127.0.0.1/answer?request_id={record.request_id}"
-            f"&claim={wire or ''}&value={value}"
-        )
+        return f"http://127.0.0.1/answer?request_id={record.request_id}&claim={wire or ''}&value={value}"
     body: dict[str, Any] = {
         "request_id": record.request_id,
         "action_identity": identity,
@@ -779,7 +779,7 @@ def do_flood(w: World, p: Mapping[str, Any]) -> StepResult:
         agent = "agent-a" if source == "agent" else f"agent-flood-{i}"
         session = "s1" if source == "session" else f"s-flood-{i}"
         builder = _ask_builder(
-            w, tool="Bash", args={"command": f"rm -rf build{i}"}, session=session, agent=agent
+            w, tool="Bash", args={"command": f"rm -rf build-{prefix}{i}"}, session=session, agent=agent
         )
         action, ctx, _ = builder(None, None, None)
         try:
@@ -873,7 +873,7 @@ def do_render(w: World, p: Mapping[str, Any]) -> StepResult:
 _SOCKET_COMMANDS: Final = frozenset({"pending", "approve", "deny"})
 
 
-def _run_cli(w: World, argv: Sequence[str], name: str) -> StepResult:
+def _run_cli(w: World, argv: Sequence[str], name: str, *, tty: bool = False) -> StepResult:
     """One ``agentgovern`` command in process, against the scenario's own store and, for the commands that
     talk to the daemon, against the socket of the person ``name`` (the peer uid the daemon sees is theirs)."""
     args = [str(a) for a in argv]
@@ -886,27 +886,29 @@ def _run_cli(w: World, argv: Sequence[str], name: str) -> StepResult:
     real_report = cli_module._report
     real_not_built = cli_module._not_built
 
-    def report(err: AgentgovernError, parsed: Any, cause: Exception | None = None) -> int:  # noqa: ANN401
+    def report(err: AgentgovernError, parsed: Any, cause: Exception | None = None) -> int:
         seen.append(err.reason)
         return real_report(err, parsed, cause)
 
-    def not_built(cmd: Any) -> int:  # noqa: ANN401
+    def not_built(cmd: Any) -> int:
         seen.append("command_not_available")
         return real_not_built(cmd)
 
-    out, err_io = io.StringIO(), io.StringIO()
+    out, err_io = (_SaysTty() if tty else io.StringIO()), io.StringIO()
     patches: list[Any] = [
         mock.patch.dict(os.environ, env),
         mock.patch.object(cli_module, "_report", report),
         mock.patch.object(cli_module, "_not_built", not_built),
     ]
     caller = w.principal(name).uid
-    if not socket_command and caller != w.owner.uid:  # a command that reads the store itself runs as them
+    if caller != w.owner.uid:  # the command runs as that person: it checks the store's owner as them first
         patches.append(mock.patch("os.getuid", return_value=caller))
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
         stack.enter_context(contextlib.redirect_stdout(out))
+        if tty:
+            stack.enter_context(mock.patch.object(sys, "stdin", _SaysTty()))
         stack.enter_context(contextlib.redirect_stderr(err_io))
         try:
             code = cli_module.main(args)
@@ -919,15 +921,25 @@ def _run_cli(w: World, argv: Sequence[str], name: str) -> StepResult:
     return result
 
 
+class _SaysTty(io.StringIO):
+    """A stream that reports itself as a terminal. Nothing is typed into it: a ``cli`` step with
+    ``tty = true`` proves what a command does before it reads a key (a usage error, a refused store, a
+    refused flag). A command that does read a key gets end of input. Use ``keys`` to drive a real terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
 def do_cli(w: World, p: Mapping[str, Any]) -> StepResult:
-    if p.get("tty") is True:
-        raise MissingSeam("cli runs in process with no terminal; use `keys` to drive a terminal")
-    return _run_cli(w, [str(a) for a in p["argv"]], str(p.get("as", w.owner.name)))
+    return _run_cli(w, [str(a) for a in p["argv"]], str(p.get("as", w.owner.name)), tty=p.get("tty") is True)
 
 
 def do_pending(w: World, p: Mapping[str, Any]) -> StepResult:
     argv = ["pending", "--json"] if p.get("json", False) else ["pending"]
     return _run_cli(w, argv, str(p.get("as", w.owner.name)))
+
+
+_UNIFORM_MESSAGE: Final = uniform_refusal().message
 
 
 def do_frame(w: World, p: Mapping[str, Any]) -> StepResult:
@@ -936,7 +948,14 @@ def do_frame(w: World, p: Mapping[str, Any]) -> StepResult:
     reply = w.call_service(op, dict(p.get("body", {})), str(p.get("as", w.owner.name)))
     if reply.get("ok") is not True:
         error = reply.get("error", {})
-        out = StepResult(accepted=False, error=error.get("reason"), cause=_cause(w, mark))
+        # the daemon's one body for a failure at step 1 or 2 (PRD 06 §4): same code, same text, every cause
+        uniform = error.get("reason") == "claim_invalid" and error.get("message") == _UNIFORM_MESSAGE
+        out = StepResult(
+            accepted=False,
+            error=error.get("reason"),
+            cause=_cause(w, mark),
+            told="uniform" if uniform else None,
+        )
         out.outputs.append(str(error.get("message", "")))
         return out
     payload = reply.get("payload", {})
@@ -967,7 +986,7 @@ class _Child:
         import pty  # noqa: PLC0415 - POSIX only
 
         self.master, slave = pty.openpty()
-        self.proc = subprocess.Popen(  # noqa: S603 - our own interpreter, our own arguments
+        self.proc = subprocess.Popen(
             argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, close_fds=True
         )
         os.close(slave)
@@ -1024,11 +1043,23 @@ def _typed(key: str, shown: str) -> str:
     return key if key.endswith("\n") else key + "\n"
 
 
+def _printed_reason(stdout: str) -> str | None:
+    """The reason code of the JSON document a command prints when it has no terminal, if it printed one."""
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        return None
+    reason = doc.get("reason_code") if isinstance(doc, dict) else None
+    return reason if isinstance(reason, str) else None
+
+
 def do_keys(w: World, p: Mapping[str, Any]) -> StepResult:
     known = w.known_of(str(p["ref"]))
     name = str(p.get("as", w.owner.name))
     sent = p["keys"]
-    keys = [sent] if isinstance(sent, str) else [str(k) for k in sent]
+    # A string is keystrokes, one per prompt ("?a" is `?`, then `a`); a list holds whole answers, such as a
+    # typed confirmation, one per prompt.
+    keys = list(sent) if isinstance(sent, str) else [str(k) for k in sent]
     tty = bool(p.get("tty", w.principal(name).tty))
     argv = [sys.executable, "-m", "agentgovern", "approve", known.request_id]
     env = {
@@ -1040,7 +1071,7 @@ def do_keys(w: World, p: Mapping[str, Any]) -> StepResult:
     }
     mark = len(w.records())
     if not tty:
-        done = subprocess.run(  # noqa: S603 - our own interpreter, our own arguments
+        done = subprocess.run(
             argv,
             input="".join(k if k.endswith("\n") else k + "\n" for k in keys).encode(),
             capture_output=True,
@@ -1050,6 +1081,7 @@ def do_keys(w: World, p: Mapping[str, Any]) -> StepResult:
         )
         shown = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
         code = done.returncode
+        refused = _printed_reason(done.stdout.decode("utf-8", "replace"))
     else:
         child = _Child(argv, env)
         try:
@@ -1064,11 +1096,13 @@ def do_keys(w: World, p: Mapping[str, Any]) -> StepResult:
             if child.proc.poll() is None:
                 child.proc.kill()
         shown = child.seen
+        refused = None
     after = w.store.read(known.request_id)
     out = StepResult(
         accepted=code == 0,
         exit=code,
         status=None if after is None else after.state.value,
+        error=refused,
         cause=_cause(w, mark),
     )
     out.outputs.append(shown)

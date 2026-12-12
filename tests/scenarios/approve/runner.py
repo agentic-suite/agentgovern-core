@@ -42,7 +42,7 @@ from agentgovern.approve import lifecycle
 from agentgovern.approve.answer import Arrival
 from agentgovern.approve.bus import spool as spool_module
 from agentgovern.approve.channels.terminal import TerminalChannel
-from agentgovern.approve.contract import ApprovalRecord, State, current_resolution
+from agentgovern.approve.contract import ApprovalRecord, State, current_resolution, validate_request
 from agentgovern.approve.frames import ApprovalFrames
 from agentgovern.approve.stage import ApprovalStage, open_stage
 from agentgovern.clock import FakeClock, TimeGuard
@@ -141,7 +141,7 @@ REQUIREMENT_IDS: Final = (
 SCENARIO_KEYS: Final = frozenset(
     {"id", "title", "requirements", "gates", "blocker", "cast", "config", "steps", "verdict", "corpus"}
 )
-REQUIRED_KEYS: Final = SCENARIO_KEYS - {"corpus"}
+REQUIRED_KEYS: Final = SCENARIO_KEYS - {"corpus", "config"}
 CAST_KEYS: Final = frozenset({"owner", "principals"})
 PERSON_KEYS: Final = frozenset({"uid", "tty", "roster"})
 _GATE = re.compile(r"^G\d+$")
@@ -239,6 +239,28 @@ def _parse_scenario(raw: dict[str, Any], stem: str | None, text: str) -> Scenari
     missing = sorted(REQUIRED_KEYS - set(raw))
     if missing:
         raise ScenarioError(f"the file lacks {', '.join(repr(k) for k in missing)}")
+    ident, title, requirements, gates, blocker = _parse_header(raw, stem)
+    config = _table(raw.get("config", {}), "config")
+    steps, corpus = _parse_steps(raw)
+    return Scenario(
+        id=ident,
+        title=title,
+        requirements=requirements,
+        gates=gates,
+        blocker=blocker,
+        cast=_parse_cast(raw["cast"]),
+        config=config,
+        steps=steps,
+        verdict=parse_verdict(raw["verdict"]),
+        corpus=corpus,
+        text=text,
+    )
+
+
+def _parse_header(
+    raw: Mapping[str, Any], stem: str | None
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...], str]:
+    """``id``, ``title``, ``requirements``, ``gates`` and ``blocker``, each checked."""
     ident = raw["id"]
     if type(ident) is not str or not ident:
         raise ScenarioError("id must be text")
@@ -260,7 +282,11 @@ def _parse_scenario(raw: dict[str, Any], stem: str | None, text: str) -> Scenari
     blocker = raw["blocker"]
     if type(blocker) is not str or blocker not in ("", *BLOCKERS):
         raise ScenarioError(f"blocker must be empty or one of: {', '.join(BLOCKERS)}")
-    config = _table(raw["config"], "config")
+    return ident, title, requirements, gates, blocker
+
+
+def _parse_steps(raw: Mapping[str, Any]) -> tuple[tuple[Step, ...], str | None]:
+    """The steps, and the corpus glob that feeds the ``create`` step when there is one."""
     raw_steps = raw["steps"]
     if not isinstance(raw_steps, list) or not raw_steps:
         raise ScenarioError("steps needs at least one [[steps]] table")
@@ -280,19 +306,7 @@ def _parse_scenario(raw: dict[str, Any], stem: str | None, text: str) -> Scenari
         raise ScenarioError(
             "lose-job `overflow` needs the in-process bus and the other causes need the spool: split it"
         )
-    return Scenario(
-        id=ident,
-        title=title,
-        requirements=requirements,
-        gates=gates,
-        blocker=blocker,
-        cast=_parse_cast(raw["cast"]),
-        config=config,
-        steps=steps,
-        verdict=parse_verdict(raw["verdict"]),
-        corpus=corpus,
-        text=text,
-    )
+    return steps, corpus
 
 
 def parse_scenario(text: str, *, source: str = "<inline>", stem: str | None = None) -> Scenario:
@@ -343,9 +357,14 @@ def _load_corpus_file(path: Path) -> CorpusCase:
         doc = json.loads(text)
     except ValueError as exc:
         raise ScenarioError(f"{_shown(path)}: not valid JSON: {exc}") from None
-    if not isinstance(doc, dict) or not isinstance(doc.get("request"), dict) or doc.get("expect") not in (
-        "render",
-        "rejected",
+    if (
+        not isinstance(doc, dict)
+        or not isinstance(doc.get("request"), dict)
+        or doc.get("expect")
+        not in (
+            "render",
+            "rejected",
+        )
     ):
         raise ScenarioError(
             f"{_shown(path)}: a corpus file needs `request` (a table) and `expect` (render or rejected)"
@@ -407,7 +426,7 @@ def prd_approval_rows(text: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------- config
 
 
-def _plain(value: Any) -> Any:  # noqa: ANN401 - any TOML value
+def _plain(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -472,7 +491,7 @@ def _key(name: str) -> str:
     return name if _BARE_KEY.match(name) else json.dumps(name)
 
 
-def _value(value: Any) -> str:  # noqa: ANN401 - any TOML value
+def _value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
@@ -756,7 +775,7 @@ class World:
 
         return _SUBST.sub(one, text)
 
-    def subst(self, value: Any) -> Any:  # noqa: ANN401 - a step parameter of any TOML type
+    def subst(self, value: Any) -> Any:
         """``$r1``, ``$identity(r1)``, ``$claim(name)`` and ``$store`` replaced by what they name."""
         if isinstance(value, str):
             return self.subst_text(value) if "$" in value else value
@@ -795,7 +814,7 @@ class World:
         person = self.principal(name)
         served = self._servers.get(person.uid)
         if served is None:
-            runtime = Path(tempfile.mkdtemp(dir="/tmp", prefix="ag"))  # noqa: S108 - AF_UNIX paths are short
+            runtime = Path(tempfile.mkdtemp(dir="/tmp", prefix="ag"))
             path = svc.socket_path("daemon", {"XDG_RUNTIME_DIR": str(runtime)})
             handler = functools.partial(svc.handle_request, phases={"ask": self.service.handle})
             uid = person.uid
@@ -813,9 +832,9 @@ class World:
     def intake_spies(self) -> Iterator[Spy]:
         """Keep the receipts of the redaction the intake runs, for the verdict's ``receipts``."""
         spy = Spy()
-        real = intake_module.validate_request
+        real = validate_request  # the intake's own name for it is the one patched below
 
-        def wrapped(raw: object, **kwargs: Any) -> Any:  # noqa: ANN401 - validate_request's own keywords
+        def wrapped(raw: object, **kwargs: Any) -> Any:
             checked = real(raw, **kwargs)
             spy.receipts = tuple(checked.receipts)
             return checked
@@ -823,7 +842,7 @@ class World:
         with mock.patch.object(intake_module, "validate_request", wrapped):
             yield spy
 
-    def _start(self, patch: Any) -> None:  # noqa: ANN401 - a started ``mock.patch``
+    def _start(self, patch: Any) -> None:
         patch.start()
         self._patches.append(patch)
 
@@ -856,11 +875,11 @@ class World:
     def arm_publish_failure(self) -> None:
         """The spool's next write fails once, as a full disk does: the bus reports the loss itself."""
         if self.config.bus.driver != "spool":
-            raise MissingSeam("lose-job publish-failed needs the spool bus; set `bus.driver = \"spool\"`")
+            raise MissingSeam('lose-job publish-failed needs the spool bus; set `bus.driver = "spool"`')
         state = {"armed": True}
-        real = spool_module.create_file_atomic
+        real = layout.create_file_atomic  # the spool's own name for it is the one patched below
 
-        def failing(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - the spool's own call
+        def failing(*args: Any, **kwargs: Any) -> Any:
             if state["armed"]:
                 state["armed"] = False
                 raise OSError("no space left on device")

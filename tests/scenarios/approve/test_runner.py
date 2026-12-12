@@ -89,7 +89,7 @@ def test_a_good_file_loads() -> None:
         ("tty = true", 'tty = "yes"', "tty"),
         ('do = "ask"', 'do = "approve-everything"', "unknown step"),
         ('ref = "r1"', 'ref = "r1"\ncolour = "red"', "unknown key.*colour"),
-        ('ref = "r1"', 'ref = 5', "`ref` must be str"),
+        ('ref = "r1"', "ref = 5", "`ref` must be str"),
         ('ref = "r1"', 'ref = "r1"\nexpect = { mood = "good" }', "unknown expect key.*mood"),
         ('ref = "r1"', 'ref = "r1"\nexpect = { allow = "yes" }', "expect.allow"),
         ("events = []", "reason_codes = []", "needs `events`"),
@@ -108,17 +108,23 @@ def test_the_id_must_be_the_file_stem() -> None:
 
 
 def test_a_file_that_is_not_toml_is_named() -> None:
-    with pytest.raises(ScenarioError, match="my-file.toml: not valid TOML"):
+    with pytest.raises(ScenarioError, match=r"my-file\.toml: not valid TOML"):
         parse_scenario("id = ", source="my-file.toml")
 
 
 def test_every_key_the_design_requires_is_required() -> None:
-    for key in ("id", "title", "requirements", "gates", "blocker", "cast", "config", "steps", "verdict"):
+    for key in ("id", "title", "requirements", "gates", "blocker", "cast", "steps", "verdict"):
         raw = tomllib.loads(GOOD)
         del raw[key]
         text = dump_toml(raw) if key not in ("steps",) else GOOD.replace("[[steps]]", "[unused]")
         with pytest.raises(ScenarioError):
             parse_scenario(text, stem="AP-3-01")
+
+
+def test_config_is_optional() -> None:
+    raw = tomllib.loads(GOOD)
+    raw.pop("config", None)
+    parse_scenario(dump_toml(raw), stem="AP-3-01")
 
 
 def test_the_requirement_ids_outside_the_design_are_refused_by_name() -> None:
@@ -142,10 +148,27 @@ def test_an_overflow_and_a_spool_cause_cannot_share_a_scenario() -> None:
 def test_the_step_table_has_every_step_of_the_design() -> None:
     assert sorted(SPECS) == sorted(
         [
-            "ask", "create", "hook", "open", "answer", "consume", "cancel", "advance", "jump", "drain",
-            "restart", "crash", "flood", "transition", "lose-job", "render", "keys", "pending", "cli",
+            "ask",
+            "create",
+            "hook",
+            "open",
+            "answer",
+            "consume",
+            "cancel",
+            "advance",
+            "jump",
+            "drain",
+            "restart",
+            "crash",
+            "flood",
+            "transition",
+            "lose-job",
+            "render",
+            "keys",
+            "pending",
+            "cli",
             "frame",
-        ]  # fmt: skip
+        ]
     )
 
 
@@ -359,6 +382,19 @@ def test_every_render_is_compared_with_the_one_snapshot() -> None:
     assert [m.where for m in found] == ["card"]
     assert "render 2" in found[0].note
     assert [m.where for m in compare(verdict, Observed(), snapshot=lambda _name: "same")] == ["card"]
+
+
+def test_a_list_of_snapshots_is_one_per_render_in_order() -> None:
+    verdict = parse_verdict({"events": [], "card": ["t.txt", "m.txt"]})
+    files = {"t.txt": "keys", "m.txt": "no keys"}
+    assert compare(verdict, Observed(cards=["keys", "no keys"]), snapshot=files.__getitem__) == []
+    swapped = compare(verdict, Observed(cards=["no keys", "keys"]), snapshot=files.__getitem__)
+    assert [m.where for m in swapped] == ["card"]
+    assert "snapshot t.txt, render 1" in swapped[0].note
+    short = compare(verdict, Observed(cards=["keys"]), snapshot=files.__getitem__)
+    assert [(m.where, m.actual) for m in short] == [("card", "1 renders")]
+    with pytest.raises(ScenarioError, match="at least one"):
+        parse_verdict({"events": [], "card": []})
 
 
 # ---------------------------------------------------------------- config

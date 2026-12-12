@@ -1,7 +1,7 @@
 id = "AP-4-03"
 title = "A bulk request gets 1800 s and a warning at T-60 s"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 
 [cast]

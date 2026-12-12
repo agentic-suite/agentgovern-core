@@ -40,5 +40,5 @@ Session
 Answer
   action identity: ...$identity(r1)
   requested by: untrusted (from the agent): "hook claude 1"
-  keys: none (this channel cannot answer)
-  confirmation: none
+  keys: a approve, d deny, ? detail, q leave pending
+  confirmation: type "db.drop" to approve

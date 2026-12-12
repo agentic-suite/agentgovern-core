@@ -1,7 +1,7 @@
 id = "AP-4-01"
 title = "An irreversible request gets 300 s, a warning at T-60 s on the terminal, then expires"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 
 [cast]

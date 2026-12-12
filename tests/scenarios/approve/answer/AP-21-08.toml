@@ -37,18 +37,18 @@ confirmation = "right"
 expect = { accepted = false, status = "late", reason_code = "late", cause = "late" }
 
 [verdict]
-events = ["approval.requested.v1", "approval.delivered.v1", "approval.warned.v2", "approval.expired.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.expired.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
 reason_codes = ["late"]
-store_writes = 0
+store_writes = 1  # the expiry; the refused answer writes nothing
 
 [[verdict.requests]]
 ref = "r1"
 state = "expired"
 
 [[verdict.event_fields]]
-index = 4
+index = 3
 fields = { request_id = "$r1", state = "expired", principal = "alice", channel = "terminal" }
 
 [[verdict.event_fields]]
-index = 5
+index = 4
 fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }

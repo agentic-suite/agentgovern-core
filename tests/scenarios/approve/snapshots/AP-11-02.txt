@@ -17,7 +17,7 @@ Policy
   matched rule: gate.destructive_shell (unverified)
   reason code: irreversible_action (unverified)
   policy version: untrusted (from the agent): "3" (unverified)
-  policy hash: untrusted (from the agent): "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd" (unverified)
+  policy hash: untrusted (from the agent): "$digest?" (unverified)
   criticality: high (unverified)
   freeze flags: [unknown]
   answer channel: terminal (OS user + TTY, T1)
@@ -40,5 +40,5 @@ Session
 Answer
   action identity: ...$identity(r1)
   requested by: untrusted (from the agent): "hook claude 1"
-  keys: none (this channel cannot answer)
-  confirmation: none
+  keys: a approve, d deny, ? detail, q leave pending
+  confirmation: type "db.drop" to approve

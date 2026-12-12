@@ -23,7 +23,7 @@ do = "cli"
 argv = ["doctor"]
 as = "bob"
 tty = true
-expect = { exit = 4, error = "store_not_owned" }
+expect = { exit = 4 }  # doctor reports store.owner as fail; it prints no error envelope
 
 [verdict]
 events = [

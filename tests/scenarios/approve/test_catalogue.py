@@ -136,7 +136,8 @@ def test_every_verdict_lists_events() -> None:
     for path in scenario_files():
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
         verdict = raw.get("verdict")
-        assert isinstance(verdict, dict) and "events" in verdict, f"{path.name}: the verdict has no `events`"
+        assert isinstance(verdict, dict), f"{path.name}: the file has no [verdict] table"
+        assert "events" in verdict, f"{path.name}: the verdict has no `events`"
 
 
 def test_no_scenario_file_hides_outside_the_groups() -> None:
@@ -150,8 +151,7 @@ def test_no_scenario_file_hides_outside_the_groups() -> None:
 
 def test_every_card_snapshot_a_verdict_names_exists() -> None:
     for path, cases in loaded():
-        name = cases[0].scenario.verdict.card
-        if name is not None:
+        for name in cases[0].scenario.verdict.card:
             assert (SCENARIO_DIR / "snapshots" / name).is_file(), f"{path.name}: snapshots/{name} is missing"
 
 

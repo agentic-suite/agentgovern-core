@@ -27,7 +27,7 @@ ref = "r1"
 do = "render"
 ref = "r1"
 channel = "terminal"
-env = {}
+env = { NO_COLOR = "1" }
 
 [[steps]]
 do = "open"
@@ -40,13 +40,13 @@ claim = "c1"
 do = "render"
 ref = "r1"
 channel = "terminal"
-env = {}
+env = { NO_COLOR = "1" }
 
 [[steps]]
 do = "render"
 ref = "r1"
 channel = "memory"
-env = {}
+env = { NO_COLOR = "1" }
 
 [verdict]
 events = ["approval.requested.v1"]

@@ -8,6 +8,12 @@ blocker = ""
 owner = "alice"
 principals = { alice = { uid = 501, tty = true } }
 
+# The spool's next write fails once: the delivery job of the ask below never reaches the bus.
+[[steps]]
+do = "lose-job"
+kind = "deliver"
+cause = "publish-failed"
+
 [[steps]]
 do = "ask"
 ref = "r1"
@@ -15,11 +21,6 @@ tool = "Bash"
 args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
 class = "external-send"
 decision = { reason_code = "human_gate_required", criticality = "med" }
-
-[[steps]]
-do = "lose-job"
-kind = "deliver"
-cause = "publish-failed"
 
 # The store still holds the request, so a person can still answer it.
 [[steps]]

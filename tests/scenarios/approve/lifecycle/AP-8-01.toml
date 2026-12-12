@@ -40,6 +40,9 @@ confirmation = "right"
 expect = { accepted = false }
 
 [[steps]]
+do = "restart"
+
+[[steps]]
 do = "consume"
 ref = "r1"
 args = "same"

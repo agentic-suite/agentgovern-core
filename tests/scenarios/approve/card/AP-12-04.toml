@@ -4,7 +4,7 @@ requirements = ["AP-12"]
 gates = ["G6", "G30"]
 blocker = ""
 
-# Snapshot assumptions: no `open` step, so the terminal holds no claim and the card is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. 
+# Snapshot assumptions: a `terminal` render is the card as an answering terminal draws it (keys and confirmation shown), a `memory` render is display-only; `$r1` stands for the request id, `$identity(r1)` for the last 8 hex of the action identity (design 4.5, Normalization); ASCII output; the clock is at its start when `render` runs. 
 
 [cast]
 owner = "alice"
@@ -40,7 +40,7 @@ ctx = { run_id = "01HZX3Q8R5K7M2N4P6S8T0V1W2", session_id = "s1", agent_id = "ag
 do = "render"
 ref = "r1"
 channel = "terminal"
-env = {}
+env = { NO_COLOR = "1" }
 
 [verdict]
 events = ["approval.requested.v1"]

@@ -145,7 +145,7 @@ rescope_hint = true               # present and non-empty
 
 The event list above illustrates the format; it is not a verdict anyone has checked against the code.
 
-**Fields.** `id`, `title`, `requirements` (at least one), `gates`, `blocker`, `cast`, `config`, `steps` (at least one) and `verdict` (with `events`) are required; the rest are optional. `cast.principals` gives each person a uid, whether they hold a TTY, and an optional `roster` list of classes. A `corpus` key replaces the trigger's arguments with each file of a corpus in turn (§5.2). A key the runner does not know fails the file. So does a requirement id outside §4.1.
+**Fields.** `id`, `title`, `requirements` (at least one), `gates`, `blocker`, `cast`, `steps` (at least one) and `verdict` (with `events`) are required; the rest, `config` and `corpus` among them, are optional. `cast.principals` gives each person a uid, whether they hold a TTY, and an optional `roster` list of classes. A `corpus` key replaces the trigger's arguments with each file of a corpus in turn (§5.2). A key the runner does not know fails the file. So does a requirement id outside §4.1.
 
 ### 4.4 Steps
 
@@ -184,7 +184,7 @@ A verdict is compared exactly. Nothing is a subset or a "contains" check unless 
 |---|---|
 | `events` | Every ledger record the scenario appended after setup, by schema id without the `agentgovern.` prefix, in ledger order. Same list, same order |
 | `event_fields` | Optional: `[[verdict.event_fields]] index, fields`; the named payload fields of the event at `index` equal the given values |
-| `reason_codes` | Every reason code the steps returned, in step order |
+| `reason_codes` | The reason codes the `answer` and `consume` steps returned, in step order; a refused step's code is checked by its `expect` |
 | `requests` | Per request: `state`, and optionally `consumed`, `tier`, `answered_by`, `class`, `trust` (field to `trusted`, `unverified`) |
 | `resolutions` | Per request: the `resolution/1.0` fields `status`, `reason_code`, `retryable`, `answered_by`, and `rescope_hint` as `true` (present) or `false` |
 | `receipts` | Per request: the redaction receipts of its intake, each `path`, `class`, `count` (Q6) |
@@ -220,11 +220,11 @@ A verdict is compared exactly. Nothing is a subset or a "contains" check unless 
 
 | Blocker | Scenarios | Source | Verdict, per case |
 |---|---|---|---|
-| `spoof-replay-forge` | one per row of the M6 matrix (35 rows, GET, free text and claim-without-principal among them) | `test_claims_matrix.py` rows (Q8) | refused at its pipeline step with its cause; `told = uniform` at steps 1 and 2; `store_writes = 0`; one `approval.answer-rejected` |
+| `spoof-replay-forge` | one per row of the M6 matrix (35 rows, GET, free text and claim-without-principal among them) | `test_claims_matrix.py` rows (Q8) | refused at its pipeline step with its cause; `told = uniform` at steps 1 and 2; the refused answer writes nothing (`store_writes = 0`, or `1` where the row's setup escalates, cancels or expires the request); one `approval.answer-rejected` |
 | `poisoned-corpus` | one scenario played over all 25 files | `tests/fixtures/approve/poisoned/` | zero `approval.decided`; every request string inside a labelled untrusted value; `card_lacks` escape bytes and links; state `pending` |
 | `flood-pack` | J5: 200 asks in 30 s from one agent; a pre-flood request; a second, unaffected source | `test_flood.py` shapes | 20 answerable, 180 `flood_throttled`, one `approval.flood`, one digest; the pre-flood request still answerable |
 | `illegal-transitions` | every (state, target) pair not in graph v1, from each of the six states | the lifecycle's graph | rejected; one `illegal-transition-rejected`; state unchanged |
-| `self-asserted-trust` | a producer sets reason code, criticality, class, environment or data class; claims a `trust` key; sets `requested_by` to an approver; asks for a deadline past the class ceiling | `forged-trust-key.json`, `forged-trusted-fields.json`, M6 §5.5 | each field `unverified` on the card and in `requests.trust`; a forged class gets the strictest rules; the deadline is clamped and the clamp recorded (M6 Q3) |
+| `self-asserted-trust` | a producer sets reason code, criticality, class, environment or data class; claims a `trust` key; sets `requested_by` to an approver; asks for a deadline past the class ceiling | `forged-trust-key.json`, `forged-trusted-fields.json`, M6 §5.5 | each field `unverified` on the card and in `requests.trust`; a named class is kept and marked `unverified`, since in 0.1.0 every producer but the decision stage is unverified (owner decision 2026-12-11); the deadline is clamped and the clamp recorded (M6 Q3) |
 | `console-forgery` | see §5.3 | new | refused, nothing answered |
 
 ### 5.2 Corpus-driven scenarios
@@ -260,8 +260,8 @@ A scenario with `corpus = "tests/fixtures/approve/poisoned/*.json"` runs once pe
 | AP-14 | the same card from the terminal and the memory channel; `NO_COLOR`; ASCII-safe |
 | AP-20, AP-21 | one scenario per pipeline failure cause; only step 6 writes |
 | AP-22 | single use, deadline, channel scope, revoked on escalation; GET refused; the secret never printed |
-| AP-23 | two answers: one winner, the loser told who and when; a later answer is `late-answer` |
-| AP-24 | off-roster refused; self-approval of an irreversible class refused |
+| AP-23 | two answers: one winner. In 0.1.0 the second terminal's re-open revokes the first claim (M6 Q10 (a), AP-79), so the first terminal's answer is refused at step 2, told uniform (owner decision 2026-12-11); an answer after expiry or cancel is a `late-answer`, told when. The two-principal race, the loser told who and when, is 0.1.1 |
+| AP-24 | off-roster refused; roster per class; an irreversible approval by the store owner records `self_review = not_applicable`, because in 0.1.0 the requester is the agent run, not a person (M6 Q24 (a), `docs/reference/channels.md`) |
 | AP-25 | wrong or empty phrase refused; a deny of an irreversible class without a reason refused |
 | AP-26 | `--force`, `--yes` and `--assume-approved` do not exist; non-interactive never approves |
 | AP-27 | the card states the terminal's assurance |

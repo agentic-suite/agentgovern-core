@@ -17,7 +17,7 @@ Policy
   matched rule: gate.destructive_shell (unverified)
   reason code: irreversible_action (unverified)
   policy version: untrusted (from the agent): "3" (unverified)
-  policy hash: untrusted (from the agent): "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd" (unverified)
+  policy hash: untrusted (from the agent): "$digest?" (unverified)
   criticality: high (unverified)
   freeze flags: [unknown]
   answer channel: terminal (OS user + TTY, T1)

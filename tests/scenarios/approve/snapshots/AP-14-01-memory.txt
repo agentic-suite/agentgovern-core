@@ -1,0 +1,44 @@
+Request
+  id: $r1
+  state: pending
+  class: irreversible (unverified)
+  expires: 2026-01-01T00:05:00Z
+  time left: 5m 00s
+
+Action
+  tool: untrusted (from the agent): "psql"
+  server: untrusted (from the agent): "pg-main"
+  action: db.drop
+  argument: untrusted (from the agent): "sql: drop table t"
+  environment: untrusted (from the agent): "prod" (unverified)
+  data class: untrusted (from the agent): "customer" (unverified)
+
+Policy
+  matched rule: gate.destructive_shell (unverified)
+  reason code: irreversible_action (unverified)
+  policy version: untrusted (from the agent): "3" (unverified)
+  policy hash: untrusted (from the agent): "$digest?" (unverified)
+  criticality: high (unverified)
+  freeze flags: [unknown]
+  answer channel: terminal (OS user + TTY, T1)
+  limit: the agent and the approver share one OS user; the TTY check does not stop a process running as that user
+
+Blast radius
+  resource: untrusted (from the agent): "prod db"
+  affected: 1 (unverified)
+  reversibility: irreversible (unverified)
+  credential class: untrusted (from the agent): "db-admin"
+
+Session
+  agent: untrusted (from the agent): "agent-a"
+  session: untrusted (from the agent): "s1"
+  requested by: untrusted (from the agent): "hook claude 1"
+  recent call 1: untrusted (from the agent): "db.query -> allow"
+  counters: [unknown]
+  earlier requests: [unknown]
+
+Answer
+  action identity: ...$identity(r1)
+  requested by: untrusted (from the agent): "hook claude 1"
+  keys: none (this channel cannot answer)
+  confirmation: none

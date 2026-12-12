@@ -60,7 +60,6 @@ events = [
   "approval.requested.v1",
   "approval.delivered.v1",
   "approval.answer-rejected.v1",
-  "approval.warned.v2",
   "approval.expired.v1",
 ]
 

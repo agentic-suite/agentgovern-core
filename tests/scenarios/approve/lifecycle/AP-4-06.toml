@@ -1,7 +1,7 @@
 id = "AP-4-06"
 title = "A producer deadline below the floor is raised to the floor and the clamp is recorded"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 
 [cast]

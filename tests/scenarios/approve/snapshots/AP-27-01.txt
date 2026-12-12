@@ -1,0 +1,44 @@
+Request
+  id: $r1
+  state: pending
+  class: irreversible
+  expires: 2026-01-01T00:05:00Z
+  time left: 5m 00s
+
+Action
+  tool: untrusted (from the agent): "bash"
+  server: [unknown]
+  action: shell.exec_destructive
+  argument: untrusted (from the agent): "command: rm -rf build"
+  environment: [unknown]
+  data class: [unknown]
+
+Policy
+  matched rule: [unknown]
+  reason code: irreversible_action
+  policy version: [unknown]
+  policy hash: [unknown]
+  criticality: high
+  freeze flags: [unknown]
+  answer channel: terminal (OS user + TTY, T1)
+  limit: the agent and the approver share one OS user; the TTY check does not stop a process running as that user
+
+Blast radius
+  resource: [unknown]
+  affected: [unknown]
+  reversibility: irreversible
+  credential class: [unknown]
+
+Session
+  agent: untrusted (from the agent): "agent-a"
+  session: untrusted (from the agent): "s1"
+  requested by: untrusted (from the agent): "hook claude 1"
+  recent calls: [unknown]
+  counters: [unknown]
+  earlier requests: [unknown]
+
+Answer
+  action identity: ...$identity(r1)
+  requested by: untrusted (from the agent): "hook claude 1"
+  keys: a approve, d deny, ? detail, q leave pending
+  confirmation: type "shell.exec_destructive" to approve

@@ -15,6 +15,7 @@ import pytest
 from agentgovern.approve.answer import REJECTED_TYPE
 from agentgovern.approve.channels.base import MemoryChannel
 from agentgovern.approve.channels.terminal import principal_name
+from agentgovern.approve.claims import uniform_refusal
 from agentgovern.approve.contract import State
 from agentgovern.approve.lifecycle import transition
 from agentgovern.intake.ask import AskService
@@ -360,6 +361,44 @@ def test_no_tty_writes_a_step_1_rejection_naming_confirmation_required(rig: Rig,
     assert "principal" not in payload  # step 1 has not vouched for anyone
     assert claim.partition(".")[2] not in str(event)  # never the secret
     assert rig.store.read(record.request_id).state is State.PENDING  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["approve", ["approve"], None, {"request_id": "x"}, "approver"],
+    ids=["text", "list", "none", "partial", "approver-field"],
+)
+def test_an_unstructured_answer_is_logged_at_step_2_and_refused_uniformly(rig: Rig, raw: Any) -> None:
+    record = rig.raise_request()
+    claim = open_claim(rig, record.request_id)
+    if raw == "approver":  # a well-formed answer that also names its approver (AP-20)
+        body = {
+            "request_id": record.request_id,
+            "claim": claim,
+            "action_identity": record.action_identity,
+            "value": "approve",
+            "principal": "alice",
+        }
+        reply = rig.call("answer", answer=body, tty=TTY)
+    else:
+        reply = rig.call("answer", answer=raw, tty=TTY)
+    no_tty = answer(rig, record.request_id, claim, "approve", tty=None, confirmation="x")
+    assert reason(reply) == "claim_invalid"
+    assert reply["error"]["message"] == no_tty["error"]["message"] == uniform_refusal().message
+    first = rejections(rig)[0]["payload"]
+    assert (first["step"], first["cause"], first["channel"]) == (2, "claim_invalid", "terminal")
+    assert "principal" in first  # step 1 vouched for the terminal's user; the frame's own name is not used
+    assert claim.partition(".")[2] not in str(rig.env.records())  # never the secret
+    assert rig.answers.calls == []
+    assert rig.store.read(record.request_id).state is State.PENDING  # type: ignore[union-attr]
+
+
+def test_an_answer_with_no_tty_is_refused_at_step_1_before_it_is_parsed(rig: Rig) -> None:
+    rig.raise_request()
+    reply = rig.call("answer", answer="approve", tty=None)
+    assert reason(reply) == "claim_invalid"
+    (event,) = rejections(rig)
+    assert (event["payload"]["step"], event["payload"]["cause"]) == (1, "confirmation_required")
 
 
 def test_the_reply_is_the_same_for_every_step_1_cause(rig: Rig) -> None:

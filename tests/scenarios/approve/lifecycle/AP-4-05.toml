@@ -1,7 +1,7 @@
 id = "AP-4-05"
 title = "A producer deadline past the external-send ceiling is clamped to 900 s"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 
 [cast]

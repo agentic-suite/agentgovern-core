@@ -1,6 +1,4 @@
 # The card's Policy block carries: answer channel: terminal (OS user + TTY, T1), and the limit line (design 14.2, I3).
-# The snapshot snapshots/AP-27-01.txt is not written by this file: no verdict field checks that card text contains a string, and the card cannot be produced by hand.
-# Needs the runner's snapshot update, or a verdict field that checks a card contains a given string.
 id = "AP-27-01"
 title = "The terminal card states the channel's assurance and its honest limit"
 requirements = ["AP-27"]
@@ -31,10 +29,11 @@ claim = "c1"
 do = "render"
 ref = "r1"
 channel = "terminal"
+env = { NO_COLOR = "1" }
 
 [verdict]
 events = ["approval.requested.v1", "approval.delivered.v1"]
-card = "snapshots/AP-27-01.txt"
+card = "AP-27-01.txt"
 card_lacks = ["cl_"]
 
 [[verdict.requests]]

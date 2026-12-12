@@ -33,6 +33,7 @@ ref = "r3"
 tool = "Bash"
 args = { command = "rm -rf dist" }
 session = "s-2"
+agent = "agent-b"  # another agent is another run
 class = "irreversible"
 decision = { reason_code = "irreversible_action", criticality = "high" }
 

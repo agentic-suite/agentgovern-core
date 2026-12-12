@@ -30,7 +30,6 @@ do = "drain"
 [verdict]
 # Only r1 was raised and delivered.
 events = ["approval.requested.v1", "approval.delivered.v1"]
-reason_codes = ["request_invalid"]
 
 [[verdict.requests]]
 ref = "r1"

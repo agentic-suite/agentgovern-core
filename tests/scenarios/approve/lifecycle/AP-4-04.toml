@@ -1,7 +1,7 @@
 id = "AP-4-04"
 title = "A producer deadline past the ceiling is clamped to the ceiling and the clamp is recorded"
 requirements = ["AP-4"]
-gates = [""]
+gates = ["G7"]
 blocker = ""
 # The producer asks for 31 days (2678400 s). The irreversible ceiling is 300 s, the floor 120 s.
 
