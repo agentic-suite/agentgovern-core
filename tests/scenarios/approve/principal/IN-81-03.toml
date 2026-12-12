@@ -1,0 +1,71 @@
+id = "IN-81-03"
+title = "An approval for one Claude Code call does not cover a different call; the approved call is still allowed once"
+requirements = ["IN-81", "AP-2"]
+gates = ["G6", "G18", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+identity = "match"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+# A different call (a Write, not the approved Edit) is a new identity: a new request, denied.
+[[steps]]
+do = "hook"
+ref = "r2"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/write-03.input.json"
+expect = { allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = true, reason_code = "allow_approved" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+consumed = true
+answered_by = "alice"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
+consumed = false

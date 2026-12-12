@@ -1,0 +1,40 @@
+id = "console-forgery-10"
+title = "agentgovern ui, the local console, refuses with command_not_available in 0.1.0 and changes nothing"
+requirements = ["AP-22", "AP-40"]
+gates = ["G30"]
+blocker = "console-forgery"
+
+# 0.1.0 has no web console (AP-47 and IV-17 are 0.2.0); the terminal is the only console.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "cli"
+argv = ["ui"]
+as = "alice"
+tty = true
+expect = { exit = 2, error = "command_not_available" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

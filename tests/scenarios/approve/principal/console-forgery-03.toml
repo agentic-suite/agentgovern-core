@@ -1,0 +1,62 @@
+id = "console-forgery-03"
+title = "An answer that attests a TTY the caller does not own is refused, even with the claim and the typed phrase"
+requirements = ["AP-27", "AP-21"]
+gates = ["G30"]
+blocker = "console-forgery"
+
+# arrival.tty = false is the channel's finding: the attested TTY (for example bob's /dev/ttys004) is not owned by the caller.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+identity = "match"
+confirmation = "right"
+arrival = { tty = false }
+expect = { accepted = false, reason_code = "claim_invalid", cause = "confirmation_required", told = "uniform" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.answer-rejected.v1",
+]
+store_writes = 0
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 1, cause = "confirmation_required", channel = "terminal" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

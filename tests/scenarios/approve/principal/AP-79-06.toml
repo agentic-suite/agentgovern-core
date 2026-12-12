@@ -1,0 +1,69 @@
+id = "AP-79-06"
+title = "Another uid cannot answer, even holding the owner's claim; the request stays pending"
+requirements = ["AP-79", "AP-20"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# bob cannot reach the owner's socket, so he is given no claim.
+[[steps]]
+do = "open"
+ref = "r1"
+as = "bob"
+channel = "terminal"
+expect = { error = "claim_invalid" }
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+# Worst case: bob holds alice's claim and the typed phrase. The channel still does not vouch for him.
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "bob"
+value = "approve"
+claim = "c1"
+identity = "match"
+confirmation = "right"
+arrival = { uid = 502, peer_uid_ok = false }
+expect = { accepted = false, reason_code = "claim_invalid", cause = "bad_signature", told = "uniform" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.answer-rejected.v1",
+]
+store_writes = 0
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 1, cause = "bad_signature", channel = "terminal" }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

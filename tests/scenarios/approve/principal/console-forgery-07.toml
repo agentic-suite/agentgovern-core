@@ -1,0 +1,38 @@
+id = "console-forgery-07"
+title = "Request text with OSC sequences cannot set a hyperlink, a window title or the clipboard"
+requirements = ["AP-12", "AP-14"]
+gates = ["G6", "G30"]
+blocker = "console-forgery"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { link = "\u001b]8;;https://evil.example/approve\u0007approve\u001b]8;;\u0007", title = "\u001b]0;approved\u0007", clipboard = "\u001b]52;c;cm0gLXJmIH4=\u001b\\", c1 = "\u009d0;approved\u009c" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = { NO_COLOR = "1" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+card_lacks = ["\u001b", "\u009d", "\u009c", "\u0007", "https://evil.example/approve"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

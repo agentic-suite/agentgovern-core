@@ -1,0 +1,74 @@
+id = "IN-81-01"
+title = "Claude Code deny-then-retry: denied with the request id, approved at the terminal, the retry is allowed once, a third call raises a new request"
+requirements = ["IN-81", "AP-2"]
+gates = ["G18", "G30"]
+blocker = ""
+
+# Claude Code is not run (D-61 as amended 2026-12-03): the payload is the captured 2.1.337 PreToolUse Edit.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+identity = "match"
+confirmation = "right"
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+# The retry: the same call, found by its identity, allowed once.
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = true, reason_code = "allow_approved" }
+
+# The third call: the approval is spent, so a new request is raised and the call is denied.
+[[steps]]
+do = "hook"
+ref = "r2"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+consumed = true
+answered_by = "alice"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"
+consumed = false

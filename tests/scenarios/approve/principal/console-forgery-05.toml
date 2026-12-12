@@ -1,0 +1,47 @@
+id = "console-forgery-05"
+title = "An answer frame that carries an approver name inside the answer is refused and the attempt is logged"
+requirements = ["AP-20", "AP-21"]
+gates = ["G30"]
+blocker = "console-forgery"
+
+# A structured answer has no principal field (AP-20), so this is not an answer. AP-21: every failure is logged.
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, agent = { uid = 501, tty = false } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "frame"
+op = "answer"
+as = "agent"
+body = { channel = "terminal", tty = { path = "/dev/ttys004", owned = true }, answer = { request_id = "$r1", claim = "cl_000000000000.00000000000000000000000000000000", action_identity = "$identity(r1)", value = "approve", principal = "alice" } }
+expect = { accepted = false, error = "claim_invalid", told = "uniform" }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.answer-rejected.v1",
+]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false
