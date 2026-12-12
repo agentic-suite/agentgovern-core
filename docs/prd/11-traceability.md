@@ -238,6 +238,19 @@ Built from the `pytest.mark.req(...)` markers in `tests/`; test files are named 
 | AP-44 | `approve/bus/test_delivery.py`, `approve/test_config_keys.py` | `approve/bus/delivery.py`, `config.py`: every delivery attempt is an event; bounded retry, then failover to the next channel of the tier |
 | AP-95 | `approve/bus/test_conformance_bus.py`, `approve/bus/test_consumer.py`, `approve/bus/test_inproc.py`, `approve/bus/test_job.py`, `approve/bus/test_spool.py`, `approve/test_events.py`, `approve/test_flood_digest_delivery.py`, `approve/test_stage.py`, `approve/test_stage_wiring.py` | `approve/bus/`, `approve/consumer.py`, `approve/stage.py`: a redelivered job against a resolved request is a no-op, a lost job is an event, and a second spool owner refuses to start |
 
+## Requirement to test, 0.1.0-M7
+
+Built from the `pytest.mark.req(...)` markers of the tests M7 added or changed; test files are named relative to `tests/`. The third column names the modules, under `src/agentgovern/` unless a path starts with `tests/`, and the tests that carry the claim. The scenario catalogue (`tests/scenarios/approve/`, guide: [approval-scenarios.md](../testing/approval-scenarios.md)) exercises every approval requirement end to end; its own rows are under AP-81.
+
+| Requirement | Test files | Scope in M7 |
+|---|---|---|
+| AP-2 | `approve/test_producer_identity.py`, `approve/test_binding_replay.py`, `test_library_mode.py` | `approve/intake.py`, `approve/lifecycle.py` (`arguments_digest`), `intake/pipeline.py`: a producer's request binds a keyed `args_digest` the daemon computes (`test_the_stored_identity_of_a_producer_request_cannot_be_recomputed_without_the_store_key`), and no library op hands out keyed digests (`test_no_library_op_returns_a_digest_under_the_store_key`) |
+| AP-5 | `approve/test_scheduler.py`, `test_clock.py` | `clock.py` (`TimeGuard.now_elapsed`), `approve/store/sqlite.py`: after a backward wall jump a deadline falls due after the real time it names (`test_a_backward_wall_jump_never_extends_a_deadline`, `test_now_elapsed_keeps_up_with_real_time_after_a_backward_wall_jump`) |
+| AP-21 | `approve/channels/test_ask_service.py` | `intake/ask.py`: channel authenticity runs before the answer is parsed; an unstructured answer is logged at step 2 and refused with the one uniform body (`test_an_unstructured_answer_is_logged_at_step_2_and_refused_uniformly`, `test_an_answer_with_no_tty_is_refused_at_step_1_before_it_is_parsed`) |
+| AP-79 | `test_store_owner.py`, `test_service_sockets.py`, `tests/scenarios/approve/principal/AP-79-*.toml` | `layout.py` (`check_store_owner`), `doctor.py`, the approve commands, the library: a store another uid owns is refused `store_not_owned`, exit 4, and nothing is read or written (`test_ap79_a_store_another_uid_owns_is_refused`, `test_ap79_root_is_one_more_uid`); the CI job `two-users` proves it with a real second user |
+| AP-81 | `tests/scenarios/approve/test_catalogue.py`, `tests/scenarios/approve/test_runner.py` | `tests/scenarios/approve/`: one runner over TOML scenarios with exact verdicts; every approval requirement of the design has a scenario (`test_every_requirement_has_a_scenario`) and each release blocker too (`test_each_blocker_has_a_scenario`); the spoof, replay and forge blocker holds every row of the claims matrix |
+| AP-95 | `approve/test_job_lost_v2.py`, `approve/test_stage.py` | `approve/bus/`, `record/events`: every lost bus job is one `approval.job-lost.v2` event, `publish_failed` and `request_unknown` included (`test_ap95_each_cause_writes_exactly_one_v2_event`) |
+
 AP-9 has no row in PRD 05 (the rows go from AP-8 to section 3.2, AP-10) and no test carries it.
 
 The work items that deliver each requirement are listed in the WBS of its release: [0.1.0](../wbs/v0.1.0/wbs-v0.1.0-index.md#requirements--work-items-all-145-rows-marked-010-in-prd-05), [0.1.1](../wbs/v0.1.1/wbs-v0.1.1-index.md).

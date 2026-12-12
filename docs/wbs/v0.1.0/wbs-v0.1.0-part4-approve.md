@@ -86,7 +86,7 @@
 - [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
 - [ ] Every approval scenario blocker is green (G30)
 
-**Docs (7.D, planned):** `docs/design/approve-ops.md` · `docs/testing/approval-scenarios.md`
+**Docs (7.D):** [approve-ops.md](../../design/approve-ops.md) · [approval-scenarios.md](../../testing/approval-scenarios.md) · [PRD 11, 0.1.0-M7 rows](../../prd/11-traceability.md#requirement-to-test-010-m7)
 
 ---
 
