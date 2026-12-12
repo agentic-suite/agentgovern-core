@@ -1,0 +1,50 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "claim of another channel" (function _other_channel).
+# The claim is opened on the memory channel (a channel the kit ships) and its answer arrives on the
+# terminal, the one answering channel of 0.1.0.
+id = "spoof-replay-forge-21"
+title = "A claim made for another channel is refused at step 3 on the terminal"
+requirements = ["AP-20", "AP-21", "AP-22"]
+gates = ["G6", "G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "memory"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_scope_mismatch", cause = "claim_scope_mismatch" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["claim_scope_mismatch"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 3, cause = "claim_scope_mismatch", channel = "terminal", principal = "alice" }

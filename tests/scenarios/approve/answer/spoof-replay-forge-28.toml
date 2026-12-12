@@ -1,0 +1,50 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "off-roster principal, forwarded claim" (function _off_roster).
+# alice opens the claim; bob answers with it. bob passes step 1 only through arrival.peer_uid_ok = true
+# (in 0.1.0 the socket lets only the daemon's uid in; this proves the roster check on its own).
+id = "spoof-replay-forge-28"
+title = "An off-roster principal holding a forwarded claim is refused at step 5 as off_roster"
+requirements = ["AP-21", "AP-24"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "bob"
+claim = "c1"
+confirmation = "right"
+arrival = { peer_uid_ok = true }
+expect = { accepted = false, status = "rejected", reason_code = "off_roster", cause = "off_roster" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["off_roster"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 5, cause = "off_roster", channel = "terminal", principal = "bob" }

@@ -1,0 +1,70 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "answer after another approver won" (function _lost_race).
+# store_writes is left out: the winner's answer is accepted and writes. bob is on the roster and
+# answers through arrival.peer_uid_ok = true: the 0.1.1 shape of two principals. Open question for the owner, Q10 (a):
+# a second open revokes the first claim, so the loser may be refused at step 2 on a runner whose open
+# calls AnswerPipeline.open.
+id = "spoof-replay-forge-26"
+title = "An answer after another approver won is refused at step 4 and the loser is told who and when"
+requirements = ["AP-21", "AP-23"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] }, bob = { uid = 502, tty = true, roster = ["irreversible"] } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "bob"
+claim = "c2"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "bob"
+claim = "c2"
+confirmation = "right"
+arrival = { peer_uid_ok = true }
+expect = { accepted = true, status = "approved", reason_code = "allow_approved" }
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "late", reason_code = "late", cause = "late", told = "who-and-when" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.decided.v1", "approval.late-answer.v1", "approval.answer-rejected.v1"]
+reason_codes = ["allow_approved", "late"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "bob"
+
+[[verdict.event_fields]]
+index = 3
+fields = { request_id = "$r1", state = "approved", winner = "bob", principal = "alice", channel = "terminal" }
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 4, cause = "late", channel = "terminal", principal = "alice" }

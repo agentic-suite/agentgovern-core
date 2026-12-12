@@ -1,0 +1,64 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "replay after escalation" (function _after_escalation).
+id = "spoof-replay-forge-12"
+title = "A claim replayed after the request escalated is refused at step 2 as revoked_claim"
+requirements = ["AP-20", "AP-21", "AP-22"]
+gates = ["G6", "G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["alice"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", ladder = [{ delay = 60, roster = "oncall" }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "advance"
+seconds = 61
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", cause = "revoked_claim", told = "uniform" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.escalated.v2", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["claim_invalid"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+tier = 2
+
+[[verdict.event_fields]]
+index = 2
+fields = { request_id = "$r1", from_tier = 1, to_tier = 2 }
+
+[[verdict.event_fields]]
+index = 4
+fields = { step = 2, cause = "revoked_claim", channel = "terminal" }
