@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -64,7 +64,7 @@ def as_bob(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(os, "getuid", lambda: BOB)
 
-    def getpwuid(uid: int) -> Any:  # noqa: ANN401 - stands in for pwd.struct_passwd
+    def getpwuid(uid: int) -> Any:
         if uid == ALICE:
             return types.SimpleNamespace(pw_name="alice")
         raise KeyError(uid)
@@ -75,7 +75,8 @@ def as_bob(monkeypatch: pytest.MonkeyPatch) -> None:
 def refused(err: AgentgovernError, store: Path) -> None:
     """The three sentences of X-9: what happened, what is true now, what to do."""
     assert err.reason == "store_not_owned"
-    assert err.code == ExitCode.FAIL_CLOSED == 4
+    assert err.code == ExitCode.FAIL_CLOSED
+    assert int(ExitCode.FAIL_CLOSED) == 4
     assert f"The store {store} belongs to uid {ALICE} (alice), not to you (uid {BOB})." in err.message
     assert "Nothing was read or written." in err.message
     assert "`export AGENTGOVERN_HOME=~/.agentgovern`" in err.message
@@ -96,7 +97,7 @@ def test_ap79_the_owner_has_no_name_so_the_uid_stands_alone(
 ) -> None:
     import pwd  # noqa: PLC0415
 
-    def nobody(_uid: int) -> Any:  # noqa: ANN401
+    def nobody(_uid: int) -> Any:
         raise KeyError(_uid)
 
     monkeypatch.setattr(pwd, "getpwuid", nobody)
@@ -273,7 +274,7 @@ def test_ap79_doctor_command_exits_4_on_another_users_store(
 
 
 @pytest.fixture
-def roster_ctx(tmp_path: Path) -> Iterator[Callable[[str], doctor.DoctorContext]]:
+def roster_ctx(tmp_path: Path) -> Callable[[str], doctor.DoctorContext]:
     def make(members: str) -> doctor.DoctorContext:
         store = tmp_path / "mine"
         store.mkdir(mode=0o700, exist_ok=True)
@@ -284,7 +285,7 @@ def roster_ctx(tmp_path: Path) -> Iterator[Callable[[str], doctor.DoctorContext]
         (store / "config.toml").write_text(config, encoding="utf-8")
         return ctx_for(tmp_path, store)
 
-    yield make
+    return make
 
 
 def test_ap79_doctor_warns_when_a_roster_names_someone_who_can_never_answer(
