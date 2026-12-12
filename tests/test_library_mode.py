@@ -268,4 +268,16 @@ def test_engines_are_per_store_and_release_all_closes_them(tmp_path: Path) -> No
     assert library.acquire(tmp_path / "a") is one
     library.release_all()
     with pytest.raises(library.LibraryError):  # a closed engine's worker is stopped
-        one.call("keyed", value=1)
+        one.call("resolve", request_id="req_0000000000000000", read="status")
+
+
+def test_no_library_op_returns_a_digest_under_the_store_key(tmp_path: Path) -> None:
+    """A producer's ``args_digest`` is keyed so a guess at its arguments cannot be tested (AP-2, I9, 7.14);
+    an op that hands out keyed digests of any value would test it for any caller (M7-CR-3)."""
+    engine = library.acquire(tmp_path / "store")
+    try:
+        with pytest.raises(library.LibraryError) as refused:
+            engine.call("keyed", value={"command": "rm -rf build"})
+        assert refused.value.reason == "socket_protocol_error"
+    finally:
+        library.release_all()

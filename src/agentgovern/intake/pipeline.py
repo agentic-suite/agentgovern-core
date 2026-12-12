@@ -1154,10 +1154,6 @@ class Pipeline:
             return value if isinstance(value, str) else None
         return None
 
-    def _lib_keyed(self, body: Mapping[str, Any], at: int) -> Reply:
-        """A digest of ``value`` under the store-local key (for ``request_id``)."""
-        return Reply(True, {"digest": keyed_digest(self._key, decimalize(body.get("value")))})
-
     # ------------------------------------------------------------------ policy events (decide §9.5, §20)
 
     def _policy_loader(self) -> PolicyLoader | None:
@@ -1496,7 +1492,6 @@ _LIBRARY_OPS: dict[str, Callable[[Pipeline, Mapping[str, Any], int], Reply]] = {
     "decision": Pipeline._lib_decision,
     "record": Pipeline._lib_record,
     "lookup": Pipeline._lib_lookup,
-    "keyed": Pipeline._lib_keyed,
     "ask": Pipeline._lib_ask,
     "resolve": Pipeline._lib_resolve,
     "consume": Pipeline._lib_consume,
