@@ -1,0 +1,38 @@
+id = "AP-79-03"
+title = "Another user's store is refused by name when they run verify, and the store is unchanged"
+requirements = ["AP-79"]
+gates = ["G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "cli"
+argv = ["verify"]
+as = "bob"
+tty = true
+expect = { exit = 4, error = "store_not_owned" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

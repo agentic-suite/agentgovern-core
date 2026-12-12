@@ -1,0 +1,50 @@
+id = "console-forgery-02"
+title = "agentgovern pending with no TTY prints JSON, exits 5 and approves nothing"
+requirements = ["AP-26", "AP-40"]
+gates = ["G30"]
+blocker = "console-forgery"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, agent = { uid = 501, tty = false } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# Without a TTY the list is JSON whether or not --json is given. Exit 5: a request is still pending.
+[[steps]]
+do = "pending"
+as = "agent"
+json = false
+expect = { exit = 5 }
+
+[[steps]]
+do = "pending"
+as = "agent"
+json = true
+expect = { exit = 5 }
+
+[[steps]]
+do = "consume"
+ref = "r1"
+args = "same"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

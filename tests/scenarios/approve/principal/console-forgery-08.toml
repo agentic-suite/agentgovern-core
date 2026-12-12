@@ -1,0 +1,42 @@
+id = "console-forgery-08"
+title = "Request text with bidi overrides and isolates renders as visible escapes, so it cannot reorder the card"
+requirements = ["AP-12", "AP-14"]
+gates = ["G6", "G30"]
+blocker = "console-forgery"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "‮dorp elbat‬", isolate = "⁦approve⁩", embed = "‪‫‭ deny ‬", marks = "‎‏؜​" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+env = { NO_COLOR = "1" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+card_lacks = [
+  "‪", "‫", "‬", "‭", "‮",
+  "⁦", "⁧", "⁨", "⁩",
+  "‎", "‏", "؜", "​",
+]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

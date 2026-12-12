@@ -1,0 +1,39 @@
+id = "IN-81-02"
+title = "Claude Code retry while the request is pending is denied, raises no second request and sends no second notice"
+requirements = ["IN-81", "IN-63"]
+gates = ["G18", "G30"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = false, reason_code = "human_approval_required" }
+
+[[steps]]
+do = "drain"
+
+# Same call, same session, nobody has answered: the same request, still pending.
+[[steps]]
+do = "hook"
+ref = "r1"
+fixture = "tests/fixtures/harness/claude_code/2.1.337/PreToolUse/edit-05.input.json"
+expect = { allow = false, reason_code = "deny_request_pending" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false
