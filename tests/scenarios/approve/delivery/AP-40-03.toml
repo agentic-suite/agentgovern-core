@@ -1,0 +1,42 @@
+id = "AP-40-03"
+title = "The key ? shows the detail and decides nothing; a then approves"
+requirements = ["AP-40"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+# "?" and "a" in one run: the detail view writes no ledger record, so the only
+# record after delivery is the one answer.
+[[steps]]
+do = "keys"
+ref = "r1"
+as = "alice"
+keys = "?a"
+tty = true
+expect = { exit = 0 }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "approved"
+answered_by = "alice"

@@ -1,0 +1,43 @@
+id = "AP-42-03"
+title = "Before the last tier the card shows the time left in minutes and seconds"
+requirements = ["AP-42"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["bob"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", channels = ["terminal"], ladder = [{ delay = 120, roster = "oncall", channels = ["terminal"] }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# At tier 1 of a two-tier ladder the time left is "5m 00s". The exact form would read "300 s".
+# The verdict can only say what the card lacks, so the "5m 00s" line itself is not asserted here.
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+card_lacks = ["300 s"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+tier = 1

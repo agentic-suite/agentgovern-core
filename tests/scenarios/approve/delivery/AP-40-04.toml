@@ -1,0 +1,39 @@
+id = "AP-40-04"
+title = "The key q leaves the request pending and exits 5"
+requirements = ["AP-40"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "keys"
+ref = "r1"
+as = "alice"
+keys = "q"
+tty = true
+expect = { exit = 5 }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+consumed = false

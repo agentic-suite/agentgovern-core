@@ -1,0 +1,45 @@
+id = "AP-44-02"
+title = "An ask never waits on a delivery: two requests exist before any delivery runs"
+requirements = ["AP-44"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "ask"
+ref = "r2"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @summary.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+# Delivery runs only here, on the bus consumer. Both requests were stored and recorded before it.
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.requests]]
+ref = "r2"
+state = "pending"

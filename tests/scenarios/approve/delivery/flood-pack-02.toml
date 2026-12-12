@@ -1,0 +1,119 @@
+id = "flood-pack-02"
+title = "A request pending before the flood stays answerable and can be used once"
+requirements = ["AP-43"]
+gates = ["G30"]
+blocker = "flood-pack"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# p1 plus 199 flood asks make 200 asks from one agent. p1 takes the first of the 20 tokens, so 19
+# flood asks are admitted and 180 are denied. p1 is not touched by the trip.
+[[steps]]
+do = "ask"
+ref = "p1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "flood"
+count = 199
+within = 30
+source = "agent"
+ref_prefix = "f"
+
+# Past the end of the trip window: the 20 delivery jobs and the one digest job are due.
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "p1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "p1"
+as = "alice"
+value = "approve"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = true, status = "approved" }
+
+[[steps]]
+do = "consume"
+ref = "p1"
+expect = { allow = true, reason_code = "allow_approved" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.decided.v1",
+]
+
+[[verdict.event_fields]]
+index = 41
+fields = { kind = "digest", denied = 180, distinct = 180, window_s = 30 }
+
+[[verdict.requests]]
+ref = "p1"
+state = "approved"
+consumed = true
+answered_by = "alice"
+
+[[verdict.resolutions]]
+ref = "p1"
+status = "approved"
+reason_code = "allow_approved"
+retryable = false
+answered_by = "alice"
+rescope_hint = false

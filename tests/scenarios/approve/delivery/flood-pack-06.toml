@@ -1,0 +1,85 @@
+id = "flood-pack-06"
+title = "A restart in the middle of a flood keeps the trip: same totals, one event, one digest"
+requirements = ["AP-43"]
+gates = ["G30"]
+blocker = "flood-pack"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+# 200 asks, split in two halves around a restart. The buckets and the trip are in the store, so
+# the second half gets no fresh burst. The digest job is queued again at start and is claimed once.
+[[steps]]
+do = "flood"
+count = 100
+within = 15
+source = "agent"
+ref_prefix = "f"
+
+[[steps]]
+do = "restart"
+
+[[steps]]
+do = "flood"
+count = 100
+within = 15
+source = "agent"
+ref_prefix = "g"
+
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.requested.v1",
+  "approval.flood.v2",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.event_fields]]
+index = 41
+fields = { kind = "digest", denied = 180, distinct = 180, window_s = 30 }

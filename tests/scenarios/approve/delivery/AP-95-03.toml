@@ -1,0 +1,23 @@
+id = "AP-95-03"
+title = "A lost job with cause unreadable writes one job-lost.v2 event"
+requirements = ["AP-95"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "lose-job"
+kind = "deliver"
+cause = "unreadable"
+
+[verdict]
+events = [
+  "approval.job-lost.v2",
+]
+
+[[verdict.event_fields]]
+index = 0
+fields = { cause = "unreadable" }

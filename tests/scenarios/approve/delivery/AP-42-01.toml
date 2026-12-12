@@ -1,0 +1,83 @@
+id = "AP-42-01"
+title = "A tier change changes who is asked, never the outcome or the deadline"
+requirements = ["AP-42", "AP-3"]
+gates = ["G7"]
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+# Tier 1 is alice (buddy) from the start. Tier 2 is bob (oncall) 120 s after creation.
+# The class deadline is 300 s and the warning is 60 s before it.
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["bob"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", channels = ["terminal"], ladder = [{ delay = 120, roster = "oncall", channels = ["terminal"] }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# t = 121 s: tier 2 starts. The request moves one tier and is delivered to the new tier.
+[[steps]]
+do = "advance"
+seconds = 121
+
+[[steps]]
+do = "drain"
+
+# t = 246 s: the warning is due (240 s). It goes to the current tier, tier 2.
+[[steps]]
+do = "advance"
+seconds = 125
+
+[[steps]]
+do = "drain"
+
+# t = 306 s: nobody answered; the original deadline (300 s) has passed. Escalation did not extend it.
+[[steps]]
+do = "advance"
+seconds = 60
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "consume"
+ref = "r1"
+expect = { allow = false, reason_code = "human_approval_timeout" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.escalated.v2",
+  "approval.delivered.v1",
+  "approval.warned.v2",
+  "approval.delivered.v1",
+  "approval.expired.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { from_tier = 1, to_tier = 2 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "expired"
+tier = 2
+consumed = false
+
+[[verdict.resolutions]]
+ref = "r1"
+status = "expired"
+reason_code = "human_approval_timeout"
+retryable = false
+rescope_hint = true

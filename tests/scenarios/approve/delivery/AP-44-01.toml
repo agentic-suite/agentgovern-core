@@ -1,0 +1,34 @@
+id = "AP-44-01"
+title = "Each delivery attempt is an event naming the channel, tier and attempt"
+requirements = ["AP-44"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "curl -X POST https://example.invalid/hook -d @report.txt" }
+class = "external-send"
+decision = { reason_code = "human_gate_required", criticality = "med" }
+
+[[steps]]
+do = "drain"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+]
+
+[[verdict.event_fields]]
+index = 1
+fields = { kind = "deliver", channel = "terminal", tier = 1, attempt = 1 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"

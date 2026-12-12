@@ -1,0 +1,69 @@
+id = "AP-42-02"
+title = "An escalation revokes the earlier tier's claim, so an answer with it is refused"
+requirements = ["AP-42", "AP-22"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["bob"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", channels = ["terminal"], ladder = [{ delay = 120, roster = "oncall", channels = ["terminal"] }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+# Tier 1's approver opens the card and holds a claim.
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+channel = "terminal"
+claim = "c1"
+
+# t = 121 s: the request moves to tier 2 and tier 1's claim is revoked in the same transaction.
+[[steps]]
+do = "advance"
+seconds = 121
+
+[[steps]]
+do = "drain"
+
+# The old claim no longer answers. The refusal is the one uniform text, and nothing changes.
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+value = "approve"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, cause = "revoked_claim", told = "uniform" }
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.escalated.v2",
+  "approval.delivered.v1",
+  "approval.answer-rejected.v1",
+]
+
+[[verdict.event_fields]]
+index = 2
+fields = { from_tier = 1, to_tier = 2 }
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+tier = 2
+consumed = false

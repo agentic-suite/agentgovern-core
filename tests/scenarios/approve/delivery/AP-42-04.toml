@@ -1,0 +1,53 @@
+id = "AP-42-04"
+title = "The last tier's card shows the exact time left in seconds"
+requirements = ["AP-42"]
+gates = []
+blocker = ""
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true }, bob = { uid = 502, tty = true } }
+
+[config]
+"approval.roster.buddy" = { members = ["alice"] }
+"approval.roster.oncall" = { members = ["bob"] }
+"approval.class.irreversible" = { ttl = 300, warning_s = 60, roster = "buddy", channels = ["terminal"], ladder = [{ delay = 120, roster = "oncall", channels = ["terminal"] }] }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "advance"
+seconds = 121
+
+[[steps]]
+do = "drain"
+
+# Tier 2 is the last tier. 179 s are left (300 - 121), shown as "time left: 179 s".
+# The minutes form of the same time, "2m 59s", must not appear. The verdict has no field to
+# require the exact line itself; a snapshot under snapshots/ would pin it byte for byte.
+[[steps]]
+do = "render"
+ref = "r1"
+channel = "terminal"
+
+[verdict]
+events = [
+  "approval.requested.v1",
+  "approval.delivered.v1",
+  "approval.escalated.v2",
+  "approval.delivered.v1",
+]
+card_lacks = ["2m 59s"]
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+tier = 2
