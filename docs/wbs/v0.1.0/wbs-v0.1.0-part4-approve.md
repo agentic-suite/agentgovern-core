@@ -59,7 +59,7 @@
 
 ---
 
-## Milestone 0.1.0-M7 — Approve: scenario proof
+## Milestone 0.1.0-M7 — Approve: scenario proof — **Done (2026-12-11)**
 
 **Goal:** the approval stage is proven: every 0.1.0 approval requirement has a fixture with an exact verdict, and the release blockers are green. One principal per store.
 
@@ -83,8 +83,10 @@
 
 **Exit criteria**
 
-- [ ] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
-- [ ] Every approval scenario blocker is green (G30)
+- [x] Design docs first · all tests pass · coverage ≥ 95% · lint strict clean · docs updated · committed + pushed
+- [x] Every approval scenario blocker is green (G30)
+
+**Status:** every work item is done and its issue is closed (#345, #355, #358, #360 to #364, #669). Gates at `4fc32f2b`: 9393 passed, 2 skipped; coverage 98.03%, every module M7 touched ≥ 96%; `two-users` green in CI run 48917816974.
 
 **Docs (7.D):** [approve-ops.md](../../design/approve-ops.md) · [approval-scenarios.md](../../testing/approval-scenarios.md) · [PRD 11, 0.1.0-M7 rows](../../prd/11-traceability.md#requirement-to-test-010-m7)
 
