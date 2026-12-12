@@ -435,6 +435,7 @@ def _resolve(args: argparse.Namespace) -> tuple[Path, Any]:
 
     flag = Path(args.home) if getattr(args, "home", None) else None
     found = layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
+    layout.check_store_owner(found.path)  # AP-79: nothing in another user's store is read
     effective = load_default(cwd=Path.cwd(), home=Path.home(), env=dict(os.environ), flags={}, home_flag=flag)
     return found.path, effective.config
 

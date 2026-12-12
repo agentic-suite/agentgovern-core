@@ -35,6 +35,7 @@ pytestmark = pytest.mark.req("X-3")
 IDS = [
     "config.loads",
     "store.resolved",
+    "store.owner",
     "store.writable",
     "store.modes",
     "keys.files",

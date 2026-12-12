@@ -43,6 +43,7 @@ from agentgovern.approve.guard import (
 )
 from agentgovern.canonical import sorted_json
 from agentgovern.errors import AgentgovernError, ExitCode
+from agentgovern.layout import check_store_owner, resolve_store
 
 __all__ = [
     "cmd_approve",
@@ -54,6 +55,19 @@ __all__ = [
 
 CHANNELS_SCHEMA = "channels/1.0"
 CONFORMANCE_SCHEMA = "approval-conformance/1.0"
+
+
+def _own_store(args: argparse.Namespace) -> None:
+    """Refuse a store another OS user owns before the daemon is asked anything (AP-79, ``store_not_owned``).
+
+    The daemon socket is per user, so a request for another user's store would otherwise end as an
+    unreachable daemon, which does not say why.
+    """
+    flag = getattr(args, "home", None)
+    found = resolve_store(
+        flag=Path(flag) if flag else None, env=dict(os.environ), cwd=Path.cwd(), home=Path.home()
+    )
+    check_store_owner(found.path)
 
 
 def _is_interactive() -> bool:
@@ -90,6 +104,7 @@ def _document(rows: list[dict[str, Any]], reason_code: str) -> str:
 
 def cmd_pending(args: argparse.Namespace) -> int:
     """List the pending requests; open one by its number to see its card and answer it."""
+    _own_store(args)
     client = AskClient()
     if bool(getattr(args, "json", False)) or not _is_interactive():
         rows = client.pending()
@@ -133,6 +148,7 @@ def _refuse_without_terminal(client: AskClient, request_id: str, *, deny: bool) 
 
 
 def _answer(args: argparse.Namespace, *, deny: bool) -> int:
+    _own_store(args)
     client = AskClient()
     request_id = str(args.request_id)
     if bool(getattr(args, "dry_run", False)):

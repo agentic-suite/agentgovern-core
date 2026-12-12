@@ -74,7 +74,7 @@ Runs the ordered health checks and prints one result per check. It is read-only:
 | `--json` | one JSON document, schema `agentgovern.doctor.v1`, with a `checks` list of `id`, `status`, `detail`, `fix` (and `explain`) |
 | `--explain` | adds why each check exists |
 
-Checks, in order: `config.loads`, `store.resolved`, `store.writable`, `store.modes`, `store.disk_free`, `sockets.dir_modes`, `clock.skew`, `python.version`, `os.supported`. What each looks at is in [state-layout.md](state-layout.md#what-doctor-reports).
+Checks, in order: `config.loads`, `store.resolved`, `store.owner`, `store.writable`, `store.modes`, `store.disk_free`, `sockets.dir_modes`, `clock.skew`, `python.version`, `os.supported`. What each looks at is in [state-layout.md](state-layout.md#what-doctor-reports).
 
 Status is `ok`, `warn` or `fail`.
 

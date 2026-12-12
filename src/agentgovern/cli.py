@@ -148,6 +148,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
     flag = Path(args.home) if getattr(args, "home", None) else None
     store = layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home())
+    layout.check_store_owner(store.path)  # AP-79: nothing in another user's store is read
     from agentgovern.record.events import registry  # noqa: PLC0415
     from agentgovern.record.sign.trust import TrustStore, user_trust_dir  # noqa: PLC0415
 

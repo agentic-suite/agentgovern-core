@@ -47,6 +47,12 @@ A roster is a named list of OS user names. Each class names its tier-1 roster, a
 
 **Default roster (owner decision 2026-12-10, AP-79).** When a class sets no roster, its roster is the one OS user who owns the store. That is the daemon's user, and it is the principal the terminal authenticates. This is the single-principal store of AP-79. A roster set in a trusted layer replaces the default, and the project layer cannot add anyone. Keys are in [configuration.md](configuration.md#approval). `[CONFIRM]` The default is built in parallel to this page. The code at `519ea377` refuses a class with no roster (`config_invalid`), so verify this paragraph against the merged code.
 
+### Who can answer in 0.1.0
+
+Only the store owner. One store belongs to one OS user (AP-79; [state-layout.md](state-layout.md#one-store-one-os-user)). The daemon's socket lives in that user's own runtime directory and accepts only connections from that uid, and the terminal authenticates the OS user and a TTY that user owns. A command run by any other user, root included, is refused with `store_not_owned` before it reaches the daemon.
+
+So a roster that names a person other than the store owner cannot work in 0.1.0: that person can never reach the daemon, and a request that waits on them expires to deny. A `critical` class needs two distinct principals, which a single-principal store cannot give. `agentgovern doctor` warns about such a roster in the `approve.roster` check and says which names it found. Name the store owner on the roster, or remove the others. Several approvers sharing one daemon come after 0.1.0.
+
 Self-review: the requester of a request is the agent run, never the human at the terminal. The self-review check therefore does not fire in 0.1.0 (`self_review = not_applicable` on the answer record).
 
 ## The terminal channel

@@ -513,7 +513,9 @@ def _store_path(args: argparse.Namespace) -> Path:
     from agentgovern import layout  # noqa: PLC0415 - lazy: the CLI stays light
 
     flag = Path(args.home) if getattr(args, "home", None) else None
-    return layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home()).path
+    path = layout.resolve_store(flag=flag, env=dict(os.environ), cwd=Path.cwd(), home=Path.home()).path
+    layout.check_store_owner(path)  # AP-79: nothing in another user's store is read
+    return path
 
 
 def cmd_query(args: argparse.Namespace) -> int:
