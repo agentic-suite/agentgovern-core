@@ -137,7 +137,7 @@ SPECS: Final[Mapping[str, Spec]] = {
     ),
     "create": _spec({**_REFS, "request": (dict,), "arguments": (dict,)}, required=("ref",)),
     "hook": _spec({**_REFS, "fixture": _STR}, required=("ref", "fixture")),
-    "open": _spec({**_REFS, "as": _STR, "channel": _STR, "claim": _STR}, required=("ref",)),
+    "open": _spec({**_REFS, "as": _STR, "channel": _STR, "claim": _STR, "tier": (int,)}, required=("ref",)),
     "answer": _spec(
         {
             **_REFS,
@@ -177,6 +177,7 @@ SPECS: Final[Mapping[str, Spec]] = {
         kind=tuple(JOB_KINDS),
         cause=("unreadable", "overflow", "publish-failed", "request-unknown"),
     ),
+    "config": _spec({"set": (dict,)}, required=("set",)),
     "render": _spec(
         {**_REFS, "channel": _STR, "env": (dict,)}, required=("ref",), channel=("terminal", "memory")
     ),
@@ -598,7 +599,7 @@ def do_open(w: World, p: Mapping[str, Any]) -> StepResult:
     channel = str(p.get("channel", "terminal"))
     claim = str(p.get("claim", ref))
     mark = len(w.records())
-    if channel == "terminal":
+    if channel == "terminal" and "tier" not in p:
         reply = w.call_service("open", {"request_id": known.request_id}, name)
         if reply.get("ok") is not True:
             error = reply.get("error", {})
@@ -608,7 +609,7 @@ def do_open(w: World, p: Mapping[str, Any]) -> StepResult:
     record = w.store.read(known.request_id)
     if record is None:
         raise StepFailure(f"open: {ref} is not in the store")
-    issued = w.store.issue_claim(known.request_id, channel, record.tier)
+    issued = w.store.issue_claim(known.request_id, channel, int(p.get("tier", record.tier)))
     w.keep_claim(claim, ref, issued.wire())
     return StepResult(accepted=True, status="opened")
 
@@ -798,6 +799,11 @@ def do_flood(w: World, p: Mapping[str, Any]) -> StepResult:
         admitted=admitted,
         throttled=throttled,
     )
+
+
+def do_config(w: World, p: Mapping[str, Any]) -> StepResult:
+    w.edit_config(dict(p["set"]))
+    return StepResult(accepted=True)
 
 
 def do_transition(w: World, p: Mapping[str, Any]) -> StepResult:
@@ -1132,4 +1138,5 @@ STEPS: Final[Mapping[str, StepFn]] = {
     "pending": do_pending,
     "cli": do_cli,
     "frame": do_frame,
+    "config": do_config,
 }

@@ -1,0 +1,52 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "principal removed from the roster" (function _removed).
+id = "spoof-replay-forge-29"
+title = "A person removed from the roster after opening the claim is refused at step 5 as off_roster"
+requirements = ["AP-21", "AP-24"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true, roster = ["irreversible"] } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+# The owner edits the roster: alice is no longer on it. The edit applies at the next answer.
+[[steps]]
+do = "config"
+set = { "approval.roster.r-irreversible" = { members = ["bob", "carol"] } }
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+expect = { accepted = false, status = "rejected", reason_code = "off_roster", cause = "off_roster" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+reason_codes = ["off_roster"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 5, cause = "off_roster", channel = "terminal", principal = "alice" }

@@ -759,6 +759,16 @@ class World:
             signature_ok=over.get("signature_ok"),
         )
 
+    def edit_config(self, changes: Mapping[str, Any]) -> None:
+        """Lay ``changes`` (dotted keys, as in ``[config]``) over the store's config file, then read the
+        routing again: the roster is read on every answer, so an edit applies at the next one (AP-77)."""
+        path = self.store_dir / "config.toml"
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+        path.write_text(dump_toml(_merge(cfg, _nest(changes))), encoding="utf-8")
+        self.routing = approval_routing(
+            system=None, user_dir=self.store_dir, project=None, env={}, owner=self.owner.name
+        )
+
     def subst_text(self, text: str) -> str:
         def one(found: re.Match[str]) -> str:
             if found.group(1) is not None:

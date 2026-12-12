@@ -1,0 +1,47 @@
+# Mirrors tests/approve/test_claims_matrix.py, row "display-only channel" (function _display_only).
+id = "spoof-replay-forge-17"
+title = "An answer through a display-only channel is refused at step 1, told uniform"
+requirements = ["AP-21"]
+gates = ["G30"]
+blocker = "spoof-replay-forge"
+
+[cast]
+owner = "alice"
+principals = { alice = { uid = 501, tty = true } }
+
+[[steps]]
+do = "ask"
+ref = "r1"
+tool = "Bash"
+args = { command = "rm -rf build" }
+decision = { reason_code = "irreversible_action", criticality = "high" }
+
+[[steps]]
+do = "drain"
+
+[[steps]]
+do = "open"
+ref = "r1"
+as = "alice"
+claim = "c1"
+
+[[steps]]
+do = "answer"
+ref = "r1"
+as = "alice"
+claim = "c1"
+confirmation = "right"
+arrival = { can_answer = false }
+expect = { accepted = false, status = "rejected", reason_code = "claim_invalid", told = "uniform" }
+
+[verdict]
+events = ["approval.requested.v1", "approval.delivered.v1", "approval.answer-rejected.v1"]
+store_writes = 0
+
+[[verdict.requests]]
+ref = "r1"
+state = "pending"
+
+[[verdict.event_fields]]
+index = 2
+fields = { step = 1, cause = "bad_signature" }

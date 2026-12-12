@@ -168,6 +168,7 @@ def test_the_step_table_has_every_step_of_the_design() -> None:
             "pending",
             "cli",
             "frame",
+            "config",
         ]
     )
 

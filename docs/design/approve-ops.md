@@ -169,6 +169,7 @@ Each step names one thing a person, agent, producer or clock does. Every step ca
 | `transition` | `ref`, `to` | A raw state change through the lifecycle, used for the illegal edges |
 | `lose-job` | `kind`, `cause` | The bus loses a job: `unreadable`, `overflow`, `publish-failed` or `request-unknown` (AP-95) |
 | `render` | `ref`, `channel`, `env` | Renders the card and keeps the text for the verdict |
+| `config` | `set` | Changes the store's config mid-run (a roster edit applies at the next answer, AP-77) |
 | `keys` | `ref`, `as`, `keys`, `tty` | Drives the terminal channel with keystrokes on a pseudo-terminal, or with no TTY (AP-40) |
 | `pending` | `as`, `json` | Runs `agentgovern pending` |
 | `cli` | `argv`, `as`, `tty` | Runs one `agentgovern` command in process, for the anti-bypass and owner-check cases |
